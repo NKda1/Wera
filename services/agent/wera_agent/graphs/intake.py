@@ -584,6 +584,8 @@ class Judged:
     # score yet (the day's scoring limit reached first).
     under_bar: int = 0
     unscored: int = 0
+    # 23 Nov: hidden by the filters before any score (MATCH-01), for the bulk preview read's tally.
+    hidden: int = 0
 
 
 def judge(
@@ -596,6 +598,7 @@ def judge(
     limit: int | None = None,
     only_these: bool = False,
     scope: str = "board",
+    asked: bool = False,
 ) -> Judged:
     """Filter, save, pre-filter, score, rank — in that order, and the order matters.
 
@@ -611,6 +614,10 @@ def judge(
     What the rest of the pool does now is wait, listed, in `Store.jobs_needing_score` — and
     "Find more" calls up the next batch. Ordering is best-first, so a batch is always worse than
     the one before it and stopping early costs the least.
+
+    **`asked`** (23 Nov): jobs the person asked to read — previews read in bulk — judged as a single
+    "Read the full ad" is (`Store.read_preview`): never hidden for where they are (MATCH-01's
+    exemption), and the fit bar not applied; `under_bar` then counts those scored under it, kept.
 
     **`only_these`** is the search pipeline's mode (SRCH-20, stage 4): score the jobs it just read,
     in the order discovery ranked them, and leave the rest of the pool alone. Without it a round
@@ -653,7 +660,8 @@ def judge(
         model = saved["models"]["scoring"]
         demo_mode = get_settings().wera_demo_mode
 
-        kept, hidden = filters.apply(jobs, profile, now)  # MATCH-01, before any model call
+        kept, hidden = filters.apply(jobs, profile, now, places=not asked)  # MATCH-01, before any model call
+        out.hidden = len(hidden)
         saved_jobs, out.new_ids = store.upsert_jobs([*kept, *hidden], run_ids=runs)
         out.visible_new = out.new_ids & {j.id for j in saved_jobs[: len(kept)]}
         # Everything still waiting for a score, not just what this run turned up. A board search
@@ -767,9 +775,12 @@ def judge(
     # MATCH-01 after scoring (19 Nov): a job under the fit bar is hidden, with its score as the
     # reason, and doesn't count towards the 8 a search aims for — so the search reads on.
     with transaction() as session:
-        under = {j.id for j, _ in Store(session, now).fit_bar((job.id, report.total) for job, report in scored)}
-    out.visible_new -= under
-    out.surfaced = len(scored) - len(under)
+        under = {
+            j.id for j, _ in Store(session, now).fit_bar(((job.id, report.total) for job, report in scored), apply=not asked)
+        }
+    if not asked:
+        out.visible_new -= under
+    out.surfaced = len(scored) - (0 if asked else len(under))
     out.under_bar = len(under)
     out.unscored = len(out.visible_new - {job.id for job, _ in scored})
     if out.scored:

@@ -87,6 +87,10 @@ class SearchSchedule(Model):
     # no daily limit is set.
     google_searches_left_today: Opt[int] = None
     google_searches_per_day: Opt[int] = None
+    # 23 Nov: the lookups' reserve — the part of the Serper day past the searches' share, kept for
+    # finding a lead's original, an aggregator's copy and a preview's read (`Guard.lookups_left_today`).
+    lookups_left_today: Opt[int] = None
+    lookups_per_day: Opt[int] = None
 
 
 class Settings(Model):
@@ -116,6 +120,11 @@ class Settings(Model):
     # default. Off is for A/B testing: then the weekly model budget is the only thing that stops
     # scoring, which is still a stop — `weekly_budget_usd` is checked before every call (COST-01).
     daily_score_limit: bool = True
+    # SRCH-32 (23 Nov): list the previews the hard filters hide only for where they are, tagged
+    # "Outside your places" — the Jobs screen's "Include other places" switch. On by default: the
+    # person asked to stop hiding them. Off, they are left out of the list and its count, and a
+    # search's own preview reads never pick them.
+    show_previews_outside_places: bool = True
 
 
 class SecretsStatus(Model):
@@ -182,3 +191,4 @@ class SettingsPatch(Model):
     scheduled_intake: Opt[bool] = None
     learned_ranking: Opt[bool] = None
     daily_score_limit: Opt[bool] = None
+    show_previews_outside_places: Opt[bool] = None

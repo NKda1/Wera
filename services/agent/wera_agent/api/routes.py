@@ -5,9 +5,10 @@ from collections.abc import Iterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 
 from ..db.session import transaction
-from ..errors import ApiError
+from ..errors import ApiError, FullAdNeeded, error_body
 from ..graphs.application import advance
 from ..graphs.intake import run_intake, run_rescore
 from ..llm.gateway import flush_unrecorded
@@ -19,6 +20,7 @@ from ..schemas.api import (
     CvParseIn,
     CvVersion,
     DecisionIn,
+    DescriptionIn,
     DocumentPatchIn,
     ImportTextIn,
     ImportUrlIn,
@@ -27,6 +29,7 @@ from ..schemas.api import (
     NavCounts,
     PlaceOption,
     PreviewRead,
+    PreviewsReadIn,
     ProfileProposalResult,
     RegenerateIn,
     RunIn,
@@ -39,6 +42,7 @@ from ..schemas.api import (
 from ..schemas.applications import ApplicationWithJob
 from ..schemas.cv import Contact, CvLine, MasterCV
 from ..schemas.cv_file import CvFile, CvFileIn, CvPreview
+from ..schemas.cv_insights import CvInsights, MasterCvPreview
 from ..schemas.cv_profile import CvProfile
 from ..schemas.jobs import Job, ScoredJob
 from ..schemas.learning import SuggestionList
@@ -183,6 +187,21 @@ def summarise_job(s: S, job_id: str) -> ScoredJob:
     return s.summarise_job(job_id)
 
 
+# Before `/jobs/{job_id}/read`, which would otherwise take "previews" for a job's id.
+@router.post("/jobs/previews/read")
+def read_previews(s: S, body: PreviewsReadIn) -> RunIds:
+    """23 Nov (SRCH-26): many previews read in full and scored as one run — the best N the section
+    lists, or the ones ticked — on the run panel with progress and Cancel. Lookups through the
+    search lookup client and its reserve, the day's scoring limit (MATCH-05) and the week's budget
+    (COST-01) before each round; never hidden for where they are, and no fit bar, as for one read.
+    The demo reads its fixtures' ads (DEMO-02: no request)."""
+    from ..graphs import preview_reads
+
+    run_id, ids = s.start_read_previews(body)
+    s.defer(lambda: preview_reads.run_async(run_id, ids), name=f"read_previews:{run_id}")
+    return RunIds(run_ids=[run_id])
+
+
 @router.post("/jobs/{job_id}/read")
 def read_preview(s: S, job_id: str) -> PreviewRead:
     """21 Nov: "Read the full ad" on a preview — one lookup for the employer's own posting, the
@@ -209,10 +228,61 @@ def decide(s: S, job_id: str, body: DecisionIn) -> ScoredJob | Job:
 
         if recheck.check_one(job_id, force=True) == "gone":
             s.s.expire_all()
-    job = s.decide(job_id, body)
+    try:
+        job = s.decide(job_id, body)
+    except FullAdNeeded as exc:
+        return asked_for_ad(exc)
     if body.action != "unhide":
         resume = {"action": body.action, "applicationId": s.started_application_id, "note": body.reason}
         s.defer(lambda: advance(job_id, resume), name=f"gate1:{job_id}")
+    return job
+
+
+def asked_for_ad(exc: FullAdNeeded) -> JSONResponse:
+    """23 Nov (MATCH-04): `409 FULL_AD_NEEDED`, returned rather than raised so the request's work
+    commits first — a preview read and scored on its summary, the note that the lookup found
+    nothing. Nothing was approved and nothing is drafted."""
+    return JSONResponse(error_body(exc.code, exc.message, exc.fields), status_code=409)
+
+
+@router.post("/jobs/{job_id}/description")
+def job_description(s: S, job_id: str, body: DescriptionIn) -> ScoredJob | Job:
+    """23 Nov (MATCH-04): the full ad for a job WERA has only a summary of — pasted (`text`), looked
+    for again (`find`), or done without (`anyway`).
+
+    A job not yet approved is then approved, as `POST .../decision` would, and drafted from what is
+    now held — `anyway` marks the pack `fromSummary`. A job whose pack is waiting for review has the
+    pack redrafted from the ad (Gate 2's "Request changes", with no note). Looking again that finds
+    nothing answers `409 FULL_AD_NEEDED` and changes nothing."""
+    if not body.text and not body.anyway and not body.find:
+        raise ApiError(422, "VALIDATION", "Paste the full ad, or choose to draft from the summary.")
+    app = s.open_application(job_id)
+    if app is not None:
+        if app.status not in ("ready_for_review", "changes_requested"):
+            raise ApiError(409, "INVALID_STATE", "This pack is past review, so WERA won't redraft it.")
+        if body.anyway:
+            raise ApiError(409, "INVALID_STATE", "This pack was drafted from the summary already.")
+        if body.text:
+            s.take_pasted_ad(job_id, body.text)
+        else:
+            try:
+                s.full_ad_or_ask(job_id, force=True)
+            except FullAdNeeded as exc:
+                return asked_for_ad(exc)
+        s.regenerate(app.id, "")
+        s.defer(
+            lambda: advance(job_id, {"action": "request_changes", "note": ""}, application_id=app.id),
+            name=f"gate2:{job_id}",
+        )
+        return s.get_job(job_id)
+    if body.text:
+        s.take_pasted_ad(job_id, body.text)
+    try:
+        job = s.decide(job_id, DecisionIn(action="approve", force=body.force), allow_summary=bool(body.anyway or body.text))
+    except FullAdNeeded as exc:  # `find` on a job not yet approved: the approve's own lookup
+        return asked_for_ad(exc)
+    resume = {"action": "approve", "applicationId": s.started_application_id, "note": None}
+    s.defer(lambda: advance(job_id, resume), name=f"gate1:{job_id}")
     return job
 
 
@@ -231,7 +301,8 @@ def get_application(s: S, app_id: str) -> ApplicationWithJob:
 
 @router.patch("/applications/{app_id}")
 def patch_application(s: S, app_id: str, body: ApplicationPatchIn) -> ApplicationWithJob:
-    """Tracker updates: status (only §7.2 transitions), notes and follow-up date."""
+    """Tracker updates: status (only §7.2 transitions), notes, and the applied, follow-up and
+    interview dates (TRK-02/04)."""
     job_id = s.application_job_id(app_id)
     out = s.patch_application(app_id, body)
     if body.status == "discarded":
@@ -246,7 +317,10 @@ def regenerate(s: S, app_id: str, body: RegenerateIn) -> ApplicationWithJob:
     note = body.note[:1000]
     job_id = s.application_job_id(app_id)
     out = s.regenerate(app_id, note)
-    s.defer(lambda: advance(job_id, {"action": "request_changes", "note": note}), name=f"gate2:{job_id}")
+    s.defer(
+        lambda: advance(job_id, {"action": "request_changes", "note": note}, application_id=app_id),
+        name=f"gate2:{job_id}",
+    )
     return out
 
 
@@ -384,6 +458,11 @@ def get_upskills(s: S, days: int = Query(60, ge=7, le=365), family: str | None =
     cv = s.cv()
     out = upskills.report(s.s, cv, now=s.now, days=days, field=field, titles=titles, family=family or None)
     out.version = upskills.version(s.s, cv, titles=titles)
+    # UPSK-08 (23 Nov): the analyst's summary for this CV version, and what adding a skill sets off.
+    from ..services.upskills_analyst import summary_for
+
+    out.summary = summary_for(s.s, cv.version)
+    out.rescore_jobs, out.score_allowance = s.review_scored(), s.score_allowance()
     return out
 
 
@@ -509,6 +588,29 @@ def put_cv(s: S, body: MasterCV, replace: bool = False, fresh: bool | None = Non
     import, where `fresh` chooses between keeping the jobs (re-scored) and starting over (18 Nov)."""
     version = s.put_cv(body, replace=replace, fresh=fresh)
     return CvVersion(version=version, cleared_jobs=s.cleared_jobs)
+
+
+@router.post("/cv/preview")
+def preview_cv(s: S, body: Annotated[dict[str, Any], Body()], pages: bool = True) -> MasterCvPreview:
+    """CV-10 (23 Nov): the master CV in the editor, saved or not, as the pages it prints, with each
+    line's writing checks. Saves nothing and calls no model; a half-typed CV answers with issues.
+    `pages=false` checks the lines only, for an editor with its preview pane closed."""
+    from datetime import UTC, datetime
+
+    from ..services import cv_insights
+
+    implied = {a.bullet_id: a.phrase for role in s.cv_profile_cached().professional_history for a in role.implied_achievements}
+    on = datetime.fromtimestamp(s.now / 1000, UTC)
+    return cv_insights.preview(body, contact=s.get_contact(), on=on, implied=implied, pages=pages)
+
+
+@router.get("/cv/insights")
+def get_cv_insights(s: S) -> CvInsights:
+    """CV-11 (23 Nov): how the saved master CV performs against the recent jobs, by line id and by
+    skill, with the skills to add from Upskills' quick wins. No model call."""
+    from ..services import cv_insights
+
+    return cv_insights.for_store(s)
 
 
 @router.get("/cv/lines")

@@ -306,8 +306,9 @@ class RotationConfig(BaseModel):
 class SourceShareConfig(BaseModel):
     """SRCH-26: how a search's reads are shared between its places.
 
-    The best match is read first, with one soft limit: each ticked country gets about `surface.max
-    ÷ countries` of the reads, and gives its share up rather than leave a slot empty. The per-source
+    The best match is read first, within soft floors: each ticked country gets about `surface.max
+    ÷ countries` of the reads, and (23 Nov) each source with leads about `floor_share` of them
+    shared out evenly; each gives its share up rather than leave a slot empty. No ceilings. The per-source
     ceiling (18 Nov) and the agency caps (19 Nov) went on 20 Nov, at the person's word: "one site
     could actually contain a lot of quality jobs". Reposts of one job are caught by `dedupe`, weak
     jobs by the fit bar (`surface.min_fit`).
@@ -316,6 +317,10 @@ class SourceShareConfig(BaseModel):
     # Firecrawl's search, asked instead of Serper when Serper's day is spent or it is failing, at
     # most this many a search (each costs `SEARCH_CREDITS`, inside the run's credit cap).
     firecrawl_searches: int = 6
+    # 23 Nov, the user: each source with leads in the pool (Google, and each job API) is guaranteed
+    # a floor of a search's reads — this share of them, shared out evenly, at least one each — and
+    # the rest go to the best match from anywhere. No ceilings. 0 turns the floors off.
+    floor_share: float = Field(default=0.5, ge=0, le=1)
 
 
 class HuntConfig(BaseModel):

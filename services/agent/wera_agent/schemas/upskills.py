@@ -91,6 +91,31 @@ class QuickWin(Model):
     # UPSK-08 (22 Nov): as on `Upskill` — how to show it, and the spellings merged into it.
     evidence: Opt[str] = None
     merged: list[str] = []
+    # 23 Nov: whether the skills list names it. Always false here — that is what a quick win is —
+    # and sent so the page's "Add to my skills" can mark one added before the report refreshes.
+    in_skills: bool = False
+
+
+# The three headings "Your next moves" groups by (UPSK-08, 23 Nov): a qualification to sit, a tool
+# to learn, or a skill to show. A methodology is shown as a skill.
+type MoveKind = Literal["qualification", "tool", "skill"]
+
+
+class NextMove(Model):
+    """One of the report's top gaps as a next step (UPSK-08, 23 Nov), built in code from the gap
+    list (`upskills.next_moves`): its kind, how much it matters, what would close it (the analyst's
+    evidence, once it has labelled the term), and who asks."""
+
+    term: str
+    kind: MoveKind
+    category: Opt[KeywordCategory] = None
+    jobs: int
+    near_misses: int = 0
+    score: float  # the gap's own weight (`Upskill.score`); what the moves are ordered by
+    evidence: Opt[str] = None
+    family_note: Opt[str] = None
+    asked_by: list[str] = []  # employers asking, up to three
+    outside_field: bool = False
 
 
 # Where a skill the posts ask for stands against the CV: in its skills list, in a line but not
@@ -200,6 +225,7 @@ class NearMissView(Model):
     jobs_considered: int = 0
     near_weight: float = 0.5  # what one near-miss ask counts as on the charts (`upskills.near_miss_weight`)
     quick_wins: list[QuickWin] = []
+    next_moves: list[NextMove] = []
     demand: list[SkillDemand] = []
     coverage: Coverage = Coverage()
     by_category: list[CategoryCoverage] = []
@@ -226,6 +252,15 @@ class UpskillsReport(Model):
     # 22 Nov: what the report was built from (`upskills.version`). The page compares it with
     # `GET /upskills/version` and refreshes when a search, a near miss or a decision moves it.
     version: str = ""
+    # UPSK-08 (23 Nov): the analyst's two or three sentences on these jobs and this CV, written once
+    # per CV version and report fingerprint and held to the report's terms (`upskills_analyst`);
+    # null until it has written one. And the top gaps as next moves, grouped by kind, in code.
+    summary: Opt[str] = None
+    next_moves: list[NextMove] = []
+    # 23 Nov: what "Add to my skills" would set off — a CV save re-scores the review list (CV-08):
+    # the jobs there with a score, and how many more today's scoring limit allows (null when off).
+    rescore_jobs: int = 0
+    score_allowance: Opt[int] = None
 
 
 class UpskillsVersion(Model):

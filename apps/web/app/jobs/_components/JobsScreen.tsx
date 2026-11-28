@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiRequestError, type Decision } from "@/lib/api";
-import { formatDate, formatLocation, formatPostedAge, foundLabel, inNewView, isNew, URGENCY_GROUPS } from "@/lib/format";
+import { formatDate, formatLocation, formatPostedAge, foundLabel, inNewView, isNew, previewReadMessage, URGENCY_GROUPS } from "@/lib/format";
 import type { IntakeChannel, IntakeRun, PlaceOption, ScoredJob, SearchProfile, ShortlistMeta, SuggestionList } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { LearningCard } from "./LearningCard";
@@ -12,6 +12,7 @@ import { Card } from "@/lib/ui/Card";
 import { FilterChip } from "@/lib/ui/Chip";
 import { cn } from "@/lib/ui/cn";
 import { Dialog } from "@/lib/ui/Dialog";
+import { FullAdDialog } from "@/lib/ui/FullAdDialog";
 import { Pill } from "@/lib/ui/Pill";
 import { ReasonDialog } from "@/lib/ui/ReasonDialog";
 import { ScoreRing } from "@/lib/ui/ScoreRing";
@@ -23,6 +24,8 @@ import { JobCard } from "./JobCard";
 import { PreviewsSection } from "./Previews";
 import { ProfileCard, type SiteOption } from "./ProfileCard";
 import { RunPanel } from "./SearchRun";
+import { ScrollJump } from "./ScrollJump";
+import type { Jump } from "./jump";
 
 // Opened on a click, so loaded on one: the dialogs stay out of the shortlist's first bundle.
 const ImportDialog = dynamic(() => import("./ImportDialog").then((m) => m.ImportDialog));
@@ -188,6 +191,8 @@ export function JobsScreen({
   const [busyId, setBusyId] = useState<string>();
   const [rejecting, setRejecting] = useState<ScoredJob>();
   const [duplicate, setDuplicate] = useState<{ job: ScoredJob; message: string }>();
+  // 23 Nov (MATCH-04): an approve WERA could only draft from a job API's summary.
+  const [askAd, setAskAd] = useState<{ job: ScoredJob; summary: string | null }>();
   const [topN, setTopN] = useState(false);
   const [importing, setImporting] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -237,7 +242,30 @@ export function JobsScreen({
     })).filter((g) => g.jobs.length);
   }, [visible, sort]);
   // Lazy: the first `PAGE` cards render, then more as the end comes into view (`useProgressive`).
-  const { limit, sentinel } = useProgressive(visible.length, `${sort}|${filters.join(",")}|${newOnly}`);
+  const { limit, sentinel, showAll } = useProgressive(visible.length, `${sort}|${filters.join(",")}|${newOnly}`);
+  // UX-03 (23 Nov): Top and Bottom, and the Home and End keys. "Bottom" renders every card first
+  // (the lazy limit to all), then, once they are on the page, scrolls to the shortlist's end —
+  // above the previews — and puts focus there, so Tab carries on from the last card.
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const [toEnd, setToEnd] = useState(0);
+  const jump = (j: Jump) => {
+    if (j === "bottom") {
+      showAll();
+      setToEnd((n) => n + 1);
+      return;
+    }
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
+    headingRef.current?.focus({ preventScroll: true });
+  };
+  useEffect(() => {
+    if (!toEnd) return;
+    const frame = requestAnimationFrame(() => {
+      endRef.current?.scrollIntoView({ block: "end", behavior: scrollBehavior() });
+      endRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [toEnd]);
   const shownGroups = useMemo(() => {
     if (!groups) return null;
     let left = limit;
@@ -294,6 +322,8 @@ export function JobsScreen({
       unhideLocal(job.id);
       if (err instanceof ApiRequestError && err.code === "DUPLICATE_APPLICATION") {
         setDuplicate({ job, message: err.message });
+      } else if (err instanceof ApiRequestError && err.code === "FULL_AD_NEEDED") {
+        setAskAd({ job, summary: err.fields?.summary ?? job.descriptionMd ?? null });
       } else {
         toast({ tone: "error", message: err instanceof Error ? err.message : "That didn't work." });
       }
@@ -382,7 +412,14 @@ export function JobsScreen({
   const onRunsFinished = (runs: IntakeRun[]) => {
     const added = runs.reduce((n, r) => n + (r.status === "succeeded" ? r.newJobs : 0), 0);
     const cancelled = runs.some((r) => r.status === "cancelled");
-    if (runs.length) {
+    // 23 Nov: previews read in bulk say what they came to — "Read 10: 7 added to your list, …".
+    const reading = runs.find((r) => r.channel === "read_previews");
+    if (reading && !cancelled) {
+      toast({
+        tone: reading.status === "succeeded" ? "ok" : "attention",
+        message: reading.previews ? previewReadMessage(reading.previews, reading.errors) : (reading.errors[0]?.message ?? "Reading the previews stopped."),
+      });
+    } else if (runs.length) {
       toast({
         tone: "ok",
         message: cancelled ? "Search cancelled. Anything already found was kept." : added ? `Search finished: ${added} new ${added === 1 ? "job" : "jobs"} added.` : "Search finished: nothing new since the last run.",
@@ -403,7 +440,9 @@ export function JobsScreen({
       <header className="flex flex-col gap-5 @3xl:flex-row @3xl:items-end @3xl:justify-between @3xl:gap-8">
         <div className="min-w-0 flex-1">
           <Pill tone="green">Gate 1 · waiting for you</Pill>
-          <h1 className="mt-3 text-[34px] leading-[1.05] font-bold tracking-[-0.025em] sm:text-display">Today&apos;s shortlist</h1>
+          <h1 ref={headingRef} tabIndex={-1} className="mt-3 text-[34px] leading-[1.05] font-bold tracking-[-0.025em] outline-none sm:text-display">
+            Today&apos;s shortlist
+          </h1>
           <p className="mt-2 text-small text-ink-2">
             {today} · {counts.total} found from your CV · {counts.board} board search · {counts.inbox} alert emails · {counts.watchlist} watchlist ·{" "}
             {live.length} strong {live.length === 1 ? "match" : "matches"}
@@ -473,11 +512,12 @@ export function JobsScreen({
       {/* One quiet toolbar instead of a stack of chip rows: a dropdown per filter group (each option
           with its count, so it's a decision before a click) and sort as a switch. The row wraps at
           every width and never scrolls — a popover under a button would be clipped by a scrolling
-          row — and the sort switch sits beside it only once both fit. What is chosen is repeated
-          underneath as removable chips, so a filter set in a closed dropdown is still in sight. */}
+          row — and the sort switch sits beside it only once both fit (from @6xl; below that it stacks
+          under the filters, which then have the full width and sit on one row). What is chosen is
+          repeated underneath as removable chips, so a filter set in a closed dropdown is still in sight. */}
       <div className="mt-12 flex flex-col gap-3 border-b border-line pb-4">
-        <div className="flex flex-col gap-3 @4xl:flex-row @4xl:items-start @4xl:justify-between @4xl:gap-6">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 @4xl:flex-1" role="group" aria-label="Filter jobs">
+        <div className="flex flex-col gap-3 @6xl:flex-row @6xl:items-start @6xl:justify-between @6xl:gap-6">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 @6xl:flex-1" role="group" aria-label="Filter jobs">
             <FilterChip
               active={filters.length === 0 && !newOnly}
               onClick={() => {
@@ -579,6 +619,12 @@ export function JobsScreen({
         {limit < visible.length ? (
           <div ref={sentinel} className="h-24 animate-pulse border border-line bg-surface" aria-label="Loading more jobs" />
         ) : null}
+        {/* UX-03: where "Bottom" and End land; `scroll-mb` keeps the last card clear of the control. */}
+        <div ref={endRef} tabIndex={-1} className="scroll-mb-48 outline-none">
+          <span className="sr-only">
+            End of the shortlist: {visible.length} {visible.length === 1 ? "job" : "jobs"}.
+          </span>
+        </div>
         {live.length > 0 ? (
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 py-2">
             <Button variant="secondary" onClick={findMore} busy={scoringMore} disabled={runIds.length > 0}>
@@ -643,7 +689,19 @@ export function JobsScreen({
 
       {/* 21 Nov: leads kept rather than read, below the scored jobs and collapsed — not the
           shortlist, and nothing here has a score. */}
-      {meta.previewsTotal > 0 ? <PreviewsSection previews={meta.previews} total={meta.previewsTotal} cutoffs={meta.previewCutoffs} /> : null}
+      {/* 23 Nov: and while only outside-places previews are left with them switched off, so the
+          switch that brings them back is still there. */}
+      {meta.previewsTotal > 0 || meta.previewsOutside > 0 ? (
+        <PreviewsSection
+          previews={meta.previews}
+          total={meta.previewsTotal}
+          outside={meta.previewsOutside}
+          showOutside={meta.showPreviewsOutsidePlaces}
+          cutoffs={meta.previewCutoffs}
+          running={runIds.length > 0}
+          onRunStarted={setRunIds}
+        />
+      ) : null}
 
       <footer className="mt-6 space-y-3 text-small text-ink-2">
         <p>
@@ -756,6 +814,8 @@ export function JobsScreen({
         ) : null}
       </footer>
 
+      <ScrollJump total={visible.length} rendered={Math.min(limit, visible.length)} endRef={endRef} onJump={jump} />
+
       {importing ? <ImportDialog onClose={() => setImporting(false)} /> : null}
       {searching ? <SearchDialog profile={profile} places={places} onClose={() => setSearching(false)} onStart={startSearch} /> : null}
       {rejecting ? (
@@ -794,6 +854,27 @@ export function JobsScreen({
         </ol>
         {filters.length ? <p className="mt-4 text-small text-ink-2">Only jobs that match your current filters are included.</p> : null}
       </Dialog>
+
+      {askAd ? (
+        <FullAdDialog
+          open
+          mode="approve"
+          job={askAd.job}
+          summary={askAd.summary}
+          onClose={() => setAskAd(undefined)}
+          onDone={(_job, how) => {
+            const job = askAd.job;
+            setAskAd(undefined);
+            hide(job.id);
+            toast({
+              tone: "ok",
+              message: how === "pasted" ? `Approved ${job.title} with the ad you pasted. Drafting your pack…` : `Approved ${job.title}. Drafting from the summary…`,
+              action: { label: "View", onClick: () => router.push("/review") },
+            });
+            router.refresh();
+          }}
+        />
+      ) : null}
 
       <Dialog
         open={!!duplicate}
@@ -869,6 +950,9 @@ function SortSwitch({ value, onChange }: { value: Sort; onChange: (v: Sort) => v
 // paints at once instead of laying out every card before the first is visible.
 const PAGE = 12;
 
+/** UX-03: an instant jump for people who ask for less motion, a glide otherwise. */
+const scrollBehavior = (): ScrollBehavior => (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+
 function useProgressive(total: number, resetKey: string) {
   const [limit, setLimit] = useState(PAGE);
   const sentinel = useRef<HTMLDivElement>(null);
@@ -880,5 +964,7 @@ function useProgressive(total: number, resetKey: string) {
     io.observe(el);
     return () => io.disconnect();
   }, [limit, total]);
-  return { limit, sentinel };
+  // UX-03: "Bottom" and End render every card; a new sort or filter starts lazy again.
+  const showAll = () => setLimit(Infinity);
+  return { limit, sentinel, showAll };
 }

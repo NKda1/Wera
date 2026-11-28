@@ -92,6 +92,12 @@ def main(argv: list[str] | None = None) -> int:
     up_sub = up.add_subparsers(dest="upskills_cmd", required=True)
     up_an = up_sub.add_parser("analyse", help="label the gap terms not labelled for this CV version yet (UPSK-08, one call)")
     up_an.add_argument("--dry-run", action="store_true", help="count the terms it would send, and send nothing")
+    pk = sub.add_parser("packs", help="the application packs")
+    pk_sub = pk.add_subparsers(dest="packs_cmd", required=True)
+    pk_fs = pk_sub.add_parser("from-summary", help="list the packs drafted from a job API's summary, not the ad (MATCH-04)")
+    pk_fs.add_argument(
+        "--find", action="store_true", help="look for each one's full ad (one lookup each); never redrafts, the web does"
+    )
     gd = sub.add_parser("providers", help="each provider's breaker, today's use and shared answers in Redis (SRCH-33)")
     gd_sub = gd.add_subparsers(dest="providers_cmd", required=True)
     gd_sub.add_parser("status", help="print them")
@@ -213,6 +219,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _cv_summary(write=args.write)
     if args.cmd == "upskills":
         return _upskills_analyse(dry_run=args.dry_run)
+    if args.cmd == "packs":
+        return _packs_from_summary(find=args.find)
     if args.cmd == "providers":
         return _providers(args.providers_cmd, provider=getattr(args, "provider", None))
     if args.cmd == "jobs":
@@ -249,6 +257,39 @@ def _dispatch(args: argparse.Namespace) -> int:
     return 2
 
 
+def _packs_from_summary(*, find: bool) -> int:
+    """23 Nov (MATCH-04): the packs drafted from a job API's 265–500-character summary, and with
+    `--find` whether each one's full ad can be found now. Read only: a found ad is redrafted from
+    only when the person chooses "Find the full ad" on the pack in Review, never from here."""
+    from .clock import now_ms
+    from .db.session import transaction
+    from .services.store import Store
+    from .settings import get_settings
+
+    with transaction() as session:
+        store = Store(session, now_ms())
+        packs = store.summary_packs()
+        if not packs:
+            print("No pack was drafted from a summary.")
+            return 0
+        print(f"{len(packs)} pack(s) drafted from a job API's summary, not the ad:")
+        found = 0
+        for app, job in packs:
+            where = job.via or (job.found_on.site if job.found_on else "no job API")
+            print(
+                f"  {app.id}  {app.status:<17} {job.title} — {job.company} ({where}, {len(job.description_md or '')} characters)"
+            )
+            if find:
+                read = store.look_for_full_ad(job)
+                found += read is not None
+                print(f"      full ad: {read.apply_url}" if read is not None else "      full ad: not found")
+    if find:
+        if get_settings().wera_demo_mode:
+            print("Demo mode makes no requests, so nothing was looked for.")
+        print(f"Found {found} of {len(packs)}. Nothing was redrafted: open a pack in Review and choose “Find the full ad”.")
+    return 0
+
+
 def _upskills_analyse(*, dry_run: bool) -> int:
     """UPSK-08 for a backfill: the analyst's one call over the current report, as a search runs it."""
     from .clock import now_ms
@@ -259,6 +300,9 @@ def _upskills_analyse(*, dry_run: bool) -> int:
     with transaction() as session:
         cv = Store(session).cv()
     got = upskills_analyst.analyse(cv, now=now_ms(), dry_run=dry_run)
+    if got.summary_asked and not got.error:
+        # 23 Nov: the report's written summary, due when the report moved since the last one.
+        print("The summary is due and would be written." if dry_run else f"Summary: {got.summary or '(none held to the report)'}")
     if not got.pending:
         print(f"Every gap term is labelled for CV version {cv.version}. Nothing to send.")
         return 0
@@ -435,6 +479,7 @@ def _targets(cmd: str, *, tiers: list[int] | None, plan: bool) -> int:
             max_queries=wera().lookups_per_search,
             window=strategist.RESOURCE_WINDOW,
             guard=provider_guard.Guard(queue.r, "serper"),
+            lookups=True,
         )
         asked = strategist.discover_feeds(
             planned, profile, queue=queue, known_urls=known, sites=sites(), now=now_ms(), redis=queue.r, resource=resource

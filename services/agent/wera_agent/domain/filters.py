@@ -484,10 +484,12 @@ def scheme_reason(job: Job) -> str | None:
     return None
 
 
-def hidden_reason(job: Job, profile: SearchProfile, now: int | None = None) -> str | None:
+def hidden_reason(job: Job, profile: SearchProfile, now: int | None = None, *, places: bool = True) -> str | None:
     """Why this job shouldn't reach the shortlist, or None if it should.
 
     Checked in the order a person would read them, so the reason shown is the most obvious one.
+    `places=False` leaves out the location rule alone (23 Nov): a preview the person read
+    themselves is not hidden for where it is (MATCH-01's exemption), while every other rule holds.
     """
     if scheme := scheme_reason(job):
         return scheme
@@ -522,7 +524,7 @@ def hidden_reason(job: Job, profile: SearchProfile, now: int | None = None) -> s
         ):
             return f"{NEAR_MISS}: {job.title}"
         return f"{off_target}: {job.title}"
-    where, unplaced = location_verdict(job, profile)
+    where, unplaced = location_verdict(job, profile) if places else (None, False)
     if where:
         # A place no country could be read off is said so, apart from a place that is simply
         # elsewhere: the first is WERA not knowing, and worth a look in the hidden list.
@@ -535,20 +537,34 @@ def hidden_reason(job: Job, profile: SearchProfile, now: int | None = None) -> s
     return None
 
 
-def apply(jobs: list[Job], profile: SearchProfile, now: int | None = None) -> tuple[list[Job], list[Job]]:
-    """Splits jobs into (kept, hidden), setting `status` and `hidden_reason` on the hidden ones."""
+def apply(jobs: list[Job], profile: SearchProfile, now: int | None = None, *, places: bool = True) -> tuple[list[Job], list[Job]]:
+    """Splits jobs into (kept, hidden), setting `status` and `hidden_reason` on the hidden ones.
+    `places=False`: the location rule left out, for jobs the person asked to read (`hidden_reason`)."""
     kept: list[Job] = []
     hidden: list[Job] = []
     at = now if now is not None else now_ms()
     _warm([job.title for job in jobs], profile)
     for job in jobs:
-        reason = hidden_reason(job, profile, at)
+        reason = hidden_reason(job, profile, at, places=places)
         if reason is None:
             kept.append(job)
             continue
         job.status, job.hidden_reason = "hidden", reason
         hidden.append(job)
     return kept, hidden
+
+
+def is_place_reason(reason: str | None) -> bool:
+    """A reason that is the location rule's: somewhere the person isn't looking, or nowhere WERA
+    could place (`location_verdict`)."""
+    return bool(reason) and reason.startswith((ELSEWHERE, UNPLACED))  # type: ignore[union-attr]
+
+
+def only_place(job: Job, reason: str | None, profile: SearchProfile, now: int) -> bool:
+    """Hidden by `reason` for where it is and nothing else (23 Nov, SRCH-32): every rule before the
+    location rule passed to reach it, and the one after it — the age window — passes too. A preview
+    like this is kept, as outside the person's places, rather than dropped."""
+    return is_place_reason(reason) and too_old(job, profile, now) is None
 
 
 def _warm(titles: list[str], profile: SearchProfile) -> None:

@@ -94,6 +94,9 @@
         "id": {
           "type": "string"
         },
+        "interviewAt": {
+          "type": "string"
+        },
         "jobId": {
           "type": "string"
         },
@@ -216,7 +219,13 @@
         "followUpAt": {
           "type": "string"
         },
+        "fromSummary": {
+          "type": "boolean"
+        },
         "id": {
+          "type": "string"
+        },
+        "interviewAt": {
           "type": "string"
         },
         "job": {
@@ -236,6 +245,9 @@
         },
         "submittedAt": {
           "type": "string"
+        },
+        "summaryChars": {
+          "type": "integer"
         }
       },
       "required": [
@@ -283,7 +295,13 @@
         "followUpAt": {
           "type": "string"
         },
+        "fromSummary": {
+          "type": "boolean"
+        },
         "id": {
+          "type": "string"
+        },
+        "interviewAt": {
           "type": "string"
         },
         "job": {
@@ -303,6 +321,9 @@
         },
         "submittedAt": {
           "type": "string"
+        },
+        "summaryChars": {
+          "type": "integer"
         }
       },
       "required": [
@@ -1093,6 +1114,56 @@
       "title": "CvFileState",
       "type": "object"
     },
+    "CvInsights": {
+      "description": "`GET /cv/insights`: how the saved master CV performs, by line id and by skill.",
+      "properties": {
+        "cvVersion": {
+          "type": "integer"
+        },
+        "lines": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CvLineInsight"
+          },
+          "type": "object"
+        },
+        "readiness": {
+          "$ref": "#/$defs/CvReadiness"
+        },
+        "rescoreJobs": {
+          "default": 0,
+          "type": "integer"
+        },
+        "scoreAllowance": {
+          "type": "integer"
+        },
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/CvSkillInsight"
+          },
+          "type": "array"
+        },
+        "skillsLimit": {
+          "type": "integer"
+        },
+        "suggestions": {
+          "items": {
+            "$ref": "#/$defs/CvSkillSuggestion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cvVersion",
+        "readiness",
+        "lines",
+        "skills",
+        "suggestions",
+        "skillsLimit",
+        "rescoreJobs"
+      ],
+      "title": "CvInsights",
+      "type": "object"
+    },
     "CvIssue": {
       "description": "Why the file can't be rendered, where the person can find it.",
       "properties": {
@@ -1148,6 +1219,86 @@
         "where"
       ],
       "title": "CvLine",
+      "type": "object"
+    },
+    "CvLineCheck": {
+      "description": "How one master-CV line reads (ATSC-09's checks, for the master CV). Suggestions only.",
+      "properties": {
+        "figurePrompt": {
+          "type": "string"
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/LineIssue"
+          },
+          "type": "array"
+        },
+        "suggestions": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "weakPhrase": {
+          "type": "string"
+        },
+        "words": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "issues",
+        "words",
+        "suggestions"
+      ],
+      "title": "CvLineCheck",
+      "type": "object"
+    },
+    "CvLineInsight": {
+      "description": "A saved line's checks, and how many of the recent jobs' keywords it carries.",
+      "properties": {
+        "figurePrompt": {
+          "type": "string"
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/LineIssue"
+          },
+          "type": "array"
+        },
+        "jobs": {
+          "type": "integer"
+        },
+        "suggestions": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "terms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "weakPhrase": {
+          "type": "string"
+        },
+        "words": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "issues",
+        "words",
+        "suggestions",
+        "jobs",
+        "terms"
+      ],
+      "title": "CvLineInsight",
       "type": "object"
     },
     "CvPreview": {
@@ -1208,6 +1359,59 @@
       "title": "CvProfile",
       "type": "object"
     },
+    "CvReadiness": {
+      "description": "The header strip: how ready the saved CV is for an ATS, in general rather than per job.",
+      "properties": {
+        "actionShare": {
+          "type": "number"
+        },
+        "atsAverage": {
+          "type": "number"
+        },
+        "jobs": {
+          "type": "integer"
+        },
+        "lines": {
+          "type": "integer"
+        },
+        "listedShare": {
+          "type": "number"
+        },
+        "numberShare": {
+          "type": "number"
+        },
+        "packs": {
+          "default": 0,
+          "type": "integer"
+        },
+        "shownShare": {
+          "type": "number"
+        },
+        "skills": {
+          "$ref": "#/$defs/WritingTarget"
+        },
+        "summary": {
+          "$ref": "#/$defs/WritingTarget"
+        },
+        "windowDays": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "jobs",
+        "windowDays",
+        "listedShare",
+        "shownShare",
+        "actionShare",
+        "numberShare",
+        "lines",
+        "summary",
+        "skills",
+        "packs"
+      ],
+      "title": "CvReadiness",
+      "type": "object"
+    },
     "CvSection": {
       "properties": {
         "items": {
@@ -1229,6 +1433,53 @@
         "items"
       ],
       "title": "CvSection",
+      "type": "object"
+    },
+    "CvSkillInsight": {
+      "description": "One skill on the saved list: how many recent jobs ask for it, under any of its spellings.",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/KeywordCategory"
+        },
+        "jobs": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "jobs"
+      ],
+      "title": "CvSkillInsight",
+      "type": "object"
+    },
+    "CvSkillSuggestion": {
+      "description": "A skill to add: a quick win from Upskills (UPSK-03) \u2014 the posts ask for it and a line of the\nCV already shows it, but the skills list doesn't name it.",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/KeywordCategory"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "jobs": {
+          "type": "integer"
+        },
+        "line": {
+          "type": "string"
+        },
+        "term": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "term",
+        "jobs",
+        "line"
+      ],
+      "title": "CvSkillSuggestion",
       "type": "object"
     },
     "CvTheme": {
@@ -2033,7 +2284,8 @@
         "email_alert",
         "watchlist",
         "rescore",
-        "score_more"
+        "score_more",
+        "read_previews"
       ],
       "type": "string"
     },
@@ -2098,6 +2350,9 @@
         },
         "phase": {
           "$ref": "#/$defs/RunPhase"
+        },
+        "previews": {
+          "$ref": "#/$defs/PreviewReadTally"
         },
         "progress": {
           "type": "number"
@@ -2216,6 +2471,10 @@
             }
           ]
         },
+        "descriptionSource": {
+          "const": "pasted",
+          "type": "string"
+        },
         "descriptionStatus": {
           "enum": [
             "full",
@@ -2267,6 +2526,9 @@
         },
         "location": {
           "$ref": "#/$defs/Location"
+        },
+        "outsidePlaces": {
+          "type": "boolean"
         },
         "postedAt": {
           "type": "string"
@@ -2668,6 +2930,16 @@
       "title": "LevelDemand",
       "type": "object"
     },
+    "LineIssue": {
+      "enum": [
+        "weak_verb",
+        "no_verb",
+        "no_number",
+        "too_short",
+        "too_long"
+      ],
+      "type": "string"
+    },
     "Link": {
       "properties": {
         "label": {
@@ -2855,6 +3127,51 @@
       "title": "MasterCV",
       "type": "object"
     },
+    "MasterCvPreview": {
+      "description": "`POST /cv/preview`: the master CV in the editor as page images, and how its lines read.\nIssues instead of pages when it won't render \u2014 a half-typed CV is not a failure.",
+      "properties": {
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/CvIssue"
+          },
+          "type": "array"
+        },
+        "lines": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CvLineCheck"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "pages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "skills": {
+          "$ref": "#/$defs/WritingTarget"
+        },
+        "summary": {
+          "$ref": "#/$defs/WritingTarget"
+        }
+      },
+      "required": [
+        "pages",
+        "issues",
+        "lines"
+      ],
+      "title": "MasterCvPreview",
+      "type": "object"
+    },
+    "MoveKind": {
+      "enum": [
+        "qualification",
+        "tool",
+        "skill"
+      ],
+      "type": "string"
+    },
     "NarrativeBridges": {
       "description": "`addressed_gaps` is not here: a gap is a gap against a particular post, so it belongs to\nthe pack written for one, not to the CV.",
       "properties": {
@@ -2966,6 +3283,13 @@
           "default": 0.5,
           "type": "number"
         },
+        "nextMoves": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/NextMove"
+          },
+          "type": "array"
+        },
         "quickWins": {
           "default": [],
           "items": {
@@ -2980,11 +3304,64 @@
         "jobsConsidered",
         "nearWeight",
         "quickWins",
+        "nextMoves",
         "demand",
         "coverage",
         "byCategory"
       ],
       "title": "NearMissView",
+      "type": "object"
+    },
+    "NextMove": {
+      "description": "One of the report's top gaps as a next step (UPSK-08, 23 Nov), built in code from the gap\nlist (`upskills.next_moves`): its kind, how much it matters, what would close it (the analyst's\nevidence, once it has labelled the term), and who asks.",
+      "properties": {
+        "askedBy": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "category": {
+          "$ref": "#/$defs/KeywordCategory"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "familyNote": {
+          "type": "string"
+        },
+        "jobs": {
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/MoveKind"
+        },
+        "nearMisses": {
+          "default": 0,
+          "type": "integer"
+        },
+        "outsideField": {
+          "default": false,
+          "type": "boolean"
+        },
+        "score": {
+          "type": "number"
+        },
+        "term": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "term",
+        "kind",
+        "jobs",
+        "nearMisses",
+        "score",
+        "askedBy",
+        "outsideField"
+      ],
+      "title": "NextMove",
       "type": "object"
     },
     "OptimiseChange": {
@@ -3393,6 +3770,45 @@
       "title": "PreviewRead",
       "type": "object"
     },
+    "PreviewReadTally": {
+      "description": "23 Nov: what a bulk preview read (`read_previews`) came to, for the toast that ends it \u2014\n\"Read 10: 7 added to your list, 2 under your bar, 1 couldn't be read\". `read` is every preview\nit tried; the rest add up to it once the run has finished.",
+      "properties": {
+        "added": {
+          "default": 0,
+          "type": "integer"
+        },
+        "hidden": {
+          "default": 0,
+          "type": "integer"
+        },
+        "read": {
+          "default": 0,
+          "type": "integer"
+        },
+        "underBar": {
+          "default": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "default": 0,
+          "type": "integer"
+        },
+        "unscored": {
+          "default": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "read",
+        "added",
+        "underBar",
+        "hidden",
+        "unread",
+        "unscored"
+      ],
+      "title": "PreviewReadTally",
+      "type": "object"
+    },
     "ProfileChannels": {
       "properties": {
         "boardSearch": {
@@ -3482,6 +3898,10 @@
           "default": 0.0,
           "type": "number"
         },
+        "inSkills": {
+          "default": false,
+          "type": "boolean"
+        },
         "jobs": {
           "type": "integer"
         },
@@ -3513,7 +3933,8 @@
         "line",
         "nearMisses",
         "importance",
-        "merged"
+        "merged",
+        "inSkills"
       ],
       "title": "QuickWin",
       "type": "object"
@@ -3934,6 +4355,10 @@
             }
           ]
         },
+        "descriptionSource": {
+          "const": "pasted",
+          "type": "string"
+        },
         "descriptionStatus": {
           "enum": [
             "full",
@@ -3998,6 +4423,9 @@
         },
         "location": {
           "$ref": "#/$defs/Location"
+        },
+        "outsidePlaces": {
+          "type": "boolean"
         },
         "possiblyClosed": {
           "default": false,
@@ -4211,6 +4639,12 @@
         "googleSearchesPerDay": {
           "type": "integer"
         },
+        "lookupsLeftToday": {
+          "type": "integer"
+        },
+        "lookupsPerDay": {
+          "type": "integer"
+        },
         "nextRunAt": {
           "type": "string"
         },
@@ -4324,6 +4758,10 @@
         "searchSchedule": {
           "$ref": "#/$defs/SearchSchedule"
         },
+        "showPreviewsOutsidePlaces": {
+          "default": true,
+          "type": "boolean"
+        },
         "spentThisWeekUsd": {
           "type": "number"
         },
@@ -4347,7 +4785,8 @@
         "searchSchedule",
         "scheduledIntake",
         "learnedRanking",
-        "dailyScoreLimit"
+        "dailyScoreLimit",
+        "showPreviewsOutsidePlaces"
       ],
       "title": "Settings",
       "type": "object"
@@ -4408,6 +4847,10 @@
         "secrets": {
           "$ref": "#/$defs/SecretsStatus"
         },
+        "showPreviewsOutsidePlaces": {
+          "default": true,
+          "type": "boolean"
+        },
         "spentThisWeekUsd": {
           "type": "number"
         },
@@ -4432,6 +4875,7 @@
         "scheduledIntake",
         "learnedRanking",
         "dailyScoreLimit",
+        "showPreviewsOutsidePlaces",
         "secrets",
         "llmProvider",
         "allowClearJobs",
@@ -4494,6 +4938,10 @@
           },
           "type": "array"
         },
+        "previewsOutside": {
+          "default": 0,
+          "type": "integer"
+        },
         "previewsTotal": {
           "default": 0,
           "type": "integer"
@@ -4510,6 +4958,10 @@
               "type": "null"
             }
           ]
+        },
+        "showPreviewsOutsidePlaces": {
+          "default": true,
+          "type": "boolean"
         },
         "snoozed": {
           "type": "integer"
@@ -4534,7 +4986,9 @@
         "rejected",
         "activeRunIds",
         "previews",
-        "previewsTotal"
+        "previewsTotal",
+        "previewsOutside",
+        "showPreviewsOutsidePlaces"
       ],
       "title": "ShortlistMeta",
       "type": "object"
@@ -5183,6 +5637,13 @@
           },
           "type": "array"
         },
+        "nextMoves": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/NextMove"
+          },
+          "type": "array"
+        },
         "ownFamily": {
           "type": "string"
         },
@@ -5191,6 +5652,16 @@
             "$ref": "#/$defs/QuickWin"
           },
           "type": "array"
+        },
+        "rescoreJobs": {
+          "default": 0,
+          "type": "integer"
+        },
+        "scoreAllowance": {
+          "type": "integer"
+        },
+        "summary": {
+          "type": "string"
         },
         "version": {
           "default": "",
@@ -5212,7 +5683,9 @@
         "coverage",
         "byCategory",
         "families",
-        "version"
+        "version",
+        "nextMoves",
+        "rescoreJobs"
       ],
       "title": "UpskillsReport",
       "type": "object"

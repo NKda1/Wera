@@ -304,6 +304,40 @@ def build(
     return {"cv": person, "design": design or default_design(), "locale": locale or dict(DEFAULT_LOCALE)}, unresolved
 
 
+def general(cv: MasterCV) -> TailoredCV:
+    """The master CV as a CV for no job in particular (CV-10, 23 Nov): every role and project with
+    every line that has text, the summary, and the whole skills list — what the master CV editor's
+    preview renders. Lines cite themselves, so `build` and the Writing checks read it as a pack."""
+    from ..schemas.pack import GuardResult
+
+    sections = [
+        CvSection(
+            kind=kind,
+            items=[
+                CvItem(role_id=r.id, bullets=[Cited(text=b.text, source_ids=[b.id]) for b in r.bullets if b.text.strip()])
+                for r in roles
+            ],
+        )
+        for kind, roles in (("experience", cv.experience), ("projects", cv.projects))
+        if roles
+    ]
+    return TailoredCV(
+        job_id="",
+        cv_version=cv.version,
+        summary=Cited(text=cv.summary.text if cv.summary else "", source_ids=[cv.summary.id] if cv.summary else []),
+        sections=sections,
+        skills=[s.name.strip() for s in cv.skills if s.name.strip()],
+        omitted_bullet_ids=[],
+        guard=GuardResult(pass_=True, violations=[], repaired=False),
+    )
+
+
+def master_page_size(cv: MasterCV) -> PageSize:
+    """US Letter for someone in the US or Canada, A4 everywhere else (as `page_size` for a job)."""
+    countries = country_of(cv.person.location or "")
+    return "us-letter" if countries and countries <= LETTER_COUNTRIES else "a4"
+
+
 @cache
 def _dumper() -> Any:
     import yaml

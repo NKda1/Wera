@@ -45,7 +45,8 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 // then a model call, all inside the request.
 // A preview read in full (21 Nov): a Serper lookup, the read ladder (a browser render at worst)
 // and a score, inside the request — and approving a preview reads it first.
-const SLOW_ROUTES = [/^\/cv\/(parse|import)\b/, /^\/applications\/[^/]+\/company-brief$/, /^\/jobs\/[^/]+\/(read|decision)$/];
+// 23 Nov (MATCH-04): approving a summary-only job, and "Find the full ad" on its pack, look it up first.
+const SLOW_ROUTES = [/^\/cv\/(parse|import)\b/, /^\/applications\/[^/]+\/company-brief$/, /^\/jobs\/[^/]+\/(read|decision|description)$/];
 const SLOW_TIMEOUT_MS = 330_000;
 
 function timeoutFor(path: string): number {
@@ -126,6 +127,8 @@ export async function forward(req: Request, path: string): Promise<Response> {
 
 export const agent = {
   navCounts: () => json<NavCounts>("/nav"),
+  /** SET-08 (23 Nov): whether it's up, and which source it started with (the dev handshake). */
+  health: () => json<{ ok: boolean; demoMode: boolean; codeVersion?: string }>("/healthz"),
   sites: () => json<SiteOption[]>("/sites"),
   /** SRCH-11: the countries a profile can target, with what searches each. */
   places: () => json<PlaceOption[]>("/places"),

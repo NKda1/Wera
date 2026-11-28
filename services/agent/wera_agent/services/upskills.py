@@ -57,6 +57,7 @@ from ..schemas.upskills import (
     LevelDemand,
     NearMissJob,
     NearMissView,
+    NextMove,
     Programme,
     QuickWin,
     SkillDemand,
@@ -518,6 +519,7 @@ def report(
             by_category=near_categories,
             education=_education(education_asks, cv, field, near=near_asks),
         )
+        view.next_moves = next_moves(view.missing)
     return UpskillsReport(
         window_days=days,
         jobs_considered=considered,
@@ -534,7 +536,40 @@ def report(
         ],
         family=family,
         with_near_misses=view,
+        next_moves=next_moves(missing),
     )
+
+
+# "Your next moves" (UPSK-08, 23 Nov): this many of the top gaps.
+NEXT_MOVES = 5
+_MOVE_KIND = {"qualification": "qualification", "tool": "tool"}
+
+
+def next_moves(missing: list[Upskill], *, top: int = NEXT_MOVES) -> list[NextMove]:
+    """The top gaps by their weight (`Upskill.score`), as next moves grouped by kind — a
+    qualification, a tool, or a skill (a methodology or hard skill, or none given). The groups come
+    in the order of their best move, and each group best first, so the first move is always the
+    heaviest gap. In code: the analyst's evidence and family note are carried, never weighed."""
+    best = sorted(missing, key=lambda u: (-u.score, -u.jobs, u.term.lower()))[:top]
+    moves = [
+        NextMove(
+            term=u.term,
+            kind=_MOVE_KIND.get(u.category or "", "skill"),  # type: ignore[arg-type]
+            category=u.category,
+            jobs=u.jobs,
+            near_misses=u.near_misses,
+            score=u.score,
+            evidence=u.evidence,
+            family_note=u.family_note,
+            asked_by=list(dict.fromkeys([*(e.company for e in u.examples), *(e.company for e in u.near_miss_examples)]))[:3],
+            outside_field=u.outside_field,
+        )
+        for u in best
+    ]
+    first: dict[str, int] = {}
+    for i, m in enumerate(moves):
+        first.setdefault(m.kind, i)
+    return sorted(moves, key=lambda m: first[m.kind])  # stable: each group keeps its weight order
 
 
 def _education(

@@ -37,6 +37,8 @@ class Application(Model):
     approved_at: Opt[str] = None
     submitted_at: Opt[str] = None
     follow_up_at: Opt[str] = None
+    # TRK-04 (23 Nov): the next interview, set on the tracker.
+    interview_at: Opt[str] = None
     notes: Opt[str] = None
 
 
@@ -72,6 +74,12 @@ class DraftProgress(Model):
 class ApplicationWithJob(Application):
     job: ApplicationJob
     draft: Opt[DraftProgress] = None
+    # 23 Nov (MATCH-04, G2): the pack was drafted from a job API's summary of the ad, not the ad —
+    # approved "anyway", or before approving looked for the ad. The Review screen says so and
+    # offers "Find the full ad" and "Paste it", either of which redrafts. `summary_chars`: how long
+    # that summary is, for the banner.
+    from_summary: Opt[bool] = None
+    summary_chars: Opt[int] = None
 
 
 class ApplicationListItem(ApplicationWithJob):

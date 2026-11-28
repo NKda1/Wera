@@ -28,6 +28,7 @@ from ..schemas.llm_outputs import (
     KEYWORD_LIMIT,
     PROPOSALS_PER_PLAN,
     REASON_LIMIT,
+    SUMMARY_LIMIT,
 )
 
 OPEN = "<<<UNTRUSTED DATA"
@@ -269,6 +270,12 @@ UPSKILLS_ANALYSE = ChatPromptTemplate.from_messages(
             "beyond the status given.\n"
             f"- `family_note`: optional, at most {FAMILY_NOTE_LIMIT} characters, only when the "
             'kinds of role asking say something worth knowing: "mostly quant roles".\n\n'
+            "Only when the input has a `Report overview`, also return `summary`: two or three short "
+            f"sentences, at most {SUMMARY_LIMIT} characters, on what these jobs ask of this CV and "
+            'where to start, in plain words to the applicant ("you"). Name only terms the overview '
+            "names and use only its numbers; a sentence naming anything else is discarded. Never "
+            "claim the applicant has or lacks anything beyond the statuses given. With no overview, "
+            "leave `summary` out. The term list may be empty.\n\n"
             "Work only from the list. Don't add terms. " + _DATA_RULE,
         ),
         ("human", "{terms}"),

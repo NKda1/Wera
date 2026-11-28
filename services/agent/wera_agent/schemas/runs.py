@@ -20,7 +20,11 @@ type SearchChannel = Literal["board_search", "email_alert", "watchlist"]
 #
 # `SearchChannel` is the narrow type: anything offering channels as *choices* takes that, and only
 # something displaying a run takes this one.
-type IntakeChannel = Literal["board_search", "email_alert", "watchlist", "rescore", "score_more"]
+#
+# `read_previews` (23 Nov, SRCH-26) is the third that isn't a channel: previews the person asked to
+# read in bulk — "Read the best 10", "Read selected" — read and scored as a run, so the same panel
+# shows its progress and Cancel stops it.
+type IntakeChannel = Literal["board_search", "email_alert", "watchlist", "rescore", "score_more", "read_previews"]
 
 
 # UX-01: the stages a run moves through, in order. Every one of these already existed as a step
@@ -86,6 +90,24 @@ class RunStep(Model):
     ms: int | None = None  # how long it took, when it was timed
 
 
+class PreviewReadTally(Model):
+    """23 Nov: what a bulk preview read (`read_previews`) came to, for the toast that ends it —
+    "Read 10: 7 added to your list, 2 under your bar, 1 couldn't be read". `read` is every preview
+    it tried; the rest add up to it once the run has finished."""
+
+    read: int = 0
+    # On the list, scored at or above the fit bar.
+    added: int = 0
+    # On the list too — the person asked for these, so the bar doesn't hide them — scored under it.
+    under_bar: int = 0
+    # Read in full, then hidden by a rule other than where it is (an excluded word, a level).
+    hidden: int = 0
+    # Couldn't be read: a hunted link refused or gone. Each stays a preview.
+    unread: int = 0
+    # Read but not scored (a scoring call failed or a limit came first): on the list, waiting.
+    unscored: int = 0
+
+
 class IntakeRun(Model):
     id: str
     channel: IntakeChannel
@@ -127,6 +149,8 @@ class IntakeRun(Model):
     # the steps it has finished, oldest first.
     stage_progress: float = 0
     log: list[RunStep] = []
+    # 23 Nov: a `read_previews` run's tally, as far as it has got. Absent on every other run.
+    previews: Opt[PreviewReadTally] = None
 
 
 class ChannelSummary(Model):

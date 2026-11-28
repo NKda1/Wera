@@ -14,6 +14,7 @@ import {
   filtersHref,
   focusCategory,
   focusStatus,
+  inCategory,
   jobsAsking,
   missingOnly,
   pickView,
@@ -25,6 +26,7 @@ import {
 } from "@/lib/upskills";
 import { EducationCard } from "./EducationCard";
 import { GapTable } from "./GapTable";
+import { StartCard } from "./StartCard";
 import { CategoryBars, CoverageDonut, DemandBars, STATUS, StatusLegend } from "./SkillCharts";
 
 const chip = (on: boolean) =>
@@ -172,6 +174,22 @@ export function UpskillsBoard({ report, initial }: { report: UpskillsReport; ini
         <Card className="p-5 text-ink-2">No scored jobs in this window yet. Run a search and this fills in from what those posts ask for.</Card>
       ) : (
         <>
+          {/* UPSK-08 (23 Nov): where to start — the summary, next moves and quick wins to add. */}
+          <StartCard
+            summary={report.summary}
+            moves={view.nextMoves.filter((m) => inCategory(category, m) && show.includes("missing"))}
+            wins={s.quickWins}
+            jobs={jobs}
+            rescoreJobs={report.rescoreJobs ?? 0}
+            allowance={report.scoreAllowance}
+            win={win}
+            winAnchor={winAnchor}
+            onMove={(term) => {
+              setHighlight({ term, at: Date.now() });
+              window.history.replaceState(null, "", `${filtersHref(filters)}#${upskillAnchor(term)}`);
+            }}
+          />
+
           <section aria-label="At a glance" className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Stat
               label="Jobs analysed"
@@ -212,34 +230,6 @@ export function UpskillsBoard({ report, initial }: { report: UpskillsReport; ini
 
           {(category === "all" || category === "qualification") && show.includes("missing") ? (
             <EducationCard education={view.education} qualifications={s.qualifications} jobs={jobs} />
-          ) : null}
-
-          {s.quickWins.length ? (
-            <Card className="p-5" aria-labelledby="wins-title">
-              <h2 id="wins-title" className="text-[16px] font-bold">
-                Already on your CV — say so
-              </h2>
-              <p className="mt-1 text-small text-ink-2">
-                Posts ask for these, and a line on your CV shows each one, but your skills list doesn&apos;t name them. Adding them is the quickest ATS
-                gain there is — <Link href="/cv" className="underline hover:text-forest-700">add them on your CV</Link> if you&apos;d claim them.
-              </p>
-              <ul className="mt-3 grid gap-x-6 gap-y-2.5 md:grid-cols-2">
-                {s.quickWins.map((w) => (
-                  <li
-                    key={w.term}
-                    id={winAnchor(w.term)}
-                    tabIndex={-1}
-                    className={cn("scroll-mt-20 p-1 text-[14px] outline-none focus-visible:ring-2 focus-visible:ring-forest-700", win === w.term && "bg-mint-100")}
-                  >
-                    <span className="font-semibold">{w.term}</span>
-                    <span className="text-ink-2"> · {jobsAsking(w, jobs)}</span>
-                    {w.line ? <p className="line-clamp-2 text-small text-ink-2">“{w.line}”</p> : null}
-                    {/* UPSK-08: the analyst's line on how to show it, once it has labelled the term. */}
-                    {w.evidence ? <p className="text-small text-ink">{w.evidence}</p> : null}
-                  </li>
-                ))}
-              </ul>
-            </Card>
           ) : null}
 
           <GapTable missing={s.missing} jobs={jobs} highlight={highlight} />

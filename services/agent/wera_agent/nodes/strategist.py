@@ -1110,7 +1110,7 @@ LOOKUP_BAR = PREVIEW_GOOD
 
 
 def api_lookups(total: int) -> int:
-    """The job APIs' share of a search's lookups: 10 of 15."""
+    """The job APIs' share of a search's lookups: 16 of 25 (23 Nov; 10 of 15 before)."""
     return int(total * API_SHARE + 1e-9)
 
 

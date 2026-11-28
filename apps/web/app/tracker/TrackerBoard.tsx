@@ -1,310 +1,375 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import { api } from "@/lib/api";
-import { ALLOWED, STATUS_LABEL } from "@/lib/applications";
-import { employerLine, formatAgo, formatDate, formatLocation } from "@/lib/format";
-import type { ApplicationStatus, ApplicationWithJob } from "@/lib/types";
-import { Button } from "@/lib/ui/Button";
+import { useEffect, useState, type DragEvent } from "react";
+import { STATUS_LABEL } from "@/lib/applications";
+import { api, type ReasonCode } from "@/lib/api";
+import { formatDate, formatTime } from "@/lib/format";
+import type { ApplicationListItem, ApplicationStatus } from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
-import { Dialog } from "@/lib/ui/Dialog";
-import { Input, Label, Select, Textarea } from "@/lib/ui/Field";
-import { revealInline, useScrollEdges } from "@/lib/ui/scrollEdges";
 import { useToast } from "@/lib/ui/Toast";
-import { DraftProgress } from "../review/_components/DraftProgress";
-import { JobLinks } from "@/lib/ui/JobLinks";
+import { CLOSED, COLUMNS, dropOn, dueThisWeek, relDay, type DropZone, type Sort } from "./board";
+import { MoveDialogs, type Ask } from "./MoveDialogs";
+import { TrackerCard, type CardActions } from "./TrackerCard";
+import { TrackerList } from "./TrackerList";
 
-const COLUMNS: { id: string; title: string; statuses: ApplicationStatus[] }[] = [
-  { id: "drafting", title: "Drafting", statuses: ["drafting", "changes_requested"] },
-  { id: "review", title: "To review", statuses: ["ready_for_review"] },
-  { id: "approved", title: "Approved", statuses: ["approved"] },
-  { id: "submitted", title: "Submitted", statuses: ["submitted"] },
-  { id: "interview", title: "Interview", statuses: ["interview"] },
-  { id: "offer", title: "Offer", statuses: ["offer"] },
-  { id: "closed", title: "Closed", statuses: ["rejected", "withdrawn"] },
-];
+const DRAG_TYPE = "text/x-wera-application";
+const VIEW_KEY = "wera.tracker.view";
+const SORT_KEY = "wera.tracker.sort";
+/** A long column shows this many cards, then "Show all". */
+const CAP = 12;
 
-const CONFIRM: Partial<Record<ApplicationStatus, string>> = {
-  discarded: "The pack is deleted and the job leaves your pipeline.",
-  withdrawn: "Marks the application as withdrawn. You'll still see it under Closed.",
-  rejected: "Moves it to Closed. Add a note about what you heard, if anything.",
-};
+type View = "board" | "list";
 
-export function TrackerBoard({ apps }: { apps: ApplicationWithJob[] }) {
+function readPref<T>(key: string, fallback: T, ok: (v: unknown) => boolean): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const v = JSON.parse(raw);
+    return ok(v) ? (v as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function writePref(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // A private window or blocked storage: the choice lasts until the page is left.
+  }
+}
+
+/** The tracker (TRK-01/02/04, 23 Nov): a board that fits the page, or a sortable list, with the
+ *  week's follow-ups and interviews above it. Cards move by drag or by their "Move to…" menu; both
+ *  follow §7.2 (`board.ts`), and a move that needs a date or a reason asks for it first. */
+export function TrackerBoard({ apps: served }: { apps: ApplicationListItem[] }) {
   const router = useRouter();
   const toast = useToast();
-  const [confirm, setConfirm] = useState<{ app: ApplicationWithJob; to: ApplicationStatus }>();
-  const drafting = apps.some((a) => a.status === "drafting");
+  const [ask, setAsk] = useState<Ask>();
+  const [view, setView] = useState<View>("board");
+  const [sort, setSort] = useState<Sort>({ key: "status", dir: "asc" });
+  const [dragging, setDragging] = useState<ApplicationListItem>();
+  const [over, setOver] = useState<DropZone>();
+  // What a move returned, shown until the refreshed list arrives (and dropped when it does).
+  const [moved, setMoved] = useState<{ for: ApplicationListItem[]; map: Record<string, ApplicationListItem> }>({ for: served, map: {} });
+  const overrides = moved.for === served ? moved.map : {};
+  const apps = served.map((a) => overrides[a.id] ?? a).filter((a) => a.status !== "discarded");
 
+  useEffect(() => {
+    setView(readPref<View>(VIEW_KEY, "board", (v) => v === "board" || v === "list"));
+    setSort(readPref<Sort>(SORT_KEY, { key: "status", dir: "asc" }, (v) => !!v && typeof v === "object" && "key" in v && "dir" in v));
+  }, []);
+
+  const drafting = apps.some((a) => a.status === "drafting");
   useEffect(() => {
     if (!drafting) return;
     const t = setInterval(() => router.refresh(), 2000);
     return () => clearInterval(t);
   }, [drafting, router]);
 
-  const now = Date.now();
-  const due = apps.filter((a) => a.status === "submitted" && a.followUpAt && new Date(a.followUpAt).getTime() <= now).length;
-  const count = (s: ApplicationStatus) => apps.filter((a) => a.status === s).length;
+  const settle = (app: ApplicationListItem, next: Partial<ApplicationListItem>) => {
+    setMoved((m) => ({ for: served, map: { ...(m.for === served ? m.map : {}), [app.id]: { ...app, ...next } } }));
+    router.refresh();
+  };
+  const fail = (err: unknown, fallback: string) => toast({ tone: "error", message: err instanceof Error ? err.message : fallback });
 
-  const move = async (app: ApplicationWithJob, to: ApplicationStatus) => {
+  const patch: CardActions["patch"] = async (app, body, message) => {
     try {
-      await api.patchApplication(app.id, { status: to });
-      toast({ tone: "ok", message: to === "submitted" ? `${app.job.company}: marked submitted. Follow-up in 7 days.` : `${app.job.company} moved to ${STATUS_LABEL[to].toLowerCase()}.` });
-      router.refresh();
+      settle(app, await api.patchApplication(app.id, body));
+      toast({ tone: "ok", message });
+      return true;
     } catch (err) {
-      toast({ tone: "error", message: err instanceof Error ? err.message : "Couldn't move it." });
+      fail(err, "Couldn't save.");
+      return false;
     }
   };
 
-  const request = (app: ApplicationWithJob, to: ApplicationStatus) => (CONFIRM[to] ? setConfirm({ app, to }) : move(app, to));
+  const doMove = async (app: ApplicationListItem, to: ApplicationStatus, extra: { submittedAt?: string; interviewAt?: string; reasonCode?: ReasonCode; reason?: string } = {}) => {
+    try {
+      const out = await api.patchApplication(app.id, { status: to, ...extra });
+      settle(app, out);
+      const message =
+        to === "submitted"
+          ? `${app.job.company}: marked submitted. Follow-up on ${formatDate(out.followUpAt, { weekday: "short", day: "numeric", month: "short" })}.`
+          : to === "discarded"
+            ? app.status === "drafting"
+              ? "Draft cancelled. The job is back on your shortlist."
+              : "Pack discarded."
+            : `${app.job.company} moved to ${STATUS_LABEL[to].toLowerCase()}.`;
+      toast({ tone: "ok", message });
+    } catch (err) {
+      fail(err, "Couldn't move it.");
+    }
+  };
 
-  // Seven 280px columns are wider than any screen, and the board's scrollbar was hidden: nothing
-  // said Interview, Offer or Closed existed past the edge. The strip above names every column with
-  // its count, marks the ones in view, and scrolls the board to the one pressed.
-  const board = useRef<HTMLDivElement>(null);
-  const [inView, setInView] = useState<Set<string>>(new Set());
-  useEffect(() => {
-    const el = board.current;
+  const approve = async (app: ApplicationListItem) => {
+    try {
+      settle(app, await api.approvePack(app.id));
+      toast({ tone: "ok", message: `${app.job.company}: pack approved. Apply on the employer's site, then mark it submitted.` });
+    } catch (err) {
+      fail(err, "Couldn't approve it.");
+    }
+  };
+
+  /** Every move starts here, from a drop or a menu: the ones that need a say ask first. */
+  const move: CardActions["move"] = (app, to) => {
+    if (to === "approved") setAsk({ step: "approve", app });
+    else if (to === "submitted") setAsk({ step: "submit", app });
+    else if (to === "interview") setAsk({ step: "interview", app });
+    else if (to === "rejected" || to === "withdrawn") setAsk({ step: "close", app, options: [to] });
+    else if (to === "discarded") setAsk({ step: "discard", app });
+    else doMove(app, to);
+  };
+  const actions: CardActions = { move, patch };
+
+  // ---- drag and drop (native; the Move menu is the keyboard path) ----
+  const startDrag = (app: ApplicationListItem) => (e: DragEvent<HTMLLIElement>) => {
+    e.dataTransfer.setData(DRAG_TYPE, app.id);
+    e.dataTransfer.effectAllowed = "move";
+    setDragging(app);
+  };
+  const endDrag = () => {
+    setDragging(undefined);
+    setOver(undefined);
+  };
+  const zoneProps = (zone: DropZone) => ({
+    onDragOver: (e: DragEvent) => {
+      if (!dragging && !e.dataTransfer.types.includes(DRAG_TYPE)) return;
+      // Accepted everywhere, so an illegal drop still lands and can say why it snapped back.
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      if (over !== zone) setOver(zone);
+    },
+    onDragLeave: (e: DragEvent) => {
+      if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null) && over === zone) setOver(undefined);
+    },
+    onDrop: (e: DragEvent) => {
+      e.preventDefault();
+      const id = e.dataTransfer.getData(DRAG_TYPE);
+      const app = apps.find((a) => a.id === id) ?? dragging;
+      endDrag();
+      if (!app) return;
+      const d = dropOn(app.status, zone);
+      if (d.kind === "illegal") toast({ tone: "attention", message: `${app.job.company} stays where it was. ${d.reason}` });
+      else if (d.kind === "move") move(app, d.to);
+      else if (d.kind === "close") setAsk({ step: "close", app, options: d.options });
+    },
+  });
+  /** How a zone looks while a card is dragged: open to it, or not. */
+  const zoneTone = (zone: DropZone) => {
+    if (!dragging) return "";
+    const d = dropOn(dragging.status, zone);
+    if (d.kind === "same") return "";
+    if (d.kind === "illegal") return "opacity-50";
+    return over === zone ? "outline-2 outline-dashed outline-forest-700 bg-mint-100" : "outline-1 outline-dashed outline-forest-700/60";
+  };
+
+  const now = Date.now();
+  const due = dueThisWeek(apps, now);
+  const overdue = due.filter((d) => d.overdue).length;
+  const count = (s: ApplicationStatus) => apps.filter((a) => a.status === s).length;
+  const closed = apps.filter((a) => CLOSED.includes(a.status));
+
+  const reveal = (id: string) => {
+    const el = document.getElementById(view === "list" ? `row-${id}` : `card-${id}`);
     if (!el) return;
-    const seen = new IntersectionObserver(
-      (entries) =>
-        setInView((prev) => {
-          const next = new Set(prev);
-          for (const e of entries) {
-            const id = (e.target as HTMLElement).dataset.column!;
-            if (e.isIntersecting) next.add(id);
-            else next.delete(id);
-          }
-          return next;
-        }),
-      { root: el, threshold: 0.6 },
-    );
-    for (const col of el.querySelectorAll<HTMLElement>("[data-column]")) seen.observe(col);
-    return () => seen.disconnect();
-  }, []);
-  // On a phone the strip is one row that scrolls sideways (wrapped, it took three rows of the
-  // screen), and it follows the board: swipe to Offer and Offer's button comes into view.
-  const strip = useRef<HTMLElement>(null);
-  const stripFade = useScrollEdges(strip);
-  useEffect(() => {
-    const first = COLUMNS.find((c) => inView.has(c.id));
-    if (first) revealInline(strip.current, strip.current?.querySelector<HTMLElement>(`[data-jump="${first.id}"]`) ?? null);
-  }, [inView]);
-  const jumpTo = (id: string) => {
-    const el = board.current;
-    const col = el?.querySelector<HTMLElement>(`[data-column="${id}"]`);
-    if (!el || !col) return;
-    const pad = parseFloat(getComputedStyle(el).scrollPaddingLeft) || 0;
-    el.scrollTo({ left: col.getBoundingClientRect().left - el.getBoundingClientRect().left + el.scrollLeft - pad, behavior: "smooth" });
+    el.closest("details")?.setAttribute("open", "");
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.focus({ preventScroll: true });
   };
 
   return (
     <div>
-      <div className="mx-auto max-w-[920px] lg:mx-0 lg:max-w-none">
-        <h1 className="text-[34px] leading-[1.05] font-bold tracking-[-0.025em] sm:text-display">Tracker</h1>
-        <p className="mt-2 text-small text-ink-2">
-          {count("submitted")} submitted · {count("interview")} interviewing · {count("offer")} offers
-          {due ? <span className="font-semibold text-amber-700"> · {due} follow-up{due > 1 ? "s" : ""} due</span> : null}. You move every card; WERA never submits anything.
-        </p>
-      </div>
-
-      <nav
-        ref={strip}
-        style={stripFade}
-        aria-label="Jump to a column"
-        className="scrollbar-none mt-6 -mx-4 flex gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0"
-      >
-        {COLUMNS.map((col) => {
-          const n = apps.filter((a) => col.statuses.includes(a.status)).length;
-          return (
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="text-[34px] leading-[1.05] font-bold tracking-[-0.025em] sm:text-display">Tracker</h1>
+          <p className="mt-2 text-small text-ink-2">
+            {count("ready_for_review")} to review · {count("submitted")} submitted · {count("interview")} interviewing · {count("offer")} offers
+            {overdue ? (
+              <span className="font-semibold text-amber-700">
+                {" "}
+                · {overdue} follow-up{overdue > 1 ? "s" : ""} overdue
+              </span>
+            ) : null}
+            . Drag a card to move it, or use its Move to… menu. You move every card; WERA never submits anything.
+          </p>
+        </div>
+        <div role="group" aria-label="View" className="flex shrink-0 border border-line bg-surface p-0.5">
+          {(["board", "list"] as const).map((v) => (
             <button
-              key={col.id}
+              key={v}
               type="button"
-              data-jump={col.id}
-              onClick={() => jumpTo(col.id)}
+              aria-pressed={view === v}
+              onClick={() => {
+                setView(v);
+                writePref(VIEW_KEY, v);
+              }}
               className={cn(
-                "inline-flex min-h-9 shrink-0 items-center gap-1.5 border px-3 text-[13px] font-semibold transition-colors duration-150 pointer-coarse:min-h-11",
-                inView.has(col.id) ? "border-forest-700 bg-mint-100 text-forest-900" : "border-line bg-surface text-ink-2 hover:border-forest-700 hover:text-forest-700",
+                "min-h-9 px-3.5 text-[14px] font-semibold transition-colors pointer-coarse:min-h-11",
+                view === v ? "bg-accent-strong text-white" : "text-ink-2 hover:text-ink",
               )}
             >
-              {col.title}
-              <span className="font-normal tabular-nums opacity-70">{n}</span>
+              {v === "board" ? "Board" : "List"}
             </button>
-          );
-        })}
-      </nav>
-
-      {/* Bleeds to the screen edge by exactly main's padding (`px-4 sm:px-10 lg:px-16`); it used to
-          stop 8px short from 640px and 16px short from 1024px. The scrollbar shows where a mouse
-          is the way to scroll it, and stays hidden on touch, where swiping is. */}
-      <div
-        ref={board}
-        className="mt-4 -mx-4 flex snap-x scroll-px-4 gap-4 overflow-x-auto px-4 pb-4 [scrollbar-width:thin] pointer-coarse:scrollbar-none sm:-mx-10 sm:scroll-px-10 sm:px-10 lg:-mx-16 lg:scroll-px-16 lg:px-16"
-      >
-        {COLUMNS.map((col) => {
-          const items = apps.filter((a) => col.statuses.includes(a.status));
-          return (
-            <section
-              key={col.id}
-              data-column={col.id}
-              aria-labelledby={`col-${col.id}`}
-              className="flex w-[280px] shrink-0 snap-start flex-col rounded-card bg-mint-100/60 p-3"
-            >
-              <h2 id={`col-${col.id}`} className="mb-3 flex items-center justify-between px-1 text-[14px] font-bold">
-                {col.title}
-                <span className="rounded-none bg-surface px-2 py-0.5 text-[12px] tabular-nums text-ink-2">{items.length}</span>
-              </h2>
-              <ul className="flex flex-col gap-2.5">
-                {items.map((a) => (
-                  <TrackerCard key={a.id} app={a} onMove={(to) => request(a, to)} />
-                ))}
-                {!items.length ? <li className="rounded-control border border-dashed border-line px-3 py-6 text-center text-small text-ink-2">Nothing here</li> : null}
-              </ul>
-            </section>
-          );
-        })}
+          ))}
+        </div>
       </div>
 
-      <Dialog
-        open={!!confirm}
-        onClose={() => setConfirm(undefined)}
-        size="sm"
-        title={confirm ? `Move ${confirm.app.job.company} to ${STATUS_LABEL[confirm.to].toLowerCase()}?` : ""}
-        description={confirm ? CONFIRM[confirm.to] : undefined}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setConfirm(undefined)}>
-              Cancel
-            </Button>
-            <Button
-              variant={confirm?.to === "discarded" ? "danger" : "primary"}
-              onClick={() => {
-                const c = confirm!;
-                setConfirm(undefined);
-                move(c.app, c.to);
-              }}
-            >
-              Move
-            </Button>
-          </>
-        }
-      />
+      <section aria-labelledby="due-week" className="mt-5 border border-line bg-surface px-4 py-3">
+        <h2 id="due-week" className="text-[14px] font-bold">
+          Due this week
+        </h2>
+        {due.length ? (
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {due.map((d) => (
+              <li key={`${d.app.id}-${d.kind}`}>
+                <button
+                  type="button"
+                  onClick={() => reveal(d.app.id)}
+                  className={cn(
+                    "flex min-h-9 items-center gap-2 border px-2.5 py-1 text-left text-[13px] hover:border-forest-700 pointer-coarse:min-h-11",
+                    d.overdue ? "border-amber-100 bg-amber-50 text-amber-700" : "border-line bg-mint-50",
+                  )}
+                >
+                  <span className="font-semibold">{d.kind === "interview" ? "Interview" : d.overdue ? "Follow-up overdue" : "Follow up"}</span>
+                  <span>
+                    {d.app.job.company} · {formatDate(d.at, { weekday: "short", day: "numeric", month: "short" })}
+                    {d.kind === "interview" ? `, ${formatTime(d.at)}` : ""}
+                  </span>
+                  <span className="opacity-75">{relDay(d.days)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1 text-small text-ink-2">Nothing due in the next 7 days. Follow-ups and interviews you set show here.</p>
+        )}
+      </section>
+
+      {view === "list" ? (
+        <TrackerList
+          apps={apps}
+          actions={actions}
+          sort={sort}
+          onSort={(s) => {
+            setSort(s);
+            writePref(SORT_KEY, s);
+          }}
+        />
+      ) : (
+        <>
+          {/* Fits the page: stacked lanes below xl, side by side from it, where a busy column takes
+              more of the width and an empty one is a slim drop target. Cards flow into as many
+              sub-columns as their column has room for (container queries). */}
+          <div className="mt-4 flex flex-col gap-3 xl:flex-row xl:items-start">
+            {COLUMNS.map((col) => {
+              const items = apps.filter((a) => col.statuses.includes(a.status));
+              return (
+                <Column
+                  key={col.id}
+                  id={col.id}
+                  title={col.title}
+                  items={items}
+                  tone={zoneTone(col.id)}
+                  zone={zoneProps(col.id)}
+                  actions={actions}
+                  dragging={dragging}
+                  startDrag={startDrag}
+                  endDrag={endDrag}
+                />
+              );
+            })}
+          </div>
+
+          <details className={cn("group mt-3 rounded-card bg-mint-100/60", zoneTone("closed"))} {...zoneProps("closed")}>
+            <summary aria-label={`Closed, ${closed.length}`} className="flex min-h-11 cursor-pointer list-none items-center justify-between px-4 text-[14px] font-bold">
+              <span id="col-closed">
+                Closed <span className="font-normal text-ink-2">· rejected and withdrawn</span>
+              </span>
+              <span className="flex items-center gap-2">
+                <span className="bg-surface px-2 py-0.5 text-[12px] tabular-nums text-ink-2">{closed.length}</span>
+                <span aria-hidden="true" className="text-ink-2 transition-transform group-open:rotate-180">
+                  ▾
+                </span>
+              </span>
+            </summary>
+            <section aria-labelledby="col-closed" className="@container px-3 pb-3">
+              {closed.length ? (
+                <ul className="grid gap-2 @md:grid-cols-2 @2xl:grid-cols-3 @4xl:grid-cols-4">
+                  {closed.map((a) => (
+                    <TrackerCard key={a.id} app={a} actions={actions} dragging={dragging?.id === a.id} onDragStart={startDrag(a)} onDragEnd={endDrag} />
+                  ))}
+                </ul>
+              ) : (
+                <p className="px-1 text-small text-ink-2">Nothing closed. Drop a card here when you hear no, or withdraw.</p>
+              )}
+            </section>
+          </details>
+        </>
+      )}
+
+      <MoveDialogs ask={ask} onClose={() => setAsk(undefined)} onApprove={approve} onMove={doMove} />
     </div>
   );
 }
 
-function TrackerCard({ app, onMove }: { app: ApplicationWithJob; onMove: (to: ApplicationStatus) => void }) {
-  const router = useRouter();
-  const toast = useToast();
-  const [open, setOpen] = useState(false);
-  const [notes, setNotes] = useState(app.notes ?? "");
-  const [followUp, setFollowUp] = useState(app.followUpAt?.slice(0, 10) ?? "");
-  const [saving, setSaving] = useState(false);
-  const options = ALLOWED[app.status];
-  const overdue = app.status === "submitted" && app.followUpAt && new Date(app.followUpAt).getTime() <= Date.now();
-  const hasPack = app.status !== "drafting" && app.status !== "changes_requested";
-
-  const saveDetails = async () => {
-    setSaving(true);
-    try {
-      await api.patchApplication(app.id, { notes, followUpAt: followUp ? new Date(`${followUp}T09:00:00`).toISOString() : null });
-      toast({ tone: "ok", message: "Saved." });
-      setOpen(false);
-      router.refresh();
-    } catch (err) {
-      toast({ tone: "error", message: err instanceof Error ? err.message : "Couldn't save." });
-    } finally {
-      setSaving(false);
-    }
-  };
-
+function Column({
+  id,
+  title,
+  items,
+  tone,
+  zone,
+  actions,
+  dragging,
+  startDrag,
+  endDrag,
+}: {
+  id: string;
+  title: string;
+  items: ApplicationListItem[];
+  tone: string;
+  zone: Record<string, (e: DragEvent) => void>;
+  actions: CardActions;
+  dragging: ApplicationListItem | undefined;
+  startDrag: (app: ApplicationListItem) => (e: DragEvent<HTMLLIElement>) => void;
+  endDrag: () => void;
+}) {
+  const [all, setAll] = useState(false);
+  const empty = !items.length;
+  const shown = all ? items : items.slice(0, CAP);
   return (
-    <li className="rounded-control border border-line bg-surface p-3.5 shadow-card [overflow-wrap:anywhere]">
-      <h3 className="text-[15px] leading-snug font-bold">
-        {hasPack ? (
-          <Link href={`/review/${app.id}`} className="hover:text-forest-700">
-            {app.job.title}
-          </Link>
-        ) : (
-          app.job.title
-        )}
-      </h3>
-      <p className="text-small text-ink-2">
-        {employerLine(app.job)} · {formatLocation(app.job)} · fit {app.job.fitTotal.toFixed(1)}
-      </p>
-      <JobLinks job={app.job} className="mt-1" />
-
-      <div className="mt-2 text-small">
-        {app.status === "drafting" && app.draft ? <DraftProgress step={app.draft.step} progress={app.draft.progress} /> : null}
-        {app.status === "ready_for_review" ? (
-          <Link href={`/review/${app.id}`} className="font-semibold text-forest-700 underline underline-offset-2">
-            Waiting for your review
-          </Link>
-        ) : null}
-        {app.status === "approved" ? <p className="text-ink-2">Approved {formatAgo(app.approvedAt)}. Apply on the employer&apos;s site, then mark it submitted.</p> : null}
-        {app.submittedAt && app.status !== "approved" ? <p className="text-ink-2">Submitted {formatDate(app.submittedAt, { day: "numeric", month: "short" })}</p> : null}
-        {app.followUpAt && (app.status === "submitted" || app.status === "interview") ? (
-          <p className={cn(overdue ? "font-semibold text-amber-700" : "text-ink-2")}>
-            {overdue ? "Follow-up due " : "Follow up "}
-            {formatDate(app.followUpAt, { weekday: "short", day: "numeric", month: "short" })}
-          </p>
-        ) : null}
-        {app.notes && !open ? <p className="mt-1.5 line-clamp-3 rounded-none bg-mint-50 px-2 py-1.5 text-ink">{app.notes}</p> : null}
-      </div>
-
-      {open ? (
-        <div className="mt-3 space-y-3 border-t border-line pt-3">
-          <div>
-            <Label htmlFor={`${app.id}-notes`} className="text-small">
-              Notes
-            </Label>
-            <Textarea id={`${app.id}-notes`} rows={3} className="min-h-0 text-[14px]" value={notes} onChange={(e) => setNotes(e.target.value)} />
-          </div>
-          {app.status === "submitted" || app.status === "interview" ? (
-            <div>
-              <Label htmlFor={`${app.id}-fu`} className="text-small">
-                Follow-up date
-              </Label>
-              <Input id={`${app.id}-fu`} type="date" value={followUp} onChange={(e) => setFollowUp(e.target.value)} />
-            </div>
-          ) : null}
-          <div className="flex gap-2">
-            <Button onClick={saveDetails} busy={saving} className="flex-1">
-              Save
-            </Button>
-            <Button variant="ghost" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="mt-3 flex items-center gap-2">
-        {options.length ? (
-          <Select
-            aria-label={`Move ${app.job.title} at ${app.job.company}`}
-            value=""
-            onChange={(e) => e.target.value && onMove(e.target.value as ApplicationStatus)}
-            className="min-h-10 text-[14px]"
-          >
-            <option value="">Move to…</option>
-            {options.map((s) => (
-              <option key={s} value={s}>
-                {s === "discarded" && app.status === "drafting" ? "Cancel draft" : STATUS_LABEL[s]}
-              </option>
+    <section
+      data-column={id}
+      aria-labelledby={`col-${id}`}
+      {...zone}
+      // A busy column takes up to three shares of the width; an empty one stays slim.
+      style={empty ? undefined : { flexGrow: Math.min(items.length, 3) }}
+      className={cn(
+        "@container rounded-card bg-mint-100/60 transition-[background-color,opacity] duration-150",
+        empty ? "flex items-center justify-between px-4 py-2 xl:w-36 xl:shrink-0 xl:flex-col xl:items-stretch xl:justify-start xl:px-3 xl:py-3" : "p-3 xl:min-w-44 xl:basis-0",
+        tone,
+      )}
+    >
+      <h2 id={`col-${id}`} className={cn("flex items-center justify-between gap-2 px-1 text-[14px] font-bold", !empty && "mb-3")}>
+        {title}
+        <span className="bg-surface px-2 py-0.5 text-[12px] tabular-nums text-ink-2">{items.length}</span>
+      </h2>
+      {empty ? (
+        <p className="text-[12px] text-ink-2 xl:mt-3 xl:border xl:border-dashed xl:border-line xl:px-2 xl:py-6 xl:text-center">{dragging ? "Drop here" : "Nothing here"}</p>
+      ) : (
+        <>
+          <ul className="grid gap-2 @md:grid-cols-2 @2xl:grid-cols-3 @4xl:grid-cols-4">
+            {shown.map((a) => (
+              <TrackerCard key={a.id} app={a} actions={actions} dragging={dragging?.id === a.id} onDragStart={startDrag(a)} onDragEnd={endDrag} />
             ))}
-          </Select>
-        ) : (
-          <span className="flex-1 text-small text-ink-2">{STATUS_LABEL[app.status]}</span>
-        )}
-        {!open ? (
-          <Button variant="ghost" className="min-h-10 px-3 text-[14px]" onClick={() => setOpen(true)}>
-            Notes
-          </Button>
-        ) : null}
-      </div>
-    </li>
+          </ul>
+          {items.length > CAP ? (
+            <button type="button" onClick={() => setAll(!all)} className="mt-2 min-h-9 px-1 text-[13px] font-semibold text-forest-700 underline underline-offset-2">
+              {all ? "Show fewer" : `Show all ${items.length}`}
+            </button>
+          ) : null}
+        </>
+      )}
+    </section>
   );
 }

@@ -178,6 +178,7 @@ CREATE TABLE IF NOT EXISTS applications (
 	approved_at VARCHAR(32),
 	submitted_at VARCHAR(32),
 	follow_up_at VARCHAR(32),
+	interview_at VARCHAR(32),
 	notes TEXT,
 	PRIMARY KEY (id),
 	FOREIGN KEY(job_id) REFERENCES jobs (id)

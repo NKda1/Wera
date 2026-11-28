@@ -21,9 +21,10 @@ export type DraftStep = "cv" | "letter" | "ats" | "answers";
 export type Channel = "board_search" | "email_alert" | "watchlist" | "manual";
 export type SearchChannel = "board_search" | "email_alert" | "watchlist";
 export type PageSize = "a4" | "us-letter";
+export type LineIssue = "weak_verb" | "no_verb" | "no_number" | "too_short" | "too_long";
 export type SectionKind = "intro" | "role" | "requirements" | "nice" | "benefits" | "company" | "process" | "legal" | "other";
 export type YearMonth = string;
-export type IntakeChannel = "board_search" | "email_alert" | "watchlist" | "rescore" | "score_more";
+export type IntakeChannel = "board_search" | "email_alert" | "watchlist" | "rescore" | "score_more" | "read_previews";
 export type RunPhase =
   | "queued"
   | "discovering"
@@ -43,6 +44,7 @@ export type JobStatus = "new" | "shortlisted" | "in_application" | "snoozed" | "
 export type Liveness = "open" | "unverified" | "unreachable" | "gone";
 export type Urgency = "today" | "this_week" | "two_weeks" | "older" | "unknown";
 export type SkillLevel = "familiar" | "proficient" | "expert";
+export type MoveKind = "qualification" | "tool" | "skill";
 export type SkillStatus = "covered" | "quick_win" | "missing";
 export type PostedPrecision = "exact" | "approximate" | "unknown";
 export type Recency = "24h" | "7d" | "21d";
@@ -81,6 +83,7 @@ export interface Application {
   draftStartedAt?: string;
   followUpAt?: string;
   id: string;
+  interviewAt?: string;
   jobId: string;
   notes?: string;
   pack?: Pack;
@@ -367,13 +370,16 @@ export interface ApplicationListItem {
   draft?: DraftProgress;
   draftStartedAt?: string;
   followUpAt?: string;
+  fromSummary?: boolean;
   id: string;
+  interviewAt?: string;
   job: ApplicationJob;
   jobId: string;
   notes?: string;
   pack?: Pack;
   status: ApplicationStatus;
   submittedAt?: string;
+  summaryChars?: number;
 }
 export interface DraftProgress {
   progress: number;
@@ -386,13 +392,16 @@ export interface ApplicationWithJob {
   draft?: DraftProgress;
   draftStartedAt?: string;
   followUpAt?: string;
+  fromSummary?: boolean;
   id: string;
+  interviewAt?: string;
   job: ApplicationJob;
   jobId: string;
   notes?: string;
   pack?: Pack;
   status: ApplicationStatus;
   submittedAt?: string;
+  summaryChars?: number;
 }
 export interface Ats {
   boardToken: string;
@@ -532,6 +541,75 @@ export interface CvFileSaved {
   file: CvFile;
 }
 /**
+ * `GET /cv/insights`: how the saved master CV performs, by line id and by skill.
+ */
+export interface CvInsights {
+  cvVersion: number;
+  lines: {
+    [k: string]: CvLineInsight;
+  };
+  readiness: CvReadiness;
+  rescoreJobs: number;
+  scoreAllowance?: number;
+  skills: CvSkillInsight[];
+  skillsLimit: number;
+  suggestions: CvSkillSuggestion[];
+}
+/**
+ * A saved line's checks, and how many of the recent jobs' keywords it carries.
+ */
+export interface CvLineInsight {
+  figurePrompt?: string;
+  issues: LineIssue[];
+  jobs: number;
+  suggestions: string[];
+  terms: string[];
+  weakPhrase?: string;
+  words: number;
+}
+/**
+ * The header strip: how ready the saved CV is for an ATS, in general rather than per job.
+ */
+export interface CvReadiness {
+  actionShare: number;
+  atsAverage?: number;
+  jobs: number;
+  lines: number;
+  listedShare: number;
+  numberShare: number;
+  packs: number;
+  shownShare: number;
+  skills: WritingTarget;
+  summary: WritingTarget;
+  windowDays: number;
+}
+export interface WritingTarget {
+  count: number;
+  high: number;
+  low: number;
+  message: string;
+  ok: boolean;
+}
+/**
+ * One skill on the saved list: how many recent jobs ask for it, under any of its spellings.
+ */
+export interface CvSkillInsight {
+  category?: KeywordCategory;
+  jobs: number;
+  name: string;
+}
+/**
+ * A skill to add: a quick win from Upskills (UPSK-03) — the posts ask for it and a line of the
+ * CV already shows it, but the skills list doesn't name it.
+ */
+export interface CvSkillSuggestion {
+  category?: KeywordCategory;
+  evidence?: string;
+  jobs: number;
+  line: string;
+  term: string;
+}
+/**
  * Why the file can't be rendered, where the person can find it.
  */
 export interface CvIssue {
@@ -543,6 +621,16 @@ export interface CvIssue {
 export interface CvLine {
   text: string;
   where: string;
+}
+/**
+ * How one master-CV line reads (ATSC-09's checks, for the master CV). Suggestions only.
+ */
+export interface CvLineCheck {
+  figurePrompt?: string;
+  issues: LineIssue[];
+  suggestions: string[];
+  weakPhrase?: string;
+  words: number;
 }
 /**
  * The file rendered as page images, for the editor. Issues instead when it won't render.
@@ -806,6 +894,7 @@ export interface IntakeRun {
   log: RunStep[];
   newJobs: number;
   phase: RunPhase;
+  previews?: PreviewReadTally;
   progress: number;
   queries: number;
   queued: number;
@@ -829,6 +918,19 @@ export interface RunStep {
   phase: RunPhase;
 }
 /**
+ * 23 Nov: what a bulk preview read (`read_previews`) came to, for the toast that ends it —
+ * "Read 10: 7 added to your list, 2 under your bar, 1 couldn't be read". `read` is every preview
+ * it tried; the rest add up to it once the run has finished.
+ */
+export interface PreviewReadTally {
+  added: number;
+  hidden: number;
+  read: number;
+  underBar: number;
+  unread: number;
+  unscored: number;
+}
+/**
  * What an international organisation's own system says about a post (SRCH-34).
  */
 export interface InternationalPost {
@@ -845,6 +947,7 @@ export interface Job {
   company: string;
   dedupeKey: string;
   descriptionMd: string | null;
+  descriptionSource?: "pasted";
   descriptionStatus: "full" | "partial" | "missing";
   descriptionView?: DescriptionView;
   /**
@@ -869,6 +972,7 @@ export interface Job {
   lastSeen: string;
   linkedinUrl?: string;
   location: Location;
+  outsidePlaces?: boolean;
   postedAt?: string;
   postedBy?: string;
   postedPrecision: "exact" | "approximate" | "unknown";
@@ -924,6 +1028,7 @@ export interface ScoredJob {
   company: string;
   dedupeKey: string;
   descriptionMd: string | null;
+  descriptionSource?: "pasted";
   descriptionStatus: "full" | "partial" | "missing";
   descriptionView?: DescriptionView;
   /**
@@ -952,6 +1057,7 @@ export interface ScoredJob {
   linkedinUrl?: string;
   liveness: Liveness;
   location: Location;
+  outsidePlaces?: boolean;
   possiblyClosed: boolean;
   postedAt?: string;
   postedBy?: string;
@@ -1048,6 +1154,19 @@ export interface Summary {
   id: string;
   text: string;
 }
+/**
+ * `POST /cv/preview`: the master CV in the editor as page images, and how its lines read.
+ * Issues instead of pages when it won't render — a half-typed CV is not a failure.
+ */
+export interface MasterCvPreview {
+  issues: CvIssue[];
+  lines: {
+    [k: string]: CvLineCheck;
+  };
+  pages: string[];
+  skills?: WritingTarget;
+  summary?: WritingTarget;
+}
 export interface NavCounts {
   demoMode: boolean;
   jobs: number;
@@ -1083,6 +1202,7 @@ export interface NearMissView {
   missing: Upskill[];
   nearMisses: number;
   nearWeight: number;
+  nextMoves: NextMove[];
   quickWins: QuickWin[];
 }
 /**
@@ -1154,6 +1274,23 @@ export interface Upskill {
   trend: "new" | "rising" | "steady" | "falling";
 }
 /**
+ * One of the report's top gaps as a next step (UPSK-08, 23 Nov), built in code from the gap
+ * list (`upskills.next_moves`): its kind, how much it matters, what would close it (the analyst's
+ * evidence, once it has labelled the term), and who asks.
+ */
+export interface NextMove {
+  askedBy: string[];
+  category?: KeywordCategory;
+  evidence?: string;
+  familyNote?: string;
+  jobs: number;
+  kind: MoveKind;
+  nearMisses: number;
+  outsideField: boolean;
+  score: number;
+  term: string;
+}
+/**
  * A skill the posts ask for that the CV backs in a line but doesn't list as a skill: the
  * cheapest point on the ATS score (ATSC-07), and only the person can decide to claim it.
  */
@@ -1161,6 +1298,7 @@ export interface QuickWin {
   category?: KeywordCategory;
   evidence?: string;
   importance: number;
+  inSkills: boolean;
   jobs: number;
   line: string;
   merged: string[];
@@ -1292,6 +1430,8 @@ export interface SearchSchedule {
   enabled: boolean;
   googleSearchesLeftToday?: number;
   googleSearchesPerDay?: number;
+  lookupsLeftToday?: number;
+  lookupsPerDay?: number;
   nextRunAt?: string;
   weeklyCreditCap?: number;
 }
@@ -1312,6 +1452,7 @@ export interface Settings {
   redactContact: boolean;
   scheduledIntake: boolean;
   searchSchedule: SearchSchedule;
+  showPreviewsOutsidePlaces: boolean;
   spentThisWeekUsd: number;
   weeklyBudgetUsd: number;
   weights: FitWeights;
@@ -1338,6 +1479,7 @@ export interface SettingsResponse {
   scheduledIntake: boolean;
   searchSchedule: SearchSchedule;
   secrets: SecretsStatus;
+  showPreviewsOutsidePlaces: boolean;
   spentThisWeekUsd: number;
   weeklyBudgetUsd: number;
   weights: FitWeights;
@@ -1354,9 +1496,11 @@ export interface ShortlistMeta {
   nearMisses: number;
   previewCutoffs?: PreviewCutoffs;
   previews: Job[];
+  previewsOutside: number;
   previewsTotal: number;
   rejected: number;
   scoreCapMessage: string | null;
+  showPreviewsOutsidePlaces: boolean;
   snoozed: number;
   staleScores: number;
 }
@@ -1411,8 +1555,12 @@ export interface UpskillsReport {
   family?: string;
   jobsConsidered: number;
   missing: Upskill[];
+  nextMoves: NextMove[];
   ownFamily?: string;
   quickWins: QuickWin[];
+  rescoreJobs: number;
+  scoreAllowance?: number;
+  summary?: string;
   version: string;
   windowDays: number;
   withNearMisses?: NearMissView;
@@ -1464,11 +1612,4 @@ export interface WritingReport {
   numberShare: number;
   skills: WritingTarget;
   summary: WritingTarget;
-}
-export interface WritingTarget {
-  count: number;
-  high: number;
-  low: number;
-  message: string;
-  ok: boolean;
 }

@@ -191,6 +191,8 @@ class Piped:
     short: str | None = None
     # Countries that ran dry under their floor, as "us 2 of 3" (SRCH-26, 19 Nov).
     dry: list[str] = field(default_factory=list)
+    # Sources that ran dry under their floor, as "reed 1 of 2" (SRCH-26, 23 Nov).
+    sources_dry: list[str] = field(default_factory=list)
     # SRCH-31/32: what each job API did — searches, leads, queued, or why it was skipped.
     feeds: dict[str, dict[str, object]] = field(default_factory=dict)
     # 20 Nov: the job APIs' leads by what became of them (`strategist.FeedDiscovery`).
@@ -260,6 +262,7 @@ def run(
                     "queued": out.queued,
                     "short": out.short or "",
                     "countries_dry": out.dry,
+                    "sources_dry": out.sources_dry,
                     "previews_saved": out.previews_saved,
                     "previews_read": out.previews_read,
                 }
@@ -344,7 +347,7 @@ def _run(
             return False
         return not target.country or not countries or target.country in countries
 
-    # SRCH-26: best match first, each ticked country's share — and, since 20 Nov, no share by site.
+    # SRCH-26: each ticked country's floor, then (23 Nov) each source's, then the best match. No ceilings.
     balance = targets.Balance(sorted(countries), per_run=surface_max)
 
     if any(feeds.skipped(f, countries=countries, person=person, profile=profile) is None for f in feeds.FEEDS):
@@ -354,11 +357,19 @@ def _run(
     # aggregators' copies the tiers turn up, and the previews a short search reads — on one Serper
     # client of its own, made the first time anything needs a lookup.
     lookups = _Lookups(
-        lambda: Serper(max_queries=wera().lookups_per_search, window=strategist.RESOURCE_WINDOW, guard=Guard(client, "serper")),
+        lambda: Serper(
+            max_queries=wera().lookups_per_search,
+            window=strategist.RESOURCE_WINDOW,
+            guard=Guard(client, "serper"),
+            lookups=True,  # 23 Nov: on into the day's reserve once the searches' share is spent
+        ),
         wera().lookups_per_search,
     )
     # UPSK-06: the leads the title rule dropped, for Upskills once reading is done.
     near: list[strategist.NearMiss] = []
+    # 23 Nov: this search's snippet leads kept as previews (no original found, or no lookup), by
+    # link — the ones a source under its floor may make it up from, on their summary.
+    kept: set[str] = set()
 
     # SRCH-26 (18 Nov): Firecrawl's search, asked instead when Serper's day is spent or it is
     # failing — never for the run's own cap, which is the person's limit, not a provider's.
@@ -420,6 +431,7 @@ def _run(
             # 21 Nov: the leads past the lookups, kept as previews — after the hard filters, with
             # no model call — for the person to read on demand, and for "Find more" to read.
             previewed = _save_previews(asked.previews, run_ids, now=now)
+            kept.update(canonical_url(p.lead.url) or p.lead.url for p in asked.previews)
             out.previews_saved += previewed
             bar.done("apis", _feeds_note(asked, previewed), started)
             out.feeds = asked.by_feed
@@ -476,6 +488,7 @@ def _run(
             queue.mark_tier_sent(tier)
         # 22 Nov: aggregators' copies the lookups didn't reach, kept to read when asked.
         previewed = _save_previews(found.previews, run_ids, now=now)
+        kept.update(canonical_url(p.lead.url) or p.lead.url for p in found.previews)
         out.previews_saved += previewed
         note = _search_note(tier, found, "Firecrawl" if engine is stand_in else "Google", only, previewed)
         bar.done("searching", note + _google_left(meter), started)
@@ -506,12 +519,40 @@ def _run(
     # of its own that every reader hands its pages to.
     topped_up = False
     read_previews = False
+    floors_on_summary = False
     tried: set[str] = set()
     with harvest.browser_lane() as fetch_html:
         while out.surfaced < surface_max:
             with transaction() as session:
                 intake._check_cancelled(session, list(run_ids.values()))
             batch = queue.take(min(harvest.BATCH, surface_max - out.surfaced), accept=here, balance=balance)
+            if not batch and not floors_on_summary and 0 not in pending:
+                # 23 Nov: nothing readable left (and the job APIs asked). A snippet source still
+                # under its floor makes it up from its Good leads that found no original (or got no
+                # lookup), on their summary.
+                floors_on_summary = True
+                errors = _floors_on_summary(
+                    out,
+                    run_ids,
+                    balance,
+                    kept=kept,
+                    tried=tried,
+                    room=surface_max - out.surfaced,
+                    countries=sorted(countries),
+                    now=now,
+                    profile=profile,
+                    boards=boards,
+                    caps=caps,
+                    at=bar.edges["reading"][0] + (bar.edges["reading"][1] - bar.edges["reading"][0]) * out.surfaced / surface_max,
+                )
+                # Nothing is left in the queue: a source still under its floor ran dry.
+                balance.dry_sources |= set(balance.under_floor())
+                if errors is not None:
+                    if _stops(errors):
+                        code = next(c for c, _ in errors if c in intake.STOPS_THE_RUN or c == "DAILY_CAP")
+                        out.short = None if out.surfaced >= surface_min else _code_reason(code)
+                        break
+                    continue
             if not batch:
                 if out.surfaced >= surface_min:
                     # 20 Nov: with no share by site, one full-text API can fill a search from one
@@ -615,6 +656,7 @@ def _run(
     out.queries = sent()
     out.queued = queue.size(accept=here)
     out.dry = [f"{c} {got} of {floor}" for c, got, floor in balance.short()]
+    out.sources_dry = [f"{s} {got} of {floor}" for s, got, floor in balance.short_sources()]
     if out.read or out.surfaced:
         bar.done("reading", _reading_note(out, balance.split()), reading_started)
     if not _stops(out.errors):
@@ -855,10 +897,15 @@ def _read_short(
     out by country too. Best match first alone read British previews only, with 28 Swiss ones
     waiting.
 
-    **Out of lookups, a good match is scored on its summary** (SRCH-26, MATCH-04, 22 Nov): a job
-    API's lead or a copy at `LOOKUP_BAR` (Good) or better that can't get a lookup is scored rough
-    on its summary, capped, rather than waiting for the person; a weaker one waits. The tracked
-    link is never requested either way."""
+    **Each source's floor too** (SRCH-26, 23 Nov): within that order, each source with previews
+    (Google, each job API — `_preview_source`) gets its floor of `PREVIEW_READS`
+    (`targets.source_floor`) from its Good ones first; the rest best match first, no ceilings.
+
+    **Out of lookups, a good match within its source's floor is scored on its summary** (SRCH-26,
+    MATCH-04, 22–23 Nov): a job API's lead or a copy at `LOOKUP_BAR` (Good) or better that can't
+    get a lookup, and whose source hasn't yet had its floor of this search's preview reads, is
+    scored rough on its summary, capped, rather than waiting for the person; a weaker one, or one
+    past its source's floor, waits. The tracked link is never requested either way."""
     from ..services.store import Store
     from ..sources import previews
 
@@ -873,8 +920,21 @@ def _read_short(
     if ticked:
         # A preview for a place no longer ticked waits for it: the filters would only hide it.
         waiting = [p for p in waiting if not p.location.country or p.location.country.lower() in ticked]
-    order = targets.floors_first(waiting, PREVIEW_READS, ticked, lambda p: p.location.country, floor_ok=good, limit=len(waiting))
-    waiting = [waiting[i] for i in order]
+    # 23 Nov (SRCH-32): a search's own reads never take a preview outside the person's places — the
+    # location rule would only hide it once read, spending a lookup. The person reads those themselves
+    # ("Read the full ad", "Read the best N"), where the location rule gives way.
+    waiting = [p for p in waiting if not p.outside_places]
+    ordered: list = []
+    for group in (waiting,):
+        order = targets.floors_first(
+            group, PREVIEW_READS, ticked, lambda p: p.location.country, floor_ok=good, limit=len(group), source=_preview_source
+        )
+        ordered += [group[i] for i in order]
+    waiting = ordered
+    # 23 Nov: each source's floor of the reads, as `floors_first` ordered them — and the only Good
+    # leads scored on their summary when no lookup is left (one past its source's floor waits).
+    floor = targets.source_floor(PREVIEW_READS, len({_preview_source(p) for p in waiting}))
+    by_source: Counter = Counter()
     read = originals = summary = unread = 0
     added = under = unscored = 0
     errors: list[tuple[str, str]] = []
@@ -895,20 +955,26 @@ def _read_short(
         for preview in waiting:
             if len(pick) >= room:
                 break
+            source = _preview_source(preview)
             if previews.is_direct(preview):
                 pick.append(preview)
+                by_source[source] += 1
                 continue
             if preview.title and preview.company:
                 left = lookups.left() if left is None else left
                 if left > 0:
                     pick.append(preview)
+                    by_source[source] += 1
                     left -= 1
                     continue
-            if good(preview) and preview.preview_match is not None:
-                pick.append(preview)  # Good or better, and no lookup for it: scored on its summary
+            if good(preview) and preview.preview_match is not None and by_source[source] < floor:
+                # Good or better, within its source's floor, and no lookup for it: scored on its
+                # summary (MATCH-04). One past its source's floor waits for the person.
+                pick.append(preview)
                 on_summary.add(preview.id)
+                by_source[source] += 1
         if not pick:
-            break  # what is left needs lookups this search hasn't got, and is under Good: it waits
+            break  # what is left needs lookups this search hasn't got, and is under Good or past its floor: it waits
         chosen = {p.id for p in pick}
         tried |= chosen
         waiting = [p for p in waiting if p.id not in chosen]
@@ -962,6 +1028,127 @@ def _read_short(
     return errors
 
 
+def _snippet_lead(preview: object) -> bool:
+    """A preview that is a snippet: a snippet API's lead (Adzuna, Careerjet, Jooble) or an
+    aggregator's copy — never a full-text API's posting, and never a hunted link, whose "summary"
+    is only its link's text."""
+    from ..sources import previews
+
+    if previews.is_direct(preview):  # type: ignore[arg-type]
+        return False
+    via = getattr(preview, "via", None)
+    if via:
+        return via in feeds.FEEDS and not feeds.FEEDS[via].full_text
+    found_on = getattr(preview, "found_on", None)
+    return found_on is not None and found_on.kind == "copy"
+
+
+def _floors_on_summary(
+    out: Piped,
+    run_ids: dict[str, str],
+    balance: targets.Balance,
+    *,
+    kept: set[str],
+    tried: set[str],
+    room: int,
+    countries: list[str],
+    now: int,
+    profile: object,
+    boards: list,
+    caps: SearchCaps,
+    at: float,
+) -> list[tuple[str, str]] | None:
+    """A snippet source under its floor with nothing readable left (SRCH-26, MATCH-04, 23 Nov),
+    in every search: its best leads at `LOOKUP_BAR` (Good) or better that this search found and
+    kept as previews (`kept`, by link: looked for with no original found, or no lookup) are scored rough-only on their summary
+    (capped), up to its floor, through `intake.judge`, so the fit bar and the day's scoring limit
+    apply. Each leaves the previews like any preview read: found by this search, counted as added.
+    Nothing is fetched — no lookup, and never the tracked link. Returns the scoring's errors, or None
+    when there was nothing to score.
+
+    On 23 Nov (wera_eval, finance CV) Adzuna's lookups found an original for one lead of its
+    several Good ones, the rest became previews, and Adzuna ended 1 of its floor of 2."""
+    from ..services.store import Store
+    from ..sources import previews
+
+    if room <= 0 or not kept or balance.source_floor <= 0:
+        return None
+    with transaction() as session:
+        waiting = [
+            p
+            for p in Store(session, now).list_previews()
+            if p.id not in tried
+            and (canonical_url(p.apply_url) or p.apply_url) in kept
+            and _snippet_lead(p)
+            and p.preview_match is not None
+            and p.preview_match >= strategist.LOOKUP_BAR
+            and (not p.location.country or not countries or p.location.country.lower() in countries)
+        ]
+    # 23 Nov (SRCH-32): never a preview outside the person's places — the location rule would hide it
+    # once scored; the person reads those themselves.
+    waiting = [p for p in waiting if not p.outside_places]
+    if not waiting:
+        return None
+    # A snippet source with Good leads waiting has leads in this search: it joins the floors.
+    balance.sources |= {_preview_source(p) for p in waiting}
+    short = balance.under_floor()
+    pick: list = []
+    for preview in waiting:  # best match first
+        source = _preview_source(preview)
+        if short.get(source, 0) > 0 and len(pick) < room:
+            pick.append(preview)
+            short[source] -= 1
+    if not pick:
+        return None
+    with transaction() as session:
+        intake._check_cancelled(session, list(run_ids.values()))
+        allowance = Store(session, now).score_allowance()
+        cap_message = Store(session, now).score_cap_message() if allowance == 0 else ""
+    if allowance == 0:
+        out.errors.append(("DAILY_CAP", cap_message))
+        return [("DAILY_CAP", cap_message)]
+    if allowance is not None:
+        pick = pick[:allowance]
+    tried |= {p.id for p in pick}
+    got = previews.read_many(
+        pick,
+        serper=None,  # no lookup: each is scored on its summary
+        sites=boards,
+        profile=profile,  # type: ignore[arg-type]
+        caps=caps,
+        spend=out.spend,
+        now=now,
+        no_lookup={p.id for p in pick},
+    )
+    for preview in pick:
+        balance.note_summary(_preview_source(preview), (preview.location.country or "").lower() or None)
+    out.read += len(pick)
+    out.by_path["preview"] += len(pick)
+    out.previews_read += len(pick)
+    if not got.jobs:
+        return []
+    judged = intake.judge(got.jobs, now=now, run_ids=run_ids, progress_from=at, progress_to=at, limit=room, only_these=True)
+    out.surfaced += judged.surfaced
+    out.new_ids |= judged.visible_new
+    out.under_bar += judged.under_bar
+    out.unscored += judged.unscored
+    out.errors += judged.errors
+    each = Counter(_preview_source(p) for p in pick)
+    said = ", ".join(f"{s} {n}" for s, n in each.most_common())
+    message = (
+        f"{_added_note(len(judged.visible_new), judged.under_bar, judged.unscored)} · "
+        f"{_count(len(pick), 'lead')} scored on their summary to make up a source's floor ({said})"
+    )
+    intake.report(run_ids, phase="harvesting", progress=at, detail=message, note=message)
+    return judged.errors
+
+
+def _preview_source(preview: object) -> str:
+    """A preview's source, as `targets.source_of` names a posting's: the job API it came from, else
+    "google" (an aggregator's copy a Google tier found, or a hunted link)."""
+    return getattr(preview, "via", None) or "google"
+
+
 def _stops(errors: list[tuple[str, str]]) -> bool:
     return any(code in intake.STOPS_THE_RUN or code == "DAILY_CAP" for code, _ in errors)
 
@@ -981,7 +1168,7 @@ def _why_short(serper: Serper, pending: list[int], spend: SearchOutcome) -> str:
     if serper.stopped == "breaker":
         return "Serper was rate-limiting or failing, so WERA is leaving it alone for a minute — try again shortly"
     if serper.stopped == "daily_budget":
-        return "today's Serper budget for searches is spent — the scheduled runs keep the rest"
+        return "today's Google searches are spent — the rest of the day is kept for lookups"
     if serper.stopped:
         return "Serper refused the key"
     if spend.capped:
@@ -1033,12 +1220,17 @@ def _rotation_note(turned: "rotation.Rotated") -> str:
 def _allowance(run_ids: dict[str, str], bar: Bar, meter: Guard, credits_week: int) -> None:
     """H4 (21 Nov): what is left of the providers' allowances as the search starts, as a line in
     its log — the Serper day every run and person shares (`guard.daily`, the share a search may
-    use), and the week's Firecrawl credits (`max_credits_per_week`). Said before anything is spent,
-    so a short search can be read against what it had."""
+    use, and since 23 Nov the lookups' reserve past it), and the week's Firecrawl credits
+    (`max_credits_per_week`). Said before anything is spent, so a short search can be read against
+    what it had."""
     week = wera().max_credits_per_week
     parts = [f"Firecrawl credits left this week: {max(week - credits_week, 0)} of {week}"]
     if (left_of := meter.left_today()) is not None:
-        parts.insert(0, f"Google searches left today: {left_of[0]} of {left_of[1]}")
+        google = f"Google searches left today: {left_of[0]} of {left_of[1]}"
+        # 23 Nov: and the lookups' reserve, the part of the Serper day searches leave for them.
+        if (reserve := meter.lookups_left_today()) is not None:
+            google += f" · lookups left: {reserve[0]} of {reserve[1]}"
+        parts.insert(0, google)
     message = " · ".join(parts)
     intake.report(run_ids, phase="planning", progress=bar.edges["planning"][1], stage=1.0, detail=message, note=message)
 

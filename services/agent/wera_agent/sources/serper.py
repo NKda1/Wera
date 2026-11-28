@@ -65,6 +65,9 @@ class Serper:
     sleep: Callable[[float], None] = time.sleep
     # SRCH-33: shared answers, the lock, the breaker and the day's meter. None asks Serper every time.
     guard: Guard | None = None
+    # 23 Nov: a lookup client (a lead's original, an aggregator's copy, a preview read) may use the
+    # whole Serper day; a search's client stops at `stop_at` of it, keeping the rest for lookups.
+    lookups: bool = False
     sent: int = 0
     answered: int = 0
     # Queries answered from Redis: by an earlier search, or by one asking the same thing at once.
@@ -131,8 +134,13 @@ class Serper:
         if seconds := guard.open_for():
             logfire.warn("Serper is being left alone for {seconds}s: {why}", seconds=seconds, why=guard.why_open())
             return "breaker"
-        if guard.spent():
-            logfire.warn("Today's Serper budget is spent: {used} of {daily}", used=guard.used_today(), daily=guard.daily)
+        if guard.spent(lookups=self.lookups):
+            logfire.warn(
+                "Today's Serper budget is spent: {used} of {daily}",
+                used=guard.used_today(),
+                daily=guard.daily,
+                lookups=self.lookups,
+            )
             return "daily_budget"
         return None
 

@@ -14,7 +14,7 @@ from wera_agent.config import wera
 from wera_agent.sources import firecrawl_search
 from wera_agent.sources.firecrawl_search import FirecrawlSearch, SearchCaps, SearchOutcome
 from wera_agent.sources.provider_guard import Guard
-from wera_agent.sources.targets import Balance, Target, TargetQueue, source_of
+from wera_agent.sources.targets import Balance, Target, TargetQueue, floors_first, source_floor, source_of
 
 
 def posting(n: int, *, country: str, via: str | None = None, title: str = "Software Engineer", query: str = "q") -> Target:
@@ -45,17 +45,19 @@ class TestTheShares:
         chosen = balance.choose(ordered, 12)
         assert sum(t.country == "ch" for t in chosen) >= 6
 
-    def test_one_site_may_fill_a_search_with_its_better_matches(self):
+    def test_one_site_still_takes_the_rest_with_its_better_matches(self):
         """20 Nov, reversing 18 Nov's 40% ceiling: "1 site could actually contain a lot of quality
-        jobs". Reed's matches are all better here, so Reed's are read."""
+        jobs". 23 Nov: each source gets its floor first (half of 12 between 3 sources: 2 each),
+        and Reed's better matches take all the rest — no ceiling."""
         ordered = [
             *(posting(i, country="gb", via="reed") for i in range(12)),
             *(posting(i, country="gb") for i in range(10)),
             *(posting(i, country="gb", via="adzuna") for i in range(10)),
         ]
-        chosen = Balance(["gb"], per_run=12).choose(ordered, 12)
-        assert chosen == ordered[:12]
-        assert sum(source_of(t) == "reed" for t in chosen) == 12
+        chosen = Balance(["gb"], per_run=12, floor_share=0.5).choose(ordered, 12)
+        assert sum(source_of(t) == "reed" for t in chosen) == 8
+        assert sum(source_of(t) == "google" for t in chosen) == 2
+        assert sum(source_of(t) == "adzuna" for t in chosen) == 2
 
     def test_the_country_floor_still_stands(self):
         """It is about places, not sites: the US's weaker matches still get their share."""
@@ -67,8 +69,10 @@ class TestTheShares:
         ordered = [posting(i, country="gb") for i in range(6)]
         assert Balance(["gb"], per_run=12).choose(ordered, 4) == ordered[:4]
 
-    def test_firecrawls_finds_are_their_own_source(self):
-        assert source_of(posting(1, country="gb", query="firecrawl: site:x q")) == "firecrawl"
+    def test_google_is_one_source_and_each_api_its_own(self):
+        """23 Nov: the open web, boards, hunted links and Firecrawl's stand-in search are one
+        source, "google", for the floors; each job API is its own, by id."""
+        assert source_of(posting(1, country="gb", query="firecrawl: site:x q")) == "google"
         assert source_of(posting(1, country="gb")) == "google"
         assert source_of(posting(1, country="gb", via="adzuna")) == "adzuna"
 
@@ -81,6 +85,97 @@ class TestTheShares:
             "gb 1, ch 1 · google 1, reed 1",
             "ch 1, gb 1 · reed 1, google 1",
         )
+
+
+class TestEachSourcesFloor:
+    """23 Nov (run-224, US/CA): all 26 postings read were Himalayas', with 318 Adzuna, Jooble and
+    Careerjet leads waiting. The user: each source with leads gets a guaranteed floor — about half
+    the reads shared out evenly — and the rest go to the best match from anywhere. No ceilings."""
+
+    SOURCES = ("himalayas", "adzuna", "jooble", "careerjet", None)
+
+    def pool(self, strong: str = "himalayas", n: int = 20) -> list[Target]:
+        """`strong`'s postings all better matches than the rest, then the others' in turn."""
+        first = [posting(i, country="us", via=strong) for i in range(n)]
+        rest = [posting(100 + i, country="us", via=v) for v in self.SOURCES if v != strong for i in range(n)]
+        return [*first, *rest]
+
+    def test_twenty_reads_and_five_sources_each_get_two_before_best_match(self):
+        balance = Balance(["us"], per_run=20, floor_share=0.5)
+        chosen = balance.choose(self.pool(), 20)
+        counts = {s: sum(source_of(t) == s for t in chosen) for s in (v or "google" for v in self.SOURCES)}
+        assert source_floor(20, 5, 0.5) == 2
+        assert all(counts[s] >= 2 for s in counts), counts
+        # The floors come first: the first ten reads are two from each source.
+        firsts = [source_of(t) for t in chosen[:10]]
+        assert all(firsts.count(s) == 2 for s in counts), firsts
+        # And no ceiling: the strong source takes all the rest.
+        assert counts["himalayas"] == 12 and balance.split() == "us 20 · himalayas 12, adzuna 2, jooble 2, careerjet 2, google 2"
+
+    def test_it_holds_across_batches(self):
+        """The pipeline takes a batch of six at a time: the floors span the search, not a batch."""
+        balance = Balance(["us"], per_run=20, floor_share=0.5)
+        left = self.pool()
+        chosen: list[Target] = []
+        while len(chosen) < 20:
+            got = balance.choose(left, min(6, 20 - len(chosen)))
+            chosen += got
+            left = [t for t in left if t not in got]
+        assert all(balance.by_source[s] >= 2 for s in ("adzuna", "jooble", "careerjet", "google")), balance.by_source
+        assert balance.by_source["himalayas"] == 12
+
+    def test_a_source_with_nothing_left_gives_its_share_up(self):
+        ordered = [*(posting(i, country="us", via="himalayas") for i in range(20)), posting(1, country="us", via="reed")]
+        balance = Balance(["us"], per_run=20, floor_share=0.5)
+        chosen = balance.choose(ordered, 12)
+        assert len(chosen) == 12 and balance.by_source == {"reed": 1, "himalayas": 11}
+        assert chosen[0].via == "himalayas" and chosen[1].via == "reed"  # Reed's one, in its floor
+        assert balance.short_sources() == [("reed", 1, 5)]
+        assert balance.split().endswith("· reed 1 of 5, none left to read")
+
+    def test_a_source_that_got_its_floor_is_not_short(self):
+        balance = Balance(["us"], per_run=20, floor_share=0.5)
+        balance.choose(self.pool(), 20)
+        assert balance.short_sources() == [] and "none left" not in balance.split()
+
+    def test_the_country_floors_still_win_first(self):
+        """The US's floor is read first even though its only source is a weak one; within a
+        country's turn its sources' floors come first."""
+        ordered = [
+            *(posting(i, country="ca", via="himalayas") for i in range(20)),
+            *(posting(i, country="ca", via="adzuna") for i in range(20)),
+            *(posting(i, country="us", via="jooble") for i in range(20)),
+        ]
+        balance = Balance(["ca", "us"], per_run=20, floor_share=0.5)
+        balance.choose(ordered, 20)
+        assert balance.by_country == {"ca": 10, "us": 10}
+        assert balance.by_source["adzuna"] >= source_floor(20, 3, 0.5) == 3
+
+    def test_the_floors_can_be_turned_off(self):
+        ordered = [*(posting(i, country="gb", via="reed") for i in range(12)), *(posting(i, country="gb") for i in range(6))]
+        assert Balance(["gb"], per_run=12, floor_share=0).choose(ordered, 12) == ordered[:12]
+
+
+class TestPreviewReadsAreBalancedToo:
+    """23 Nov: a short search's preview reads (`floors_first` with `source`) by the same floors."""
+
+    def test_each_source_gets_its_floor_of_the_previews_from_its_good_ones(self):
+        items = [
+            *(("google", 0.99 - i / 100) for i in range(10)),
+            ("adzuna", 0.86),
+            ("careerjet", 0.77),
+            ("jooble", 0.6),  # under the lookup bar: no floor for it
+        ]
+        order = floors_first(
+            items, 24, ["gb"], lambda _x: "gb", floor_ok=lambda x: x[1] >= 0.72, limit=len(items), source=lambda x: x[0]
+        )
+        taken = [items[i][0] for i in order]
+        assert taken[:3] == ["google", "adzuna", "careerjet"]
+        assert taken[-1] == "jooble"  # it waits for the best match, after every better one
+
+    def test_without_a_source_it_is_the_country_rule_as_before(self):
+        items = [("gb", 0.9), ("gb", 0.8), ("ch", 0.5)]
+        assert floors_first(items, 2, ["gb", "ch"], lambda x: x[0]) == [0, 2]
 
 
 class TestACountryThatRunsDry:
@@ -176,3 +271,24 @@ class TestTheSettings:
         Guard(r, "serper").remember("serper:k", {"x": 1})
         assert 23 * 3600 < r.ttl("wera:answer:adzuna:k") <= 24 * 3600
         assert 5 * 3600 < r.ttl("wera:answer:serper:k") <= 6 * 3600
+
+    def test_the_serper_day_is_250_searches_200_and_50_for_lookups(self):
+        # 23 Nov, the user: "increase the searches to 200 then retain some left over for look ups".
+        g = wera().guard
+        assert g.daily["serper"] == 250 and int(g.daily["serper"] * g.stop_at) == 200
+        assert wera().max_serper_queries == 50 and wera().lookups_per_search == 25  # 23 Nov: was 15
+        assert wera().source_share.floor_share == 0.5
+
+    def test_settings_says_both_allowances(self, r, monkeypatch):
+        from wera_agent.services import store
+        from wera_agent.sources import targets
+
+        monkeypatch.setattr(targets, "connect", lambda: r)
+        Guard(r, "serper").count(30)
+        assert store._google_left(False) == {
+            "googleSearchesLeftToday": 170,
+            "googleSearchesPerDay": 200,
+            "lookupsLeftToday": 50,
+            "lookupsPerDay": 50,
+        }
+        assert store._google_left(True) == {}

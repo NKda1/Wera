@@ -176,6 +176,19 @@ def _words(text: str) -> int:
     return len([w for w in re.split(r"\s+", text.strip()) if w])
 
 
+# CV-11 (23 Nov): a line's length, for the master CV editor. Under six words says too little to
+# carry a result; over 32 runs past two printed lines, where a reader stops. Not on the Writing
+# card, whose lines are the tailored CV's and were chosen for the job.
+BULLET_WORDS = (6, 32)
+
+
+def bullet_length(text: str) -> tuple[int, str | None]:
+    """The line's words, and `too_short` or `too_long` when it is outside `BULLET_WORDS`."""
+    n = _words(text)
+    low, high = BULLET_WORDS
+    return n, ("too_short" if n < low else "too_long" if n > high else None)
+
+
 def _target(count: int, bounds: tuple[int, int], noun: str, *, low_hint: str, high_hint: str) -> WritingTarget:
     low, high = bounds
     ok = low <= count <= high

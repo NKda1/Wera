@@ -4,11 +4,25 @@ import { ChevronDown } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useId, useMemo, useState } from "react";
 import { api } from "@/lib/api";
-import { attribution, formatDate, formatLocation, formatPostedAge, previewLabel, previewsLeft, previewSource, sortPreviews, type PreviewLabel } from "@/lib/format";
+import {
+  attribution,
+  formatDate,
+  formatLocation,
+  formatPostedAge,
+  PREVIEW_READ_MAX,
+  PREVIEW_READ_SIZES,
+  previewLabel,
+  previewsLeft,
+  previewSource,
+  selectedPreviews,
+  sortPreviews,
+  type PreviewLabel,
+} from "@/lib/format";
 import type { Job, PreviewCutoffs } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { cn } from "@/lib/ui/cn";
+import { Checkbox, Select } from "@/lib/ui/Field";
 import { Menu } from "@/lib/ui/Menu";
 import { ReasonDialog } from "@/lib/ui/ReasonDialog";
 import { useToast } from "@/lib/ui/Toast";
@@ -29,8 +43,30 @@ const LABEL_STYLE: Record<PreviewLabel["id"], string> = {
  * to read, ranked by how close their title and summary are to the CV (no AI has read them), and
  * collapsed by default under the scored jobs. "Read the full ad" finds the employer's own posting
  * and scores it, and the job joins the shortlist; Snooze and Reject decide on it as it is.
+ *
+ * 23 Nov: "Read the best 5 / 10 / 20" and "Read selected" read many as one run, on the run panel
+ * (`onRunStarted`); and a preview hidden only for where it is shows, tagged "Outside your places",
+ * unless "Include other places" is switched off — a setting, so it is remembered.
  */
-export function PreviewsSection({ previews, total, cutoffs }: { previews: Job[]; total: number; cutoffs?: PreviewCutoffs | null }) {
+export function PreviewsSection({
+  previews,
+  total,
+  outside = 0,
+  showOutside = true,
+  cutoffs,
+  running = false,
+  onRunStarted,
+}: {
+  previews: Job[];
+  total: number;
+  /** Of every preview, how many are outside the person's places, listed or not. */
+  outside?: number;
+  showOutside?: boolean;
+  cutoffs?: PreviewCutoffs | null;
+  /** A run is going: nothing more is read until it ends. */
+  running?: boolean;
+  onRunStarted?: (runIds: string[]) => void;
+}) {
   const router = useRouter();
   const toast = useToast();
   const headingId = useId();
@@ -41,10 +77,54 @@ export function PreviewsSection({ previews, total, cutoffs }: { previews: Job[];
   const [reading, setReading] = useState<string>();
   const [busyId, setBusyId] = useState<string>();
   const [rejecting, setRejecting] = useState<Job>();
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [best, setBest] = useState<number>(PREVIEW_READ_SIZES[0]);
+  const [starting, setStarting] = useState(false);
+  const [elsewhere, setElsewhere] = useState(showOutside);
+  const [switching, setSwitching] = useState(false);
+  const countId = useId();
+  const switchId = useId();
 
   const live = useMemo(() => sortPreviews(previews.filter((j) => !gone.has(j.id))), [previews, gone]);
   const left = previewsLeft(total, previews, gone);
-  if (left <= 0) return null;
+  const chosen = selectedPreviews(live, ticked);
+  const locked = running || starting || reading !== undefined;
+  if (left <= 0 && outside <= 0) return null;
+
+  const tick = (id: string, on: boolean) =>
+    setTicked((t) => {
+      const n = new Set(t);
+      if (on) n.add(id);
+      else n.delete(id);
+      return n;
+    });
+
+  const readMany = async (body: { best: number } | { ids: string[] }) => {
+    setStarting(true);
+    try {
+      const { runIds } = await api.readPreviews(body);
+      setTicked(new Set());
+      onRunStarted?.(runIds);
+    } catch (err) {
+      toast({ tone: "error", message: err instanceof Error ? err.message : "Couldn't start reading them." });
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const include = async (on: boolean) => {
+    setElsewhere(on);
+    setSwitching(true);
+    try {
+      await api.putSettings({ showPreviewsOutsidePlaces: on });
+      router.refresh();
+    } catch (err) {
+      setElsewhere(!on);
+      toast({ tone: "error", message: err instanceof Error ? err.message : "Couldn't change that." });
+    } finally {
+      setSwitching(false);
+    }
+  };
 
   const drop = (id: string) => setGone((s) => new Set(s).add(id));
   const keep = (id: string) =>
@@ -119,14 +199,71 @@ export function PreviewsSection({ previews, total, cutoffs }: { previews: Job[];
       </p>
 
       {open ? (
+        <div className="mt-4 flex flex-col gap-3 border border-line bg-surface p-3 @2xl:flex-row @2xl:items-center @2xl:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            {left > 0 ? (
+              <>
+                <label htmlFor={countId} className="sr-only">
+                  How many of the best to read
+                </label>
+                <div className="w-24">
+                  <Select id={countId} value={best} onChange={(e) => setBest(Number(e.target.value))} disabled={locked}>
+                    {PREVIEW_READ_SIZES.map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <Button onClick={() => readMany({ best })} busy={starting} disabled={locked}>
+                  Read the best {best}
+                </Button>
+                {chosen.length ? (
+                  <Button variant="secondary" onClick={() => readMany({ ids: chosen })} disabled={locked}>
+                    Read selected ({chosen.length})
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+          {outside > 0 ? (
+            <div className="flex items-center gap-3">
+              <span id={switchId} className="text-small">
+                <span className="font-semibold">Include other places</span>
+                <span className="text-ink-2"> · {outside} outside your places</span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={elsewhere}
+                aria-labelledby={switchId}
+                disabled={switching}
+                onClick={() => include(!elsewhere)}
+                className={cn(
+                  "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-700/30 disabled:opacity-60",
+                  elsewhere ? "border-forest-700 bg-accent" : "border-line bg-mint-50",
+                )}
+              >
+                <span className={cn("inline-block size-4 rounded-full bg-white shadow transition-transform", elsewhere ? "translate-x-6" : "translate-x-1")} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {open && left > 0 ? (
         <ul id={listId} className="mt-4 flex flex-col gap-3">
           {live.slice(0, shown).map((job) => (
             <li key={job.id}>
               <PreviewCard
                 job={job}
                 label={previewLabel(job.previewMatch, cutoffs ?? undefined)}
+                ticked={ticked.has(job.id)}
+                // Twenty at most in one read: the rest wait until one is unticked.
+                canTick={!locked && (ticked.has(job.id) || chosen.length < PREVIEW_READ_MAX)}
+                onTick={(on) => tick(job.id, on)}
                 reading={reading === job.id}
-                busy={busyId === job.id || (reading !== undefined && reading !== job.id)}
+                busy={busyId === job.id || (reading !== undefined && reading !== job.id) || running || starting}
                 onRead={() => read(job)}
                 onSnooze={(days) => decide(job, { action: "snooze", days })}
                 onReject={() => setRejecting(job)}
@@ -163,6 +300,9 @@ export function PreviewsSection({ previews, total, cutoffs }: { previews: Job[];
 function PreviewCard({
   job,
   label,
+  ticked,
+  canTick,
+  onTick,
   reading,
   busy,
   onRead,
@@ -171,6 +311,9 @@ function PreviewCard({
 }: {
   job: Job;
   label: PreviewLabel;
+  ticked: boolean;
+  canTick: boolean;
+  onTick: (on: boolean) => void;
   reading: boolean;
   busy: boolean;
   onRead: () => void;
@@ -187,7 +330,19 @@ function PreviewCard({
       <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-start @2xl:justify-between @2xl:gap-6">
         <div className="min-w-0">
           <p className="mb-1.5 flex flex-wrap items-center gap-2">
+            <Checkbox
+              className="py-0"
+              checked={ticked}
+              disabled={!canTick}
+              onChange={(e) => onTick(e.target.checked)}
+              label={<span className="sr-only">Select {job.title} to read</span>}
+            />
             <span className={cn("inline-flex rounded-none px-2.5 py-0.5 text-[12px] font-semibold", LABEL_STYLE[label.id])}>{label.label}</span>
+            {job.outsidePlaces ? (
+              <span className="inline-flex rounded-none border border-amber-100 bg-amber-50 px-2.5 py-0.5 text-[12px] font-semibold text-amber-700">
+                Outside your places
+              </span>
+            ) : null}
             {/* SRCH-32: Adzuna's terms ask for its name, linked, on every job it found, at least
                 116×23 px; Himalayas' (22 Nov) for a visible link to the job on Himalayas. WERA never
                 follows Adzuna's tracked link to the job itself. */}

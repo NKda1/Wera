@@ -63,8 +63,9 @@ test.describe("the jobs filters at 1440px", () => {
   test("sit on one row", async ({ page }) => {
     await page.goto("/jobs");
     const menus = page.getByRole("group", { name: "Filter jobs" }).locator("button[aria-haspopup]");
+    // Wait for the dropdowns to render: on a cold dev server the first visit compiles the page.
+    await expect.poll(() => menus.count(), "expected several filter dropdowns").toBeGreaterThan(1);
     await expect(menus.first()).toBeVisible();
-    expect(await menus.count(), "expected several filter dropdowns").toBeGreaterThan(1);
     const ys = await Promise.all((await menus.all()).map(async (m) => (await m.boundingBox())!.y));
     expect(new Set(ys).size, `dropdowns at y = ${ys.join(", ")}`).toBe(1);
   });
@@ -109,16 +110,17 @@ test.describe("milestone 2 screens on a phone", () => {
   });
 });
 
-test("the tracker's column strip brings the last column into view", async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 768 });
-  await page.goto("/tracker");
-  const closed = page.getByRole("region", { name: /^Closed/ });
-  await page.getByRole("navigation", { name: "Jump to a column" }).getByRole("button", { name: /^Closed/ }).click();
-  await expect(async () => {
-    const box = (await closed.boundingBox())!;
-    expect(box.x + box.width).toBeLessThanOrEqual(1024);
-    expect(box.x).toBeGreaterThanOrEqual(0);
-  }).toPass();
+test("the tracker's columns fit the page, with no sideways scroll (TRK-01, 23 Nov)", async ({ page }) => {
+  for (const width of [1024, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/tracker");
+    for (const name of ["To review", "Approved", "Submitted", "Interview", "Offer"]) {
+      const box = (await page.locator(`[data-column]`).filter({ has: page.getByRole("heading", { name: new RegExp(`^${name}`) }) }).boundingBox())!;
+      expect(box.x, `${name} at ${width}px`).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, `${name} at ${width}px`).toBeLessThanOrEqual(width);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
 });
 
 test("a pack's checks sit beside the document only when there is room", async ({ page }) => {

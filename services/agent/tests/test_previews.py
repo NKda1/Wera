@@ -472,9 +472,12 @@ class TestAShortSearchReadsItsPreviews:
         # One from the search, then a round of eight previews: nine, and it stops there.
         assert out.previews_read == 8 and out.surfaced == 9 and out.short is None
         # Read where they are, the best eight (three at a time on Postgres, so in any order).
-        assert sorted(u for u in world.read if u in links) == sorted(links[:8])
-        assert "8 added to your list · short of 8: read 8 previews in full (8 had their original)" in notes
-        assert not set(links[8:]) & set(world.read)  # the other two wait
+        # Read where they are, the best six (three at a time on Postgres, so in any order): 23 Nov,
+        # each source's floor first, so the demo's Good previews on Adzuna (Larkspur) and Careerjet
+        # (Fenwick) take two of the eight though the hunted links are all better matches.
+        assert sorted(u for u in world.read if u in links) == sorted(links[:6])
+        assert "8 added to your list · short of 8: read 8 previews in full (6 had their original)" in notes
+        assert not set(links[6:]) & set(world.read)  # the other four wait
 
     def test_a_full_search_reads_none(self, world, monkeypatch):  # noqa: F811
         monkeypatch.setattr(search_pipeline.feeds, "skipped", lambda *_a, **_k: "off")
@@ -525,6 +528,133 @@ class TestAShortSearchReadsItsPreviews:
         assert any("short of 8: read 1 preview in full (1 had their original), 2 scored on their summary (no lookups left)" in n for n in notes), notes  # fmt: skip
 
 
+class TestOutOfLookupsWithinItsSourcesFloor:
+    """23 Nov (SRCH-26, MATCH-04): out of lookups, only a Good lead within its source's floor of
+    the preview reads is scored on its summary; one past its floor waits for the person."""
+
+    def test_a_good_lead_past_its_sources_floor_stays_a_preview(
+        self,
+        world,  # noqa: F811
+        monkeypatch,
+        real_scoring,
+    ):
+        monkeypatch.setattr(search_pipeline.feeds, "skipped", lambda *_a, **_k: "off")
+        monkeypatch.setitem(wera().__dict__, "lookups_per_search", 0)
+        # A floor of one preview read each: 24 × 0.125 = 3, between Google, Adzuna and Careerjet.
+        monkeypatch.setitem(wera().source_share.__dict__, "floor_share", 0.125)
+        notes: list[str] = []
+        monkeypatch.setattr(search_pipeline.intake, "report", lambda _ids, **kw: notes.append(kw.get("note") or ""))
+        TestAShortSearchReadsItsPreviews()._hunted(1, 0.1)
+        with transaction() as session:
+            store = Store(session)
+            second = normalise.from_lead(lead(company="Second Co", i=8), "adzuna", "gb", store.now, match=0.8)
+            store.save_previews([second])
+        world.answers({1: []})
+        with respx.mock(assert_all_called=False) as mock:
+            mock.route(host__regex=r"(^|\.)(adzuna\.[a-z.]+|jobviewtrack\.com)$").mock(return_value=httpx.Response(200))
+            out = world.run()
+            assert not tracked(mock)  # a tracked link is never requested
+        assert not any(normalise.is_tracked_link(u) for u in world.read)
+        with transaction() as session:
+            store = Store(session)
+            # Adzuna's best (Larkspur, 0.86) and Careerjet's (Fenwick, 0.77) are within their floors.
+            for job_id in (LARKSPUR, "job-preview-fenwick"):
+                job = store.get_job(job_id)
+                assert job.status == "new" and job.description_status == "partial", job_id
+                assert job.fit.rough_only, job_id
+            # Adzuna's second Good lead is past its floor: it waits, unread and unscored.
+            assert session.get(JobRow, second.id).status == "preview"
+        assert out.previews_read == 3
+        assert any("2 scored on their summary (no lookups left)" in n for n in notes), notes
+
+
+class TestASourceUnderItsFloorInEverySearch:
+    """23 Nov (live on wera_eval: Adzuna 1 of its floor of 2, its lookups finding one original):
+    in every search, not only a short one, a snippet source under its floor with nothing readable
+    left makes it up from this search's Good leads that found no original, on their summary."""
+
+    def _search(self, world, monkeypatch, *, adzuna_targets: int = 0):  # noqa: F811
+        from wera_agent.sources.targets import Target
+
+        from .test_search_pipeline import posting
+
+        monkeypatch.setattr(search_pipeline.feeds, "skipped", lambda f, **_k: None if f == "adzuna" else "off")
+        # A floor of 2 between the two sources (Himalayas and Adzuna).
+        monkeypatch.setitem(wera().source_share.__dict__, "floor_share", 4.5 / wera().surface.max)
+        notes: list[str] = []
+        monkeypatch.setattr(search_pipeline.intake, "report", lambda _ids, **kw: notes.append(kw.get("note") or ""))
+        judged: list = []
+        fake_judge = search_pipeline.intake.judge
+
+        def judge(jobs, **kw):
+            judged.extend(jobs)
+            return fake_judge(jobs, **kw)
+
+        monkeypatch.setattr(search_pipeline.intake, "judge", judge)
+        good = [lead(company=f"Good Co {i}", i=20 + i) for i in range(3)]
+        possible = lead(company="Possible Co", i=30)
+
+        def from_apis(planned, profile, *, queue, **_kw):
+            queue.push([Target(posting(i), "builtinlondon.uk", "open", "Himalayas: x", i, "Graduate Software Engineer", "", None, via="himalayas", country="gb") for i in range(10)])  # fmt: skip
+            queue.push([Target(posting(50 + i), "builtinlondon.uk", "open", "Adzuna: x", i, "Graduate Software Engineer", "", None, via="adzuna", country="gb") for i in range(adzuna_targets)])  # fmt: skip
+            kept = [strategist.Preview("adzuna", "gb", g, 0.9 - i / 100) for i, g in enumerate(good)]
+            kept.append(strategist.Preview("adzuna", "gb", possible, 0.6))
+            return strategist.FeedDiscovery(by_feed={"adzuna": {"queued": 10}}, queued=10, previews=kept)
+
+        monkeypatch.setattr(search_pipeline.strategist, "discover_feeds", from_apis)
+        world.answers({1: []})
+        with respx.mock(assert_all_called=False) as mock:
+            mock.route(host__regex=r"(^|\.)(adzuna\.[a-z.]+|jobviewtrack\.com)$").mock(return_value=httpx.Response(200))
+            out = world.run()
+            assert not tracked(mock)  # a tracked link is never requested
+        assert not any(normalise.is_tracked_link(u) for u in world.read)
+        on_summary = [j for j in judged if j.description_status == "partial"]
+        return out, notes, on_summary, good, possible
+
+    def test_a_source_under_its_floor_gets_it_on_summary(self, world, monkeypatch):  # noqa: F811
+        out, notes, on_summary, good, possible = self._search(world, monkeypatch)
+        assert out.surfaced >= 8 and out.previews_read == 2  # a full search, not a short one
+        # Adzuna's best two Good leads make up its floor, on their summary, as new jobs.
+        assert [j.apply_url for j in on_summary] == [good[0].url, good[1].url]
+        assert all(j.status == "new" for j in on_summary)
+        # Its third Good lead waits (the floor is met), and so do a Possible match and Larkspur,
+        # a demo preview this search didn't find.
+        urls = {j.apply_url for j in on_summary}
+        assert good[2].url not in urls and possible.url not in urls and LARKSPUR not in {j.id for j in on_summary}
+        assert any("2 leads scored on their summary to make up a source's floor (adzuna 2)" in n for n in notes), notes
+        reading = next(n for n in notes if " · read " in n and " postings (" in n)
+        assert "adzuna 2 (2 on its summary)" in reading, reading
+
+    def test_a_source_at_its_floor_gets_none_on_summary(self, world, monkeypatch):  # noqa: F811
+        out, notes, on_summary, _good, _possible = self._search(world, monkeypatch, adzuna_targets=2)
+        assert on_summary == [] and out.previews_read == 0
+        assert not any("on their summary to make up" in n for n in notes)
+
+    def test_the_real_scoring_saves_it_rough_only(self, world, monkeypatch, real_scoring):  # noqa: F811
+        """Through the real `intake.judge`: rough-only and capped (MATCH-04), off the previews."""
+        from wera_agent.domain.dedupe import canonical_url
+        from wera_agent.sources.targets import Balance
+
+        monkeypatch.setitem(wera().source_share.__dict__, "floor_share", 0.1)
+        with transaction() as session:
+            store = Store(session)
+            now = store.now
+            job = normalise.from_lead(lead(company="Floor Co", i=40), "adzuna", "gb", now, match=0.9)
+            store.save_previews([job])
+        balance = Balance(["gb"], per_run=20)
+        balance.sources |= {"himalayas"}
+        out = search_pipeline.Piped()
+        search_pipeline._floors_on_summary(
+            out, {}, balance, kept={canonical_url(job.apply_url)}, tried=set(), room=5, countries=["gb"], now=now,
+            profile=None, boards=[], caps=SearchCaps(), at=0.5,
+        )  # fmt: skip
+        with transaction() as session:
+            saved = Store(session).get_job(job.id)
+        assert saved.status == "new" and saved.description_status == "partial"
+        assert saved.fit.rough_only and saved.fit.total <= scoring.ROUGH_CAP
+        assert balance.on_summary == {"adzuna": 1} and job.id in out.new_ids
+
+
 class TestOneLookupAllowance:
     """22 Nov: the job APIs' snippet leads, aggregators' copies and a short search's previews draw
     on one allowance a search — one client, `lookups_per_search` — and the APIs, which go first,
@@ -559,7 +689,7 @@ class TestOneLookupAllowance:
         world.answers({1: []})
         world.run()
         total = wera().lookups_per_search
-        assert seen["share"] == strategist.api_lookups(total) == 10 and total == 15 and seen["bar"] == scoring.PREVIEW_GOOD
+        assert seen["share"] == strategist.api_lookups(total) == 16 and total == 25 and seen["bar"] == scoring.PREVIEW_GOOD
         assert seen["apis"] is seen["previews"] is seen["hunter"]._make_lookup()  # type: ignore[attr-defined]
         assert seen["apis"].max_queries == total  # type: ignore[attr-defined]
 

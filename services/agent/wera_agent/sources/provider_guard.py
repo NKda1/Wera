@@ -15,7 +15,10 @@ per provider, in the Redis every process shares:
   is left alone by every caller for `open_seconds`. A search stops asking it at once and serves
   what it already has, rather than each caller learning the same thing at the cost of a timeout.
 * **A meter of the day's use** (UTC days), every run and person counted. A search stops asking at
-  `stop_at` of `daily`, leaving the rest for the scheduled runs.
+  `stop_at` of `daily`, leaving the rest for the scheduled runs. 23 Nov: for Serper the rest is
+  the lookups' reserve — a lookup (a lead's original, an aggregator's copy, a preview read) may go
+  on to the whole of `daily` (`spent(lookups=True)`), so with 250 a day the searches stop at 200
+  and the last 50 are kept for lookups. One meter counts both.
 
 The rules `crawl_cache` keeps hold here too. **An answer from here is never counted against a
 cap** (SRCH-06): caps bound an invoice, and free work doesn't belong in them. **A Redis failure is
@@ -184,9 +187,12 @@ class Guard:
     def daily(self) -> int | None:
         return self.config.daily.get(self.provider)
 
-    def spent(self) -> bool:
-        """The day's share for searches is used up: `stop_at` of `daily`."""
-        return self.daily is not None and self.used_today() >= self.daily * self.config.stop_at
+    def spent(self, *, lookups: bool = False) -> bool:
+        """The day's share for searches is used up: `stop_at` of `daily`. For a lookup (23 Nov),
+        the whole of `daily`: what searches leave is the lookups' reserve."""
+        if self.daily is None:
+            return False
+        return self.used_today() >= (self.daily if lookups else self.daily * self.config.stop_at)
 
     def left_today(self) -> tuple[int, int] | None:
         """What a search may still use today, and of how much: (left, share), or None when the
@@ -197,6 +203,18 @@ class Guard:
             return None
         share = int(self.daily * self.config.stop_at)
         return max(share - self.used_today(), 0), share
+
+    def lookups_left_today(self) -> tuple[int, int] | None:
+        """The lookups' reserve still unused, and of how much: (left, reserve) — the part of
+        `daily` past the searches' share (23 Nov: 50 of 250). Lookups made while searches still
+        could draw on the shared day, so this is the least left for them. None with no daily
+        limit, or no reserve (`stop_at` 1)."""
+        if self.daily is None:
+            return None
+        reserve = self.daily - int(self.daily * self.config.stop_at)
+        if reserve <= 0:
+            return None
+        return max(min(reserve, self.daily - self.used_today()), 0), reserve
 
     # -------------------------------------------------------------------------------------------
 

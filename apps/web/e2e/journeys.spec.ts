@@ -381,3 +381,20 @@ test("More found, not read yet: expand the previews, read one, and it is scored 
   await expect(page.getByRole("article", { name: "Graduate Software Engineer, Payments" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Shortlisted jobs" }).getByRole("heading", { level: 3, name: "Graduate Software Engineer, Payments" })).toBeVisible();
 });
+
+test("More found, not read yet: read the best 5 as one run, and they leave the section (23 Nov)", async ({ page }) => {
+  await page.goto("/jobs");
+  const toggle = page.getByRole("button", { name: /^More found, not read yet \(\d+\)/ });
+  await toggle.click();
+  await expect(page.getByRole("article").first()).toBeVisible();
+  // Each card can be ticked for "Read selected", and the best N are a select and a button.
+  await expect(page.getByRole("checkbox", { name: /^Select .+ to read$/ }).first()).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "How many of the best to read" })).toHaveValue("5");
+
+  await page.getByRole("button", { name: "Read the best 5" }).click();
+  // A run on the run panel, then the toast that says what it came to.
+  await expect(page.getByText("Reading previews", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Read \d+: /).first()).toBeVisible({ timeout: 30_000 });
+  // The demo keeps four previews: five asked for reads them all, and the section goes.
+  await expect(page.getByRole("button", { name: /^More found, not read yet/ })).toHaveCount(0);
+});

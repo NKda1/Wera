@@ -311,11 +311,42 @@ export function previewSource(job: Pick<Job, "company" | "postedBy" | "via" | "f
 }
 
 /** Previews best match first, then newest posted — the order the agent sends, kept after a local
- *  change (one read or dismissed) so the list never reshuffles under the pointer. */
-export function sortPreviews<T extends Pick<Job, "previewMatch" | "postedAt">>(jobs: T[]): T[] {
+ *  change (one read or dismissed) so the list never reshuffles under the pointer. 23 Nov: those
+ *  outside the person's places after every one in them, as "Read the best N" takes them. */
+export function sortPreviews<T extends Pick<Job, "previewMatch" | "postedAt"> & { outsidePlaces?: boolean }>(jobs: T[]): T[] {
   return [...jobs].sort(
-    (a, b) => (b.previewMatch ?? -1) - (a.previewMatch ?? -1) || (b.postedAt ?? "").localeCompare(a.postedAt ?? ""),
+    (a, b) =>
+      Number(Boolean(a.outsidePlaces)) - Number(Boolean(b.outsidePlaces)) ||
+      (b.previewMatch ?? -1) - (a.previewMatch ?? -1) ||
+      (b.postedAt ?? "").localeCompare(a.postedAt ?? ""),
   );
+}
+
+/** 23 Nov: how many "Read the best N" can offer — 5, 10, 20 — and the ones it reads: the first N the
+ *  section lists, as the agent picks them (`best`). */
+export const PREVIEW_READ_SIZES = [5, 10, 20] as const;
+export const PREVIEW_READ_MAX = 20;
+
+type PreviewTally = { read: number; added: number; underBar: number; hidden: number; unread: number; unscored: number };
+
+/** 23 Nov: the toast a bulk preview read ends with — "Read 10: 7 added to your list, 2 under your
+ *  bar, 1 couldn't be read" — the parts that happened, and why it stopped when something did. */
+export function previewReadMessage(tally: PreviewTally, errors: { message: string }[] = []): string {
+  const parts = [
+    tally.added ? `${tally.added} added to your list` : "",
+    tally.underBar ? `${tally.underBar} under your bar` : "",
+    tally.hidden ? `${tally.hidden} hidden by your profile` : "",
+    tally.unscored ? `${tally.unscored} not scored yet` : "",
+    tally.unread ? `${tally.unread} couldn't be read` : "",
+  ].filter(Boolean);
+  const said = `Read ${tally.read}: ${parts.join(", ") || "nothing new"}.`;
+  return errors[0] ? `${said} Stopped: ${errors[0].message}` : said;
+}
+
+/** 23 Nov: ticked previews still listed, in the list's order, at most `PREVIEW_READ_MAX` — what
+ *  "Read selected (n)" sends. */
+export function selectedPreviews(listed: Pick<Job, "id">[], ticked: ReadonlySet<string>): string[] {
+  return listed.filter((j) => ticked.has(j.id)).map((j) => j.id).slice(0, PREVIEW_READ_MAX);
 }
 
 /** How many previews the section's heading counts: the agent's total less the ones dismissed or
@@ -327,16 +358,23 @@ export function previewsLeft(total: number, listed: Pick<Job, "id">[], gone: Rea
 }
 
 /** H4 (21 Nov): what is left of the two allowances a search spends, as the Settings line shows
- *  them. A limit the agent doesn't report is left out rather than guessed. */
+ *  them. A limit the agent doesn't report is left out rather than guessed. 23 Nov: the Serper day
+ *  has a lookups' reserve past the searches' share ("Google searches left today: 180 of 200 ·
+ *  lookups left: 50 of 50"). */
 export function allowanceParts(s: {
   googleSearchesLeftToday?: number | null;
   googleSearchesPerDay?: number | null;
+  lookupsLeftToday?: number | null;
+  lookupsPerDay?: number | null;
   weeklyCreditCap?: number | null;
   creditsThisWeek?: number | null;
 }): string[] {
   const parts: string[] = [];
   if (s.googleSearchesLeftToday != null && s.googleSearchesPerDay != null) {
     parts.push(`Google searches left today: ${Math.max(s.googleSearchesLeftToday, 0)} of ${s.googleSearchesPerDay}`);
+    if (s.lookupsLeftToday != null && s.lookupsPerDay != null) {
+      parts.push(`lookups left: ${Math.max(s.lookupsLeftToday, 0)} of ${s.lookupsPerDay}`);
+    }
   }
   if (s.weeklyCreditCap != null) {
     parts.push(`Firecrawl credits left this week: ${Math.max(s.weeklyCreditCap - (s.creditsThisWeek ?? 0), 0)} of ${s.weeklyCreditCap}`);

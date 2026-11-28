@@ -8,6 +8,7 @@ import type {
   Contact,
   CvFile,
   CvFileSaved,
+  CvInsights,
   CvPreview,
   Estimate,
   FormatCheck,
@@ -15,6 +16,7 @@ import type {
   IntakeRun,
   JobsCleared,
   MasterCV,
+  MasterCvPreview,
   PreviewRead,
   ProfileProposalResult,
   ScoredJob,
@@ -39,6 +41,21 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** SET-08 (23 Nov): a 404 that means the running agent predates the route, not that the thing asked
+ *  about is missing. Two shapes: no WERA error body at all (FastAPI's own "Not Found", for a path
+ *  the agent has no route for), or `NOT_FOUND` from a route whose path an older agent would have
+ *  read as another route's id — `/jobs/previews/read` fell through to `/jobs/{id}/read` with the id
+ *  "previews" and answered "That job doesn't exist" (live, 23 Nov). */
+export const RESTART_AGENT = "The agent needs a restart for this. Restart `pnpm dev`, then try again.";
+const SHADOWED_ROUTES = [/^\/api\/jobs\/previews\/read$/];
+
+export function restartHint(path: string, status: number, code: string): string | null {
+  if (status !== 404) return null;
+  if (code === "HTTP_404") return RESTART_AGENT;
+  if (code === "NOT_FOUND" && SHADOWED_ROUTES.some((re) => re.test(path.split("?")[0]))) return RESTART_AGENT;
+  return null;
+}
+
 async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   let res: Response;
   try {
@@ -54,7 +71,9 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const err = data?.error;
-    throw new ApiRequestError(res.status, err?.code ?? "HTTP_" + res.status, err?.message ?? "Something went wrong.", err?.fields);
+    const code = err?.code ?? "HTTP_" + res.status;
+    const hint = restartHint(path, res.status, code);
+    throw new ApiRequestError(res.status, hint ? "AGENT_RESTART" : code, hint ?? err?.message ?? "Something went wrong.", err?.fields);
   }
   return data as T;
 }
@@ -92,6 +111,14 @@ export const api = {
   /** 21 Nov: a preview read in full — its employer's ad found and read, else its summary — and
    *  scored. Counts towards the day's scoring limit; can take a few seconds. */
   readPreview: (jobId: string) => call<PreviewRead>(`/api/jobs/${encodeURIComponent(jobId)}/read`, { method: "POST", body: {} }),
+  /** 23 Nov: many previews read as one run — `best` N of what the section lists, or the `ids`
+   *  ticked. Poll the run for progress; its `previews` tally says what it came to. */
+  readPreviews: (body: { best: number } | { ids: string[] }) => call<{ runIds: string[] }>("/api/jobs/previews/read", { method: "POST", body }),
+  /** 23 Nov (MATCH-04): the full ad for a job WERA has only a summary of. `text` pastes it, `find`
+   *  looks for it once more, `anyway` drafts from the summary. A job not yet approved is approved;
+   *  a pack waiting for review is redrafted. `FULL_AD_NEEDED` when looking again finds nothing. */
+  jobDescription: (jobId: string, body: { text: string } | { anyway: true; force?: boolean } | { find: true }) =>
+    call<ScoredJob>(`/api/jobs/${encodeURIComponent(jobId)}/description`, { method: "POST", body }),
   /** MATCH-13: a profile change the person's decisions point at — accepted, or not offered again. */
   acceptSuggestion: (id: string) => call<SearchProfile>(`/api/learning/suggestions/${encodeURIComponent(id)}/accept`, { method: "POST", body: {} }),
   dismissSuggestion: (id: string) => call<SuggestionList>(`/api/learning/suggestions/${encodeURIComponent(id)}/dismiss`, { method: "POST", body: {} }),
@@ -127,7 +154,20 @@ export const api = {
 
   listApplications: () => call<{ items: (ApplicationWithJob & { coverage?: number })[] }>("/api/applications"),
   getApplication: (id: string) => call<ApplicationWithJob>(`/api/applications/${id}`),
-  patchApplication: (id: string, patch: { status?: ApplicationStatus; notes?: string; followUpAt?: string | null; reasonCode?: ReasonCode; reason?: string }) =>
+  /** Tracker updates (TRK-02/04): `submittedAt` is the day they applied (with `status: "submitted"`,
+   *  or a correction); `followUpAt` and `interviewAt` clear on an explicit null. */
+  patchApplication: (
+    id: string,
+    patch: {
+      status?: ApplicationStatus;
+      notes?: string;
+      followUpAt?: string | null;
+      submittedAt?: string;
+      interviewAt?: string | null;
+      reasonCode?: ReasonCode;
+      reason?: string;
+    },
+  ) =>
     call<ApplicationWithJob>(`/api/applications/${id}`, { method: "PATCH", body: patch }),
   regenerate: (id: string, note: string) => call<ApplicationWithJob>(`/api/applications/${id}/regenerate`, { method: "POST", body: { note } }),
   approvePack: (id: string) => call<ApplicationWithJob>(`/api/applications/${id}/approve`, { method: "POST", body: {} }),
@@ -151,6 +191,8 @@ export const api = {
   /** ATSC-05/06: the format lint, run on the PDF as it renders now. Works before approval. */
   getFormatChecks: (docId: string) => call<{ checks: FormatCheck[] }>(`/api/documents/${docId}/checks`),
 
+  /** The master CV, without contact details (CV-06). */
+  getCv: () => call<MasterCV>("/api/cv"),
   /** An edit by default, which never deletes anything. `replace` is a new CV from an upload or
    *  import, where `fresh` starts over instead of re-scoring the jobs (18 Nov). */
   putCv: (cv: MasterCV, opts: { replace?: boolean; fresh?: boolean } = {}) =>
@@ -164,6 +206,12 @@ export const api = {
   uploadCv: (file: File) => upload<MasterCV>("/api/cv/upload", file),
   /** CV text pasted in rather than uploaded — the way out when a PDF is a scan. */
   parseCv: (text: string) => call<MasterCV>("/api/cv/parse", { method: "POST", body: { text } }),
+  /** CV-10 (23 Nov): the CV in the editor, saved or not, as the pages it prints, with each line's
+   *  writing checks. Saves nothing; a half-typed CV comes back with issues rather than an error. */
+  previewCv: (cv: MasterCV, opts: { pages?: boolean } = {}) =>
+    call<MasterCvPreview>(`/api/cv/preview${opts.pages === false ? "?pages=false" : ""}`, { method: "POST", body: cv }),
+  /** CV-11: how the saved CV performs against the recent jobs, by line id and by skill. */
+  getCvInsights: () => call<CvInsights>("/api/cv/insights"),
 
   putSettings: (patch: Partial<Omit<Settings, "inbox">> & { inbox?: { senders: string[] } }) =>
     call<SettingsResponse>("/api/settings", { method: "PUT", body: patch }),

@@ -4,12 +4,14 @@ import { ArrowLeft, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { api, ApiRequestError } from "@/lib/api";
+import { summaryBanner } from "@/lib/fullAd";
 import { employerLine, formatAgo, formatDate, formatLocation } from "@/lib/format";
 import type { ApplicationWithJob, MasterCV } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { Dialog } from "@/lib/ui/Dialog";
+import { FullAdDialog } from "@/lib/ui/FullAdDialog";
 import { Help, Label, Textarea } from "@/lib/ui/Field";
 import { JobLinks } from "@/lib/ui/JobLinks";
 import { Pill } from "@/lib/ui/Pill";
@@ -42,6 +44,9 @@ export function ReviewScreen({ initial, cv, lines, vendor }: { initial: Applicat
   const [asking, setAsking] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [busy, setBusy] = useState<string>();
+  // 23 Nov (MATCH-04): a pack drafted from a job API's summary, and the paste box that redrafts it.
+  const [pasting, setPasting] = useState(false);
+  const banner = summaryBanner(app);
 
   useEffect(() => setApp(initial), [initial]);
 
@@ -84,6 +89,26 @@ export function ReviewScreen({ initial, cv, lines, vendor }: { initial: Applicat
     } catch (err) {
       toast({ tone: "error", message: err instanceof Error ? err.message : "That didn't work." });
       return false;
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  /** "Find the full ad": one lookup for the employer's own ad; found, the pack is redrafted from it. */
+  const findAd = async () => {
+    setBusy("find");
+    try {
+      await api.jobDescription(app.job.id, { find: true });
+      setApp(await api.getApplication(app.id));
+      toast({ tone: "ok", message: `Found ${app.job.company}'s own ad. Redrafting the pack from it…` });
+      router.refresh();
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.code === "FULL_AD_NEEDED") {
+        toast({ tone: "attention", message: `WERA couldn't find ${app.job.company}'s own ad. Paste it instead.` });
+        setPasting(true);
+      } else {
+        toast({ tone: "error", message: err instanceof Error ? err.message : "That didn't work." });
+      }
     } finally {
       setBusy(undefined);
     }
@@ -159,6 +184,36 @@ export function ReviewScreen({ initial, cv, lines, vendor }: { initial: Applicat
           ) : null}
         </div>
       </header>
+
+      {banner ? (
+        <div role="note" className="mt-6 rounded-none border border-amber-100 bg-amber-50 px-4 py-3 text-[15px] text-amber-700">
+          <p>{banner.text}</p>
+          {banner.redraft ? (
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <Button variant="secondary" busy={busy === "find"} disabled={!!busy} onClick={() => void findAd()}>
+                Find the full ad
+              </Button>
+              <Button variant="ghost" disabled={!!busy} onClick={() => setPasting(true)}>
+                Paste it
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {pasting ? (
+        <FullAdDialog
+          open
+          mode="redraft"
+          job={app.job}
+          onClose={() => setPasting(false)}
+          onDone={async () => {
+            setPasting(false);
+            toast({ tone: "ok", message: "Redrafting the pack from the ad you pasted…" });
+            setApp(await api.getApplication(app.id));
+            router.refresh();
+          }}
+        />
+      ) : null}
 
       {app.status === "drafting" || !pack ? (
         <Card className="mt-6 p-6">

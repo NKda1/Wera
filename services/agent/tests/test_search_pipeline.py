@@ -114,7 +114,7 @@ def world(client, outbound, monkeypatch):
             self.redis, self.events, self.read, self.serper = redis, events, read, None
 
         def answers(self, by_tier: dict[int, list[str]]) -> None:
-            def make(*, max_queries: int, guard=None, window=None):
+            def make(*, max_queries: int, guard=None, window=None, lookups=False):
                 with transaction() as session:
                     planned, _ = Store(session).search_queries(refresh=False)
                 real_search = FakeSerper(max_queries=max_queries, answers=by_tier, planned=planned)
@@ -582,5 +582,8 @@ class TestASecondSearchAsksSomethingNew:
         allowance = next(n for n in notes if n.startswith("Google searches left today: "))
         share = int(wera().guard.daily["serper"] * wera().guard.stop_at)
         assert f"of {share}" in allowance and f"Firecrawl credits left this week: {wera().max_credits_per_week} of" in allowance
+        # 23 Nov: and the lookups' reserve, the part of the Serper day the searches leave.
+        reserve = wera().guard.daily["serper"] - share
+        assert " · lookups left: " in allowance and f" of {reserve} · " in allowance, allowance
         assert any(n.startswith("Google, tier 1: ") and n.endswith(" Google searches left today") for n in notes)
         assert all(len(n) <= intake.DETAIL_LIMIT for n in notes)

@@ -682,7 +682,8 @@ function ScheduleCard({ settings, value, onChange, error }: { settings: Settings
 }
 
 /** H4 (21 Nov): what is left of the two allowances a search spends, read-only. Google's is the
- *  share of Serper's day every search and schedule shares; Firecrawl's is the rolling week. */
+ *  share of Serper's day every search and schedule shares (and, 23 Nov, the lookups' reserve past
+ *  it); Firecrawl's is the rolling week. */
 function AllowanceLine({ schedule }: { schedule: SettingsResponse["searchSchedule"] }) {
   const parts = allowanceParts(schedule);
   if (!parts.length) return null;

@@ -84,12 +84,12 @@ class TestGatesSurviveARestart:
 
     def test_a_rejection_ends_the_thread(self, client):
         run(graph.advance(JOB, None))
-        run(graph.advance(JOB, {"action": "reject"}))
+        run(graph.advance(JOB, {"action": "reject", "applicationId": None}))
         assert run(graph.pending_gate(JOB)) is None
 
     def test_a_snooze_comes_back_to_gate_1(self, client):
         run(graph.advance(JOB, None))
-        run(graph.advance(JOB, {"action": "snooze"}))
+        run(graph.advance(JOB, {"action": "snooze", "applicationId": None}))
         # G1-02: the thread is waiting at Gate 1 again, ready for the job to wake up.
         assert run(graph.pending_gate(JOB)) == 1
 

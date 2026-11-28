@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Coverage, KeywordCategory, SkillDemand, Upskill, UpskillsReport } from "./types";
+import type { Coverage, KeywordCategory, MasterCV, NextMove, SkillDemand, Upskill, UpskillsReport } from "./types";
 import {
   STATUSES,
   askCounts,
+  asksFor,
   filtersHref,
   focusCategory,
   focusStatus,
@@ -10,13 +11,20 @@ import {
   importanceOf,
   missingOnly,
   mostlyPoor,
+  MOVE_KINDS,
+  moveDetails,
+  moveLine,
+  movesInView,
   parseFilters,
   pickView,
+  rankMoves,
+  rescoreNote,
   scope,
   shareOf,
   toggleMissingOnly,
   toggleQuickWins,
   weighted,
+  withSkill,
 } from "./upskills";
 
 const cov = (o: Partial<Coverage> = {}): Coverage => ({ covered: 0, quickWins: 0, missing: 0, nearCovered: 0, nearQuickWins: 0, nearMissing: 0, ...o });
@@ -53,6 +61,17 @@ const gap = (term: string, category: KeywordCategory = "tool"): Upskill => ({
   outsideField: false,
 });
 
+const move = (term: string, kind: NextMove["kind"], o: Partial<NextMove> = {}): NextMove => ({
+  term,
+  kind,
+  jobs: 3,
+  nearMisses: 0,
+  score: 6,
+  askedBy: ["Acme"],
+  outsideField: false,
+  ...o,
+});
+
 const report: UpskillsReport = {
   windowDays: 60,
   version: "v1",
@@ -76,7 +95,10 @@ const report: UpskillsReport = {
     ],
     coverage: cov({ covered: 8, missing: 3, nearCovered: 2, nearMissing: 8 }),
     byCategory: [{ category: "tool", ...cov({ covered: 8, missing: 3, nearCovered: 2, nearMissing: 8 }) }],
+    nextMoves: [move("Kafka", "tool", { nearMisses: 4 }), move("Bloomberg Terminal", "tool")],
   },
+  nextMoves: [move("Kafka", "tool")],
+  rescoreJobs: 4,
 };
 
 describe("the URL", () => {
@@ -222,5 +244,63 @@ describe("gapNotes (UPSK-08)", () => {
   it("is empty before the analyst has labelled the term", () => {
     expect(gapNotes({ term: "Kafka", merged: [] })).toEqual({ evidence: null, who: null, also: null });
     expect(gapNotes({ term: "Kafka" })).toEqual({ evidence: null, who: null, also: null });
+  });
+});
+
+// UPSK-08 (23 Nov): the front card — next moves, and quick wins added to the skills list.
+describe("the next moves", () => {
+  it("follow the near-miss switch, and an older agent's report has none", () => {
+    expect(pickView(report, false).nextMoves.map((m) => m.term)).toEqual(["Kafka"]);
+    expect(pickView(report, true).nextMoves.map((m) => m.term)).toEqual(["Kafka", "Bloomberg Terminal"]);
+    const old = { ...report, nextMoves: undefined, withNearMisses: undefined } as unknown as UpskillsReport;
+    expect(pickView(old, false).nextMoves).toEqual([]);
+  });
+
+  it("run heaviest first, the agent's order kept between equals, three in view until Show all", () => {
+    const moves = [move("SQL", "skill", { score: 4 }), move("CFA", "qualification", { score: 9 }), move("Valuation", "skill", { score: 4 }), move("Bloomberg", "tool", { score: 6 })];
+    expect(rankMoves(moves).map((m) => m.term)).toEqual(["CFA", "Bloomberg", "SQL", "Valuation"]);
+    const few = movesInView(moves, false);
+    expect(few.shown.map((m) => m.term)).toEqual(["CFA", "Bloomberg", "SQL"]);
+    expect([few.more, few.total]).toEqual([1, 4]);
+    const every = movesInView(moves, true);
+    expect([every.shown.length, every.more]).toEqual([4, 0]);
+    expect(movesInView(moves.slice(0, 2), false).more).toBe(0);
+    expect(MOVE_KINDS).toEqual({ qualification: "Qualification", tool: "Tool", skill: "Skill" });
+  });
+
+  it("say what would close the gap, or how many ask until the analyst has; the rest behind More", () => {
+    const sql = move("SQL", "skill", { jobs: 4, evidence: " A project using SQL ", askedBy: ["Acme", "Birch"], familyNote: "mostly data roles" });
+    expect(moveLine(sql, 40)).toBe("A project using SQL");
+    expect(moveDetails(sql, 40)).toEqual(["4 of 40 jobs ask for it", "Asked by Acme, Birch", "mostly data roles"]);
+    const bare = move("Kafka", "tool", { jobs: 1, askedBy: [] });
+    expect(moveLine(bare, 40)).toBe("1 of 40 jobs asks for it");
+    expect(moveDetails(bare, 40)).toEqual([]);
+    expect(asksFor({ jobs: 4, nearMisses: 9 }, 40)).toBe("4 jobs on your list and 9 you nearly matched ask for it");
+    expect(asksFor({ jobs: 1, nearMisses: 0 }, 1)).toBe("1 of 1 job asks for it");
+  });
+});
+
+describe("Add to my skills", () => {
+  const cv = { version: 3, skills: [{ name: "Python" }, { name: "Excel", aliases: ["MS Excel"] }] } as unknown as MasterCV;
+
+  it("adds to the end of the skills list and deletes nothing", () => {
+    const next = withSkill(cv, " Bloomberg Terminal ");
+    expect(next.skills).toEqual([{ name: "Python" }, { name: "Excel", aliases: ["MS Excel"] }, { name: "Bloomberg Terminal" }]);
+    expect(cv.skills).toHaveLength(2); // the CV it was given is untouched
+  });
+
+  it("saves nothing when the list already names it, as a name or an alias", () => {
+    expect(withSkill(cv, "python")).toBe(cv);
+    expect(withSkill(cv, "ms excel")).toBe(cv);
+    expect(withSkill(cv, "  ")).toBe(cv);
+  });
+
+  it("says the shortlist is re-scored, within today's limit", () => {
+    expect(rescoreNote(4, 60)).toBe(
+      "Adding a skill changes your CV, so WERA re-scores your shortlist: about 4 jobs you're acting on. That's within today's scoring limit. The rest of your jobs are offered for re-scoring on the Jobs screen.",
+    );
+    expect(rescoreNote(12, 5)).toMatch(/Today's limit allows 5 more; the rest wait\./);
+    expect(rescoreNote(3, 0)).toMatch(/used up, so they wait for tomorrow/);
+    expect(rescoreNote(1, null)).toMatch(/about 1 job you're acting on\. The rest/);
   });
 });

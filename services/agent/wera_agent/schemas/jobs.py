@@ -184,6 +184,9 @@ class Job(Model):
     salary: Opt[Salary] = None
     description_md: str | None
     description_status: Literal["full", "partial", "missing"]
+    # 23 Nov (MATCH-04): `pasted` when the person pasted the full ad over a job API's summary of it
+    # (`POST /jobs/{id}/description`). Absent for every description WERA read itself.
+    description_source: Opt[Literal["pasted"]] = None
     apply_url: Opt[str] = None
     ats: Opt[Ats] = None
     linkedin_url: Opt[str] = None  # MAIL-07: stored, never fetched
@@ -246,6 +249,11 @@ class Job(Model):
     # (`FoundOn`). Not kept once it is read (`previews.absorb`): the posting then says who the
     # employer is, and a board it names as its organisation is caught by `dedupe.is_intermediary`.
     found_on: Opt[FoundOn] = None
+    # 23 Nov (SRCH-32): a preview the hard filters hide only for where it is — kept, and tagged
+    # "Outside your places", rather than dropped. Worked out from the profile as it is now each time
+    # the previews are listed (`Store.list_previews`), so a change of "where" moves it at once;
+    # true only on a preview, and never on a job once read (`previews.absorb`, `previews.unread`).
+    outside_places: Opt[bool] = None
     # 18 Nov: the description to read, and a summary when the person asked for one.
     description_view: Opt[DescriptionView] = None
     summary: Opt[JobSummary] = None

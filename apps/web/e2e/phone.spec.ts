@@ -17,9 +17,29 @@ test("a job can be approved on a phone", async ({ page }) => {
 
 test("a pack's lines can be edited on a touch screen", async ({ page }) => {
   // The pencil is hidden until hovered only where something can hover; a phone never does.
-  await page.goto("/review");
-  await page.goto((await page.locator('main a[href^="/review/"]').first().getAttribute("href"))!);
-  const pencil = page.getByRole("button", { name: /^Edit / }).first();
+  // The packs the earlier journeys left behind are approved, discarded or gone, and an approved pack
+  // is frozen with no pencils. So this approves a job itself, and waits for its pack to be drafted.
+  await page.goto("/jobs");
+  await page.getByRole("button", { name: "Approve" }).first().click();
+  let pencil = page.getByRole("button", { name: /^Edit / }).first();
+  await expect
+    .poll(
+      async () => {
+        await page.goto("/review");
+        const hrefs = await page.locator('main a[href^="/review/"]').evaluateAll((els) => [...new Set(els.map((e) => e.getAttribute("href")))]);
+        for (const href of hrefs) {
+          await page.goto(href!);
+          // Wait for the page to finish loading: counted straight after `goto`, a pack with pencils
+          // looks like one without them.
+          await page.waitForLoadState("networkidle");
+          pencil = page.getByRole("button", { name: /^Edit / }).first();
+          if (await pencil.count()) return true;
+        }
+        return false;
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(true);
   await expect(pencil).toBeVisible();
   expect(Number(await pencil.evaluate((el) => getComputedStyle(el).opacity))).toBeGreaterThan(0.5);
 });

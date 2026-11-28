@@ -199,7 +199,23 @@ def build() -> StateGraph:
 # Driving the graph
 
 
-async def advance(job_id: str, resume: dict[str, Any] | None) -> None:
+async def _redraft(job_id: str, app_id: str, note: str | None) -> None:
+    """A Gate 2 change request, run step by step: the same nodes the graph runs after Gate 2, called
+    directly, for a pack whose thread isn't waiting at Gate 2 to receive it."""
+    state = AppState(job_id=job_id, application_id=app_id, gate2="request_changes", note=note)
+    try:
+        for step in (tailor, letter, ats, optimise, answers, ready):
+            step(state)
+    except ApiError as exc:
+        await _record_failure(job_id, exc)
+    except Exception as exc:  # noqa: BLE001 — a background task must not die silently
+        logfire.exception("Redrafting {job_id} failed", job_id=job_id)
+        await _record_failure(job_id, exc)
+    finally:
+        flush_unrecorded()
+
+
+async def advance(job_id: str, resume: dict[str, Any] | None, *, application_id: str | None = None) -> None:
     """Starts the thread if it doesn't exist yet, then resumes it with one gate decision.
 
     Called from a background task: the HTTP response has already gone, so a failure here must
@@ -212,6 +228,18 @@ async def advance(job_id: str, resume: dict[str, Any] | None) -> None:
         graph = build().compile(checkpointer=saver)
         config = config_for(job_id)
         snapshot = await graph.aget_state(config)
+        if resume is not None and not _is_gate1(resume) and _waiting_at(snapshot) != 2:
+            # A Gate 2 decision for a thread that isn't waiting at Gate 2: a pack drafted before its
+            # thread existed, or a thread that was lost. Resuming it would start the thread again and
+            # hand the decision to Gate 1, which rejects it ("Input should be 'approve', 'snooze' or
+            # 'reject'") and leaves the pack on changes_requested with the old CV. The store has
+            # already recorded the decision, so the graph is only needed to draft a change request.
+            if resume.get("action") == "request_changes" and application_id:
+                logfire.warn("Redrafting {job_id}: its thread is not waiting at Gate 2", job_id=job_id)
+                await _redraft(job_id, application_id, resume.get("note"))
+            else:
+                logfire.warn("Gate 2 decision {action} for {job_id}: no thread waiting at Gate 2", action=resume.get("action"), job_id=job_id)
+            return
         if snapshot.created_at is not None and _is_gate1(resume) and _waiting_at(snapshot) != 1:
             # A Gate 1 decision for a thread that isn't at Gate 1: the thread belongs to an
             # application that no longer exists. Threads are keyed by job and outlive their

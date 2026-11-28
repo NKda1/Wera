@@ -9,7 +9,6 @@ Demo intake runs advance with time (`_finish_run`); a real install runs the inta
 instead, and that graph records its own figures.
 """
 
-import dataclasses
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -58,7 +57,8 @@ from ..domain.scoring import (
 )
 from ..domain.text import is_linkedin_url, title_case
 from ..domain.vocab import cv_line_index, master_cv_text, text_has_term
-from ..errors import ApiError, validation_error
+from ..errors import ApiError, FullAdNeeded, validation_error
+from ..graphs import preview_reads
 from ..llm.demo import PackInput, guard_cv
 from ..llm.gateway import structured
 from ..llm.pricing import pending_calls, spent_this_week_usd
@@ -75,6 +75,7 @@ from ..schemas.api import (
     PlaceOption,
     PreviewCutoffs,
     PreviewRead,
+    PreviewsReadIn,
     ProfileProposalResult,
     ShortlistMeta,
     SiteOption,
@@ -101,7 +102,7 @@ from ..schemas.pack import (
     TailoredCV,
 )
 from ..schemas.profile import SearchProfile, WhereChange
-from ..schemas.runs import ChannelSummary, Estimate, IntakeRun, RunError, RunIds, RunStep
+from ..schemas.runs import ChannelSummary, Estimate, IntakeRun, PreviewReadTally, RunError, RunIds, RunStep
 from ..schemas.settings import DEFAULT_SEARCH_CRON, SecretsStatus, SettingsPatch, SettingsResponse
 from ..schemas.strategy import PlannedQuery, TargetMatrix
 from ..settings import get_settings, llm_provider_name
@@ -116,7 +117,14 @@ from .demo_data import DAY, MIN, first_run_seeds, fixture, seed_to_job
 # unrecognised step falls back to the first one (see `_draft`), so a step missing here shows the
 # person a pack that went backwards.
 DRAFT_ORDER = ("cv", "letter", "ats", "answers")
-RUN_MS = {"board_search": 6000, "email_alert": 3500, "watchlist": 2500, "rescore": 4000, "score_more": 3000}
+RUN_MS = {
+    "board_search": 6000,
+    "email_alert": 3500,
+    "watchlist": 2500,
+    "rescore": 4000,
+    "score_more": 3000,
+    "read_previews": 3000,
+}
 PACK_KINDS = ("cv", "letter", "ats", "answers")
 
 # The two gates are what WERA promises, so they are counted as well as logged. Ids only:
@@ -153,6 +161,10 @@ SCORE_WINDOW_KEY = "score_window_start"
 # A Strategist plan that failed is not asked for again for this long (`Store.plan_recently_failed`).
 PLAN_FAILED_KEY = "plan_failed"
 PLAN_RETRY_MS = 6 * 60 * 60 * 1000
+# 23 Nov (MATCH-04): when a summary-only job's ad was last looked for and not found, by job id; and
+# whether a pack's current draft read only a summary, by application id.
+FULL_AD_LOOKUP_KEY = "full_ad_lookup:"
+FROM_SUMMARY_KEY = "from_summary:"
 
 
 def get_kv(session: Session, key: str, default: Any = None) -> Any:
@@ -267,6 +279,20 @@ def _human(status: str) -> str:
     return status.replace("_", " ")
 
 
+def _normal_iso(value: str | None) -> str | None:
+    """A tracker date as the column keeps every timestamp: UTC, milliseconds and a Z."""
+    return iso(parse_ms(value)) if value else None
+
+
+def _applied_ms(value: str, now: int) -> int:
+    """The applied date the person gave (TRK-02): a day in the future is a typo, not a plan. A day's
+    slack, since the web sends 09:00 local on the day picked, which can be "tomorrow" in UTC."""
+    at = parse_ms(value)
+    if at > now + DAY:
+        raise ApiError(422, "VALIDATION", "The applied date can't be in the future.")
+    return at
+
+
 def _run_name(channel: str) -> str:
     """What to call a run in a refusal. Three kinds of run share `intake_runs` now, and "a search
     is already running" is the wrong sentence for two of them — the Cancel button it points at is
@@ -274,12 +300,13 @@ def _run_name(channel: str) -> str:
     return {
         "rescore": "Re-scoring your shortlist is",
         "score_more": "Scoring more jobs is",
+        "read_previews": "Reading previews is",
     }.get(channel, "A search is")
 
 
 def _google_left(demo: bool) -> dict[str, int]:
     """H4 (21 Nov): the Serper day's share still unused, for Settings — every run and person counts
-    against it (`Guard.left_today`). Nothing in demo mode, without Redis, or with no daily limit:
+    against it (`Guard.left_today`) — and the lookups' reserve past it (23 Nov). Nothing in demo mode, without Redis, or with no daily limit:
     Settings then just doesn't say, rather than say something it can't know."""
     if demo:
         return {}
@@ -290,8 +317,15 @@ def _google_left(demo: bool) -> dict[str, int]:
         client = targets.connect()
     except ApiError:
         return {}
-    left_of = Guard(client, "serper").left_today()
-    return {"googleSearchesLeftToday": left_of[0], "googleSearchesPerDay": left_of[1]} if left_of else {}
+    guard = Guard(client, "serper")
+    left_of = guard.left_today()
+    if not left_of:
+        return {}
+    got = {"googleSearchesLeftToday": left_of[0], "googleSearchesPerDay": left_of[1]}
+    # 23 Nov: the lookups' reserve, the part of the Serper day the searches leave for them.
+    if (reserve := guard.lookups_left_today()) is not None:
+        got |= {"lookupsLeftToday": reserve[0], "lookupsPerDay": reserve[1]}
+    return got
 
 
 def _required(app_id: str | None) -> str:
@@ -460,6 +494,8 @@ class Store:
             self.s.flush()
             return
         for run in self.s.scalars(select(IntakeRunRow).where(IntakeRunRow.status == "running")).all():
+            if run.channel == "read_previews":
+                continue  # 23 Nov: really run in the demo too (fixtures, no request), and finished by its own work
             elapsed = now - parse_ms(run.started_at)
             run.progress = min(1, elapsed / run.duration_ms)
             self._animate_demo_phase(run)
@@ -640,6 +676,10 @@ class Store:
         """MATCH-05's switch: the 24-hour scoring ceiling, on unless turned off in Settings."""
         return self._settings().get("dailyScoreLimit") is not False
 
+    def previews_outside_places(self) -> bool:
+        """SRCH-32's switch (23 Nov): list previews outside the person's places, on unless turned off."""
+        return self._settings().get("showPreviewsOutsidePlaces") is not False
+
     def score_allowance(self) -> int | None:
         """How many more jobs may be scored now, or None when the daily limit is switched off."""
         if not self.daily_score_limit():
@@ -787,6 +827,18 @@ class Store:
             j for j in jobs if fit.cached_evidence(self.s, j, cv_version=cv_version, model=model, cv_hash=fingerprint) is None
         ]
 
+    def review_scored(self) -> int:
+        """The review list's scored jobs (23 Nov): what a CV save that moves the scorer's fingerprint
+        re-scores straight away (`put_cv`, CV-08), for Upskills' "Add to my skills" to say."""
+        applied = select(ApplicationRow.job_id).where(ApplicationRow.status != "discarded")
+        stmt = (
+            select(func.count())
+            .select_from(JobRow)
+            .join(FitReportRow, FitReportRow.job_id == JobRow.id)
+            .where(JobRow.status.in_(("shortlisted", "in_application")) | JobRow.id.in_(applied))
+        )
+        return int(self.s.scalar(stmt) or 0)
+
     def list_awaiting_score(self, *, limit: int) -> list[Job]:
         """New jobs with no fit report, newest first — the queue, not just its size.
 
@@ -853,27 +905,53 @@ class Store:
         are new to the database.
 
         **The filters first, and what they hide isn't kept** (MATCH-01): a preview is a lead a
-        search *would* have read, so one with an excluded word, a level above the search, an advert
-        for a paid scheme (`filters.SCHEME`) or a place outside it was never going to be — and
-        hundreds of hidden previews a search would bury the hidden list's near misses. No model is
-        asked anything. A lead WERA already has as a job (a copy found on a board, say) merges into
-        it as a second source, as any re-sighting does, and keeps that job's status.
+        search *would* have read, so one with an excluded word, a level above the search or an
+        advert for a paid scheme (`filters.SCHEME`) was never going to be — and hundreds of hidden
+        previews a search would bury the hidden list's near misses. No model is asked anything. A
+        lead WERA already has as a job (a copy found on a board, say) merges into it as a second
+        source, as any re-sighting does, and keeps that job's status.
+
+        **Except where it is** (SRCH-32, 23 Nov): a lead hidden by the location rule and nothing
+        else (`filters.only_place`) is kept as a preview, tagged outside the person's places when
+        listed (`list_previews`) — the person asked to choose, rather than have them hidden.
         """
         if not jobs:
             return 0
-        kept, _hidden = filters.apply(jobs, self._profile(), self.now)
-        for job in kept:
-            job.status = "preview"
-        _stored, new_ids = self.upsert_jobs(kept, run_ids=run_ids)
+        profile = self._profile()
+        kept, hidden = filters.apply(jobs, profile, self.now)
+        elsewhere = [j for j in hidden if filters.only_place(j, j.hidden_reason, profile, self.now)]
+        for job in [*kept, *elsewhere]:
+            job.status, job.hidden_reason = "preview", None
+        _stored, new_ids = self.upsert_jobs([*kept, *elsewhere], run_ids=run_ids)
         return len(new_ids)
 
-    def list_previews(self, *, limit: int | None = None) -> list[Job]:
-        """Previews, best match first (`preview_match`), then newest posted. Unranked ones last."""
+    def list_previews(self, *, limit: int | None = None, outside: bool | None = None) -> list[Job]:
+        """Previews, best match first (`preview_match`), then newest posted; unranked ones last.
+
+        23 Nov (SRCH-32): each is tagged `outside_places` when the profile's location rule, as it is
+        now, would hide it, and those come after every preview in the person's places. `outside`:
+        None follows the person's switch (`previews_outside_places`), True lists them whatever it
+        says, False never — so a search's own reads, which list with None, skip them when it is off.
+        """
+        include = self.previews_outside_places() if outside is None else outside
+        profile = self._profile()
         rows = self.s.scalars(select(JobRow).where(JobRow.status == "preview")).all()
         jobs = [self._job(r) for r in rows]
+        for job in jobs:
+            job.outside_places = True if filters.wrong_location(job, profile) else None
+        if not include:
+            jobs = [j for j in jobs if not j.outside_places]
         jobs.sort(key=lambda j: j.posted_at or "", reverse=True)
         jobs.sort(key=lambda j: j.preview_match if j.preview_match is not None else -1.0, reverse=True)
+        jobs.sort(key=lambda j: bool(j.outside_places))
         return jobs[:limit] if limit is not None else jobs
+
+    def count_previews(self) -> tuple[int, int]:
+        """(previews the Jobs screen lists, following the switch; of all previews, how many are
+        outside the person's places) — `previews_total` and `previews_outside`."""
+        every = self.list_previews(outside=True)
+        outside = sum(1 for j in every if j.outside_places)
+        return (len(every) if self.previews_outside_places() else len(every) - outside), outside
 
     def read_preview(self, job_id: str) -> PreviewRead:
         """`POST /jobs/{id}/read` (21 Nov): a preview read in full and scored, at the person's ask.
@@ -902,7 +980,8 @@ class Store:
         self._assert_budget()  # COST-01
 
         job, original = self._read_in_full(preview)
-        reason = filters.hidden_reason(job, self._profile(), self.now)
+        # 23 Nov (MATCH-01): never hidden for where it is — the person asked for this one by name.
+        reason = filters.hidden_reason(job, self._profile(), self.now, places=False)
         if reason is not None:
             job.status, job.hidden_reason = "hidden", reason
         stored, _new = self.upsert_jobs([job])
@@ -934,42 +1013,10 @@ class Store:
             page = preview.model_copy(update={"description_md": seed["fullDescription"], "description_status": "full"})
             return previews.absorb(preview, page.model_copy(update={"status": "new"})), True
 
-        from ..graphs.intake import normalise_with_model
-        from ..sources import browser, targets
-        from ..sources.firecrawl_search import SearchOutcome
-        from ..sources.provider_guard import Guard
-        from ..sources.serper import Serper
-
-        # One page, and never past what the week's Firecrawl credits have left.
         week_left = max(0, wera().max_credits_per_week - self.credits_this_week())
-        caps = dataclasses.replace(previews.CLICK_CAPS, max_credits=min(previews.CLICK_CAPS.max_credits, week_left))
-        try:
-            redis = targets.connect()
-        except ApiError:  # Redis down: the lookup goes without the guard's shared answers
-            redis = None
-        serper: Serper | None = None
-        if not previews.is_direct(preview):  # a hunted link is the posting: nothing to look for (22 Nov)
-            try:
-                # One lookup, through the guard: the day's meter and the breaker apply to a click too.
-                serper = Serper(max_queries=1, window=strategist.RESOURCE_WINDOW, guard=Guard(redis, "serper"))
-            except ApiError as exc:  # no Serper key: no lookup, and the summary is what there is
-                logfire.warn("No lookup for preview {job_id}: {code}", job_id=preview.id, code=exc.code)
-        with browser.session() as fetch_html:
-            got = previews.read_many(
-                [preview],
-                serper=serper,
-                sites=sites(),
-                profile=self._profile(),
-                caps=caps,
-                spend=SearchOutcome(),
-                now=self.now,
-                # No crawl cache on a click: it commits on its own connection, and the request's
-                # transaction is open around this — on SQLite, a second writer waiting on the first.
-                cache=None,
-                fetch_html=fetch_html,
-                parse=normalise_with_model,
-                redis=redis,
-            )
+        # No crawl cache on a click: it commits on its own connection, and the request's
+        # transaction is open around this — on SQLite, a second writer waiting on the first.
+        got = preview_reads.read_live([preview], profile=self._profile(), week_left=week_left, now=self.now, cache=None)
         if preview.id in got.unread:
             # 22 Nov: a hunted link's only "summary" is its text, so one that couldn't be read is
             # not scored on it. It stays a preview, and nothing was counted against the day.
@@ -1179,6 +1226,7 @@ class Store:
                 enabled=p.channels.watchlist,
             ),
         ]
+        previews_total, previews_outside = self.count_previews()
         return ShortlistMeta(
             found=FoundCounts(
                 total=board["results"] + inbox["jobs"] + watch["newSinceYesterday"],
@@ -1199,7 +1247,9 @@ class Store:
             rejected=self.count_jobs("rejected"),
             active_run_ids=list(self.s.scalars(select(IntakeRunRow.id).where(IntakeRunRow.status == "running"))),
             previews=self.list_previews(limit=self.PREVIEWS_SHOWN),
-            previews_total=self.count_jobs("preview"),
+            previews_total=previews_total,
+            previews_outside=previews_outside,
+            show_previews_outside_places=self.previews_outside_places(),
             preview_cutoffs=PreviewCutoffs(strong=PREVIEW_STRONG, good=PREVIEW_GOOD),
         )
 
@@ -1213,7 +1263,9 @@ class Store:
 
     # ---- Gate 1 (G1-02, G1-05, MATCH-06, TRK-03) ----
 
-    def decide(self, job_id: str, d: DecisionIn) -> ScoredJob | Job:
+    def decide(self, job_id: str, d: DecisionIn, *, allow_summary: bool = False) -> ScoredJob | Job:
+        """`allow_summary` (23 Nov): the person chose to draft from a job API's summary ("Draft from
+        the summary anyway"), so an approve doesn't look for the full ad or ask for it."""
         self.settle()
         row = self._job_row(job_id)
         job = self._job(row)
@@ -1229,8 +1281,17 @@ class Store:
                     f"WERA read the full ad and your profile hides it ({read.hidden_reason}), so nothing was approved.",
                 )
             job = self._job(self._job_row(job_id))
+            if job.description_status != "full" and not allow_summary:
+                # 23 Nov (MATCH-04): its one lookup found nothing, so it was scored on its summary —
+                # kept (the route commits before it answers) — and the person is asked for the ad.
+                self._note_lookup(job.id)
+                raise FullAdNeeded(job.title, job.company, job.description_md)
         elif job.status == "preview":
             job.status = "new"  # decided on as it is: a snooze wakes it as a preview (`settle`)
+        elif d.action == "approve" and job.status == "new" and job.description_status != "full" and not allow_summary:
+            # 23 Nov (MATCH-04): a lead scored on its summary (a floor's or a short search's) — one
+            # lookup for the employer's ad first, read and re-scored if found; else ask for it.
+            job = self.full_ad_or_ask(job_id)
         # MATCH-11: what the job was when it was decided on, before the decision changes it — an
         # unhide clears the reason it was hidden for, which is the thing worth learning.
         before = self.scored_or_none(job)
@@ -1263,6 +1324,7 @@ class Store:
                 save_job(self.s, job)
                 app_id = f"app-{job.id[4:]}-{self._next_id()}"
                 self.create_application(app_id, job, status="drafting", created_at=iso(now))
+                self._mark_drafted_from(app_id, job)
                 self.started_application_id = app_id
             elif d.action == "snooze":
                 job.status, job.snoozed_until = "snoozed", iso(now + (d.days or 1) * DAY)
@@ -1285,6 +1347,95 @@ class Store:
         GATE1_DECISIONS.add(1, {"action": d.action})
         # A preview snoozed or rejected unread (21 Nov) has no fit to report: the job as it is.
         return self.scored(job) if self.s.get(FitReportRow, job.id) is not None else job
+
+    # ---- summary-only jobs (23 Nov, MATCH-04) ----
+
+    def _note_lookup(self, job_id: str) -> None:
+        set_kv(self.s, f"{FULL_AD_LOOKUP_KEY}{job_id}", iso(self.now))
+
+    def _looked_lately(self, job_id: str) -> bool:
+        at = get_kv(self.s, f"{FULL_AD_LOOKUP_KEY}{job_id}")
+        return bool(at) and self.now - parse_ms(str(at)) < DAY
+
+    def look_for_full_ad(self, job: Job) -> Job | None:
+        """One lookup for the employer's own ad and the read ladder on it (`previews.read_many`,
+        the Serper lookup reserve), as for a preview; the job as read, or None. The job API's
+        tracked link is never requested (SRCH-32), and the demo makes no request (DEMO-02)."""
+        if get_settings().wera_demo_mode or not job.title or not job.company:
+            return None
+        week_left = max(0, wera().max_credits_per_week - self.credits_this_week())
+        got = preview_reads.read_live([job], profile=self._profile(), week_left=week_left, now=self.now, cache=None)
+        if not got.originals or not got.jobs or got.jobs[0].description_status != "full":
+            return None
+        return got.jobs[0]  # under the job's own id and key (`previews.absorb`)
+
+    def _rescore(self, job: Job) -> None:
+        """A score on the ad now held (one `fit.score` call, counted towards the day like any). Not
+        refused by the day's limit: it belongs to a pack the person asked for, whose tailoring reads
+        the score's keywords. A failure keeps the old score, marked stale; the pack still reads the ad."""
+        from ..nodes import fit
+
+        evidence, _, code = fit.evidence_for(self.s, job, self.cv(), model=self.scoring_model(), now=self.now)
+        if evidence is None:
+            logfire.warn("Couldn't re-score {job_id} on its full ad: {code}", job_id=job.id, code=code)
+
+    def full_ad_or_ask(self, job_id: str, *, force: bool = False) -> Job:
+        """The job read in full and re-scored, or `FullAdNeeded`. One lookup a day per job unless
+        `force` (the Review screen's "Find the full ad"): asking twice in a minute finds nothing new."""
+        job = self._job(self._job_row(job_id))
+        if job.description_status == "full":
+            return job
+        if force or not self._looked_lately(job.id):
+            read = self.look_for_full_ad(job)
+            if read is not None:
+                read.status, read.snoozed_until, read.hidden_reason = job.status, job.snoozed_until, job.hidden_reason
+                save_job(self.s, read)
+                self._rescore(read)
+                self.s.flush()
+                logfire.info("Found the full ad for {job_id}", job_id=job.id, via=job.via, url=read.apply_url)
+                return self._job(self._job_row(job_id))
+            self._note_lookup(job.id)
+        raise FullAdNeeded(job.title, job.company, job.description_md)
+
+    def take_pasted_ad(self, job_id: str, text: str) -> Job:
+        """The full ad, pasted (`POST /jobs/{id}/description`): checked as a pasted import is
+        (`manual.checked_paste`), kept as the description — untrusted text, like every post — and
+        re-scored. The job's title, company and link stay as they are."""
+        from ..sources import manual
+
+        job = self._job(self._job_row(job_id))
+        job.description_md = manual.checked_paste(text, self.cv())
+        job.description_status, job.description_source = "full", "pasted"
+        save_job(self.s, job)
+        self._rescore(job)
+        self.s.flush()
+        return self._job(self._job_row(job_id))
+
+    def open_application(self, job_id: str) -> ApplicationRow | None:
+        """The job's application that isn't discarded, if it has one."""
+        return self.s.scalars(
+            select(ApplicationRow)
+            .where(ApplicationRow.job_id == job_id, ApplicationRow.status != "discarded")
+            .order_by(ApplicationRow.created_at.desc())
+        ).first()
+
+    def _mark_drafted_from(self, app_id: str, job: Job) -> None:
+        """Whether this draft of the pack read the ad or only a summary of it — kept, because the job
+        can be read in full later (a search finds its ad) without the pack being redrafted."""
+        set_kv(self.s, f"{FROM_SUMMARY_KEY}{app_id}", job.description_status != "full")
+
+    def _from_summary(self, app: ApplicationRow, job: Job) -> bool:
+        if app.status == "drafting":
+            return False
+        marked = get_kv(self.s, f"{FROM_SUMMARY_KEY}{app.id}")
+        # Packs drafted before 23 Nov carry no mark: the job as it is says.
+        return bool(marked) if marked is not None else job.description_status != "full"
+
+    def summary_packs(self) -> list[tuple[ApplicationRow, Job]]:
+        """`wera packs from-summary`: every pack drafted from a summary, newest first."""
+        rows = self.s.scalars(select(ApplicationRow).where(ApplicationRow.status != "discarded")).all()
+        out = [(app, self._job(self._job_row(app.job_id))) for app in rows]
+        return sorted([(a, j) for a, j in out if self._from_summary(a, j)], key=lambda p: p[0].created_at, reverse=True)
 
     def _record_decision(
         self,
@@ -2049,6 +2200,7 @@ class Store:
     def _with_job(self, app: ApplicationRow, include_pack: bool, pack: Pack | None = None) -> ApplicationWithJob:
         job = self._job(self._job_row(app.job_id))
         fit = self.scored(job).fit
+        from_summary = self._from_summary(app, job)
         if include_pack and app.status != "drafting" and pack is None:
             pack = self._load_pack(app.id)
         base = Application(
@@ -2062,6 +2214,7 @@ class Store:
             approved_at=app.approved_at,
             submitted_at=app.submitted_at,
             follow_up_at=app.follow_up_at,
+            interview_at=app.interview_at,
             notes=app.notes,
         )
         return ApplicationWithJob(
@@ -2078,6 +2231,8 @@ class Store:
                 fit_total=fit.total,
             ),
             draft=self._draft(app),
+            from_summary=from_summary,
+            summary_chars=len(job.description_md or "") if from_summary else None,
         )
 
     def list_applications(self) -> list[ApplicationListItem]:
@@ -2111,6 +2266,7 @@ class Store:
         app.change_note = note.strip() or None
         app.draft_started_at = iso(self.now)
         app.draft_step = DRAFT_ORDER[0]
+        self._mark_drafted_from(app.id, self._job(self._job_row(app.job_id)))
         self.s.add(DecisionRow(job_id=app.job_id, gate=2, decision="request_changes", note=note, decided_at=iso(self.now)))
         self.s.flush()
         return self._with_job(app, True)
@@ -2158,13 +2314,23 @@ class Store:
                 )
                 logfire.info("Gate 2 {decision} on {app_id}", decision="cancel" if cancelled else "discard", app_id=app_id)
             if patch.status == "submitted":
-                app.submitted_at = iso(self.now)
-                app.follow_up_at = app.follow_up_at or iso(self.now + 7 * DAY)
+                # TRK-02 (23 Nov): the day the person says they applied, else now; the follow-up
+                # defaults to a week after it, so a card marked late can be due already.
+                applied = _applied_ms(patch.submitted_at, self.now) if patch.submitted_at else self.now
+                app.submitted_at = iso(applied)
+                app.follow_up_at = app.follow_up_at or iso(applied + 7 * DAY)
             app.status = patch.status
+        elif patch.submitted_at:
+            # A correction to the applied date, on an application that has one.
+            if not app.submitted_at:
+                raise ApiError(409, "INVALID_STATE", "Only an application you've submitted has an applied date.")
+            app.submitted_at = iso(_applied_ms(patch.submitted_at, self.now))
         if patch.notes is not None:
             app.notes = patch.notes
         if "follow_up_at" in patch.model_fields_set:
-            app.follow_up_at = patch.follow_up_at
+            app.follow_up_at = _normal_iso(patch.follow_up_at)
+        if "interview_at" in patch.model_fields_set:
+            app.interview_at = _normal_iso(patch.interview_at)
         self.s.flush()
         return self._with_job(app, False)
 
@@ -2722,7 +2888,7 @@ class Store:
         tiers = {q.tier for q in planned}
         return bool(tiers) and {0, *tiers} <= sent
 
-    def _start_scoring_run(self, channel: str) -> str:
+    def _start_scoring_run(self, channel: str, *, phase: str = "scoring", total: int = 0) -> str:
         """One `intake_runs` row for a pass that only scores — no channel, no credits, no fetching."""
         run = IntakeRunRow(
             id=f"run-{self._next_id()}",
@@ -2732,9 +2898,9 @@ class Store:
             progress=0,
             # Straight to `scoring`: there is nothing to search for. The bar is honest from the
             # first poll rather than sitting in a phase this run never enters.
-            phase="scoring",
+            phase=phase,
             done=0,
-            total=0,
+            total=total,
             queries=0,
             results=0,
             new_jobs=0,
@@ -2778,7 +2944,43 @@ class Store:
             errors=[RunError.model_validate(e) for e in run.errors],
             stage_progress=run.stage_progress or 0,
             log=[RunStep.model_validate(step) for step in run.log or []],
+            previews=self._preview_tally(run),
         )
+
+    def _preview_tally(self, run: IntakeRunRow) -> PreviewReadTally | None:
+        if run.channel != "read_previews":
+            return None
+        return PreviewReadTally.model_validate(get_kv(self.s, preview_reads.tally_key(run.id)) or {})
+
+    # ---- reading previews in bulk (23 Nov, SRCH-26, SRCH-32) ----
+
+    def start_read_previews(self, body: PreviewsReadIn) -> tuple[str, list[str]]:
+        """`POST /jobs/previews/read`: the run row for reading these previews, and which, in order.
+
+        `best`: the best N the section lists, following its switch (`list_previews`, those in the
+        person's places first); `ids`: exactly those still previews, in the order given. Refused,
+        like "Find more", while a run is going, when today's scoring limit is used up (MATCH-05)
+        or this week's model budget is spent (COST-01) — before anything is read.
+        """
+        self.settle()
+        active = self.s.scalars(select(IntakeRunRow.channel).where(IntakeRunRow.status == "running")).first()
+        if active is not None:
+            raise ApiError(409, "RUN_ACTIVE", f"{_run_name(active)} already running. Wait for it to finish or cancel it.")
+        if body.ids is not None:
+            waiting = {
+                r.id for r in self.s.scalars(select(JobRow).where(JobRow.id.in_(body.ids), JobRow.status == "preview")).all()
+            }
+            ids = [i for i in dict.fromkeys(body.ids) if i in waiting]
+        else:
+            ids = [j.id for j in self.list_previews(limit=body.best)]
+        if not ids:
+            raise ApiError(409, "NOTHING_TO_READ", "Those have all been read or decided on already.")
+        if self.score_allowance() == 0:
+            raise ApiError(429, "DAILY_CAP", self.score_cap_message())
+        self._assert_budget()  # COST-01
+        run_id = self._start_scoring_run("read_previews", phase="harvesting", total=len(ids))
+        set_kv(self.s, preview_reads.tally_key(run_id), PreviewReadTally().model_dump(mode="json"))
+        return run_id, ids
 
     def cancel_run(self, run_id: str) -> IntakeRun:
         self.settle()
@@ -3782,6 +3984,7 @@ class Store:
                 "scheduledIntake": bool(data.get("scheduledIntake", False)),
                 "learnedRanking": data.get("learnedRanking") is not False,
                 "dailyScoreLimit": self.daily_score_limit(),
+                "showPreviewsOutsidePlaces": self.previews_outside_places(),
             }
         )
 

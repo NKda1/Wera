@@ -1,6 +1,8 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { agentIsStale, STALE_AGENT } from "../devVersion";
 import { agent } from "../server/agent";
+import { cachedCodeVersion } from "../server/codeVersion";
 import type { NavCounts } from "../types";
 import { AppNav } from "./AppNav";
 import { Logo, LogoMark } from "./Logo";
@@ -13,11 +15,15 @@ import { ThemeToggle } from "./ThemeToggle";
  *  Settings below 1024 px. */
 export async function AppShell({ children }: { children: ReactNode }) {
   let counts: NavCounts | null = null;
-  try {
-    counts = await agent.navCounts();
-  } catch {
-    // The agent isn't reachable; pages explain it, the shell still renders.
-  }
+  const dev = process.env.NODE_ENV === "development";
+  // SET-08 (23 Nov): in development, which source the agent started with, beside the counts.
+  const [navResult, health] = await Promise.allSettled([agent.navCounts(), dev ? agent.health() : Promise.resolve(null)]);
+  if (navResult.status === "fulfilled") counts = navResult.value;
+  // Otherwise the agent isn't reachable; pages explain it, the shell still renders.
+  const stale =
+    dev &&
+    health.status === "fulfilled" &&
+    agentIsStale({ dev, web: cachedCodeVersion(), agent: health.value?.codeVersion, reachable: counts !== null });
   const nav = counts ?? { jobs: 0, review: 0, demoMode: false };
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[240px_1fr]">
@@ -49,6 +55,7 @@ export async function AppShell({ children }: { children: ReactNode }) {
 
       <main id="main" className="min-w-0 px-4 pt-8 pb-24 sm:px-10 lg:px-16 lg:pt-14">
         {counts ? null : <AgentDown />}
+        {stale ? <StaleAgent /> : null}
         {children}
       </main>
     </div>
@@ -63,6 +70,18 @@ function DemoBadge() {
     >
       Demo mode
     </span>
+  );
+}
+
+/** SET-08: the agent started before the code the app is showing. A restart is the only fix. */
+function StaleAgent() {
+  const [before, after] = STALE_AGENT.split("`pnpm dev`");
+  return (
+    <p role="status" className="mb-6 rounded-none border border-amber-100 bg-amber-50 px-4 py-2 text-small text-amber-700">
+      {before}
+      <code className="font-mono">pnpm dev</code>
+      {after}
+    </p>
   );
 }
 

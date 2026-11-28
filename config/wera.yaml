@@ -202,9 +202,12 @@ max_serper_queries: 50
 # jobleads, Indeed), or a preview a short search reads in full. Best matches first: the job APIs,
 # asked first, take at most two-thirds, and only for leads at "Good match" or better; the rest is
 # kept for the Google tiers' copies and the short search's previews. On top of `max_serper_queries`
-# and inside the Serper day: 50 + 15 is 65 a search at most, two full searches and a half of the
-# day's 160. Was 10 for the APIs and a separate 5 for aggregators' copies.
-lookups_per_search: 15
+# and inside the Serper day: 50 + 15 is 65 a search at most. 23 Nov: lookups may use the whole day
+# (250), searches stop at 200, so the last 50 are kept for lookups once the searches are spent.
+# Was 10 for the APIs and a separate 5 for aggregators' copies.
+# 23 Nov, the user: 15 → 25. The Serper day keeps 50 for lookups, so two searches' worth; the job
+# APIs still take two-thirds at most (16), for leads at Good match or better.
+lookups_per_search: 25
 # SRCH-20 (21 Nov): every search used to send the same plan, so a second search the same day found
 # its postings "already saved". Each planned search now has other phrasings (graduate, entry level,
 # junior, a scheme, the CV's skills, the field), and what was sent is remembered per pool in Redis
@@ -218,9 +221,10 @@ rotation:
 
 # SRCH-33: what Redis remembers in front of each provider, shared by every search and person.
 # An answer from here is free and never counted against a cap. `daily` counts every run (UTC
-# days); a search stops at `stop_at` of it so the scheduled runs keep the rest. Serper's 200
-# (22 Nov, the user; was 150) is about three full searches of 50; raise it with the plan you're on. `wera providers status` shows where each
-# provider stands.
+# days); a search stops at `stop_at` of it so the scheduled runs keep the rest. Serper's 250
+# (23 Nov, the user; was 200, and 150 before 22 Nov) is 200 for searches — four full searches of
+# 50 — and 50 kept for lookups; raise it with the plan you're on. `wera providers status` shows where
+# each provider stands.
 guard:
   cache_minutes: 180 # 3h: the same query twice in an afternoon is free
   # 18 Nov: longer where postings move slowly, so the shared answers (and the industry buckets
@@ -243,7 +247,10 @@ guard:
     window_seconds: 60
     open_seconds: 60
   daily:
-    serper: 200
+    # 23 Nov, the user: searches 200 a day, 50 kept for lookups. Google's tiers stop at `stop_at`
+    # (0.8, so 200); finding a lead's original, an aggregator's copy and a preview's read may use
+    # the whole 250 (`Guard.spent(lookups=True)`). Was 200 (22 Nov), searches stopping at 160.
+    serper: 250
     # 17 Nov: the APIs are now asked in every ticked country, not the first three alphabetically,
     # so each has a day's ceiling too. Set to your accounts' own limits; these are cautious guesses.
     adzuna: 200
@@ -391,6 +398,11 @@ max_scored_per_day: 100
 # a lot of quality jobs". Reposts of one job are merged (`dedupe`), weak jobs hidden by the fit bar.
 source_share:
   firecrawl_searches: 6
+  # 23 Nov, the user: floors, then best match. Each source with leads (Google — open web, boards,
+  # hunted links, Firecrawl — and each job API) is guaranteed about this share of a search's reads,
+  # shared out evenly (20 reads, 5 sources: 2 each); the rest go to the best match. No ceilings.
+  # run-224 read 26 postings, all Himalayas', with 318 Adzuna/Jooble/Careerjet leads waiting.
+  floor_share: 0.5
 
 # SRCH-22 (21 Nov): the hunter reads every results and category page a search turns up for its
 # postings: plain HTTP first (robots.txt asked), its next pages followed, and Firecrawl's links-only

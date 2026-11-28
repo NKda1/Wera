@@ -318,6 +318,8 @@ class KeywordList(Model):
 # the prompt and enforced here by trimming, which costs no retry.
 EVIDENCE_LIMIT = 90
 FAMILY_NOTE_LIMIT = 60
+# 23 Nov (UPSK-08): the report's written summary, two or three sentences; whole sentences are kept.
+SUMMARY_LIMIT = 420
 type SkillKind = Literal["skill", "qualification", "tool", "trait"]
 
 
@@ -352,8 +354,29 @@ class TermNote(Model):
         return (v or "").strip() or None
 
 
+def whole_sentences(text: str | None, limit: int, most: int = 3) -> str | None:
+    """`text`'s first sentences, at most `most` of them and `limit` characters, never one cut short."""
+    import re
+
+    out: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", " ".join((text or "").split())):
+        if not sentence or len(out) == most or len(" ".join([*out, sentence])) > limit:
+            break
+        out.append(sentence)
+    return " ".join(out) or None
+
+
 class UpskillsNotes(Model):
     notes: list[TermNote]
+    # 23 Nov (UPSK-08): two or three sentences on what the jobs ask of this CV and where to start,
+    # asked for only with a report overview. Held to the report's terms and numbers in code
+    # (`upskills_analyst.held_to_report`) before it is kept.
+    summary: Opt[str] = None
+
+    @field_validator("summary")
+    @classmethod
+    def _short_summary(cls, v: str | None) -> str | None:
+        return whole_sentences(v, SUMMARY_LIMIT)
 
     @field_validator("notes")
     @classmethod

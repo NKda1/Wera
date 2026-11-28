@@ -203,6 +203,38 @@ class TestSerperBehindTheGuard:
         assert route.call_count == 1 and g.used_today() == 8
 
     @respx.mock
+    def test_searches_stop_at_200_of_250_and_lookups_go_on_to_250(self, key, redis):
+        """23 Nov, the user: "increase the searches to 200 then retain some left over for look
+        ups". One meter: a search's client stops at `stop_at` of the day, a lookup client (a lead's
+        original, a copy, a preview read) goes on into the 50 kept for it."""
+        route = respx.post(serper.ENDPOINT).mock(return_value=httpx.Response(200, json=ORGANIC))
+        g = guard(redis, config=CONFIG.model_copy(update={"daily": {"serper": 250}, "stop_at": 0.8}))
+        g.count(199)
+        assert g.left_today() == (1, 200) and g.lookups_left_today() == (50, 50)
+        searching = client(redis, guard=g)
+        assert searching.search("a", gl="gb", hl="en")  # the 200th
+        assert searching.search("b", gl="gb", hl="en") is None and searching.stopped == "daily_budget"
+        assert g.spent() and not g.spent(lookups=True)
+        looking = client(redis, guard=g, lookups=True, max_queries=100)
+        for i in range(50):
+            assert looking.search(f"lookup {i}", gl="gb", hl="en"), i
+        assert looking.search("one more", gl="gb", hl="en") is None and looking.stopped == "daily_budget"
+        assert g.used_today() == 250 and route.call_count == 51
+        assert g.left_today() == (0, 200) and g.lookups_left_today() == (0, 50)
+
+    def test_the_lookups_reserve_is_the_least_left_for_them(self, redis):
+        """Lookups made while searches still could draw on the shared day: what is left of the day
+        past 200 is the lookups', whatever drew the rest."""
+        g = guard(redis, config=CONFIG.model_copy(update={"daily": {"serper": 250}, "stop_at": 0.8}))
+        assert g.lookups_left_today() == (50, 50)
+        g.count(220)
+        assert g.left_today() == (0, 200) and g.lookups_left_today() == (30, 50)
+        assert (
+            guard(redis, config=CONFIG.model_copy(update={"daily": {"serper": 10}, "stop_at": 1.0})).lookups_left_today() is None
+        )
+        assert guard(redis).lookups_left_today() is None  # no daily limit
+
+    @respx.mock
     def test_without_redis_serper_is_asked_as_before(self, key):
         route = respx.post(serper.ENDPOINT).mock(return_value=httpx.Response(200, json=ORGANIC))
         c = client(None, guard=guard(None))

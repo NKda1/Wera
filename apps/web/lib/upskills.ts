@@ -5,7 +5,7 @@
 // and then scopes it — by category, and by which statuses the reader wants to see — without asking
 // the agent again. Only the window (`?days=`) needs a new report.
 
-import type { CategoryCoverage, Coverage, EducationDemand, QuickWin, SkillDemand, Upskill, UpskillsReport } from "./types";
+import type { CategoryCoverage, Coverage, EducationDemand, MasterCV, NextMove, QuickWin, SkillDemand, Upskill, UpskillsReport } from "./types";
 
 export type Status = "covered" | "quick_win" | "missing";
 /** One order everywhere, so the colours read the same on every chart. */
@@ -99,6 +99,8 @@ export type View = {
   coverage: Coverage;
   byCategory: CategoryCoverage[];
   education?: EducationDemand | null;
+  /** UPSK-08 (23 Nov): the top gaps as next moves, grouped by kind in the agent. */
+  nextMoves: NextMove[];
 };
 
 /** A demand row with every 20 Nov field filled in: an older agent's rows are plain counts. */
@@ -127,6 +129,7 @@ export function pickView(report: UpskillsReport, near: boolean): View {
       coverage: v.coverage ?? report.coverage,
       byCategory: v.byCategory ?? report.byCategory,
       education: v.education,
+      nextMoves: v.nextMoves ?? report.nextMoves ?? [],
     };
   }
   return {
@@ -139,6 +142,8 @@ export function pickView(report: UpskillsReport, near: boolean): View {
     coverage: report.coverage,
     byCategory: report.byCategory,
     education: report.education,
+    // `?? []`: an agent from before 23 Nov sends none.
+    nextMoves: report.nextMoves ?? [],
   };
 }
 
@@ -226,4 +231,69 @@ export function gapNotes(u: { term: string; evidence?: string | null; familyNote
     who: u.familyNote?.trim() || null,
     also: merged.length ? `also written as ${merged.join(", ")}` : null,
   };
+}
+
+/** UPSK-08 (23 Nov): "Your next moves" as one calm list. The agent groups its top gaps by kind;
+ *  the card shows each move's kind as a badge instead, so the list runs heaviest first (`score`,
+ *  the agent's weight, then the plain count), the first three in view and the rest behind
+ *  "Show all". Stable: equal weights keep the agent's order. */
+export const MOVE_KINDS: Record<NextMove["kind"], string> = { qualification: "Qualification", tool: "Tool", skill: "Skill" };
+export const MOVES_SHOWN = 3;
+
+export function rankMoves(moves: NextMove[]): NextMove[] {
+  return [...moves].sort((a, b) => b.score - a.score || b.jobs - a.jobs);
+}
+
+/** The moves in view: the top `n`, or every one once "Show all" is pressed. `more` is how many
+ *  the button would add; 0 hides it. */
+export function movesInView(moves: NextMove[], all: boolean, n = MOVES_SHOWN): { shown: NextMove[]; more: number; total: number } {
+  const ranked = rankMoves(moves);
+  return { shown: all ? ranked : ranked.slice(0, n), more: all ? 0 : Math.max(ranked.length - n, 0), total: ranked.length };
+}
+
+/** "4 of 40 jobs ask for it", or "4 jobs on your list and 9 you nearly matched ask for it". */
+export function asksFor(x: { jobs: number; nearMisses: number }, of: number): string {
+  const verb = x.jobs + x.nearMisses === 1 ? "asks" : "ask";
+  if (!x.nearMisses) return `${x.jobs} of ${of} job${of === 1 ? "" : "s"} ${verb} for it`;
+  return `${x.jobs} job${x.jobs === 1 ? "" : "s"} on your list and ${x.nearMisses} you nearly matched ${verb} for it`;
+}
+
+/** A move's line in muted text: what would close it, from the analyst, or until it has said, how
+ *  many jobs ask. */
+export const moveLine = (m: NextMove, jobs: number) => m.evidence?.trim() || asksFor(m, jobs);
+
+/** What a move's "More" disclosure holds, in reading order: how many ask (unless the line already
+ *  says), who asks, and the analyst's word on which roles. */
+export function moveDetails(m: NextMove, jobs: number): string[] {
+  return [
+    m.evidence?.trim() ? asksFor(m, jobs) : null,
+    m.askedBy.length ? `Asked by ${m.askedBy.join(", ")}` : null,
+    m.familyNote?.trim() || null,
+  ].filter((x): x is string => !!x);
+}
+
+/** "Add to my skills": the CV with `term` added to its skills list, through the ordinary CV save,
+ *  which never deletes anything (CV-08). The same CV back when the list already names it, under
+ *  its name or an alias, so a second click saves nothing. */
+export function withSkill(cv: MasterCV, term: string): MasterCV {
+  const name = term.trim();
+  if (!name) return cv;
+  const key = name.toLowerCase();
+  if (cv.skills.some((s) => [s.name, ...(s.aliases ?? [])].some((n) => n.trim().toLowerCase() === key))) return cv;
+  return { ...cv, skills: [...cv.skills, { name }] };
+}
+
+/** What the confirm before the first add says (23 Nov): a CV save re-scores the review list now
+ *  (CV-08), within the day's scoring limit; the rest of the board is offered on Jobs. */
+export function rescoreNote(jobs: number, allowance: number | null | undefined): string {
+  const within =
+    allowance === null || allowance === undefined
+      ? ""
+      : allowance === 0
+        ? " Today's scoring limit is used up, so they wait for tomorrow."
+        : jobs > allowance
+          ? ` Today's limit allows ${allowance} more; the rest wait.`
+          : " That's within today's scoring limit.";
+  const what = jobs ? `about ${jobs} job${jobs === 1 ? "" : "s"} you're acting on` : "the jobs you're acting on, if any";
+  return `Adding a skill changes your CV, so WERA re-scores your shortlist: ${what}.${within} The rest of your jobs are offered for re-scoring on the Jobs screen.`;
 }

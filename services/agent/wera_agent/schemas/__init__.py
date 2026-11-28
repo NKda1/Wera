@@ -9,6 +9,7 @@ from .api import (
     CvImportIn,
     CvVersion,
     DecisionIn,
+    DescriptionIn,
     DocumentPatchIn,
     ImportTextIn,
     ImportUrlIn,
@@ -17,6 +18,7 @@ from .api import (
     NavCounts,
     PlaceOption,
     PreviewRead,
+    PreviewsReadIn,
     ProfileProposalResult,
     RegenerateIn,
     RunIn,
@@ -28,12 +30,13 @@ from .api import (
 from .applications import Application, ApplicationListItem, ApplicationWithJob
 from .cv import Contact, CvLine, MasterCV
 from .cv_file import CvFile, CvFileIn, CvPreview
+from .cv_insights import CvInsights, MasterCvPreview
 from .cv_profile import CvProfile
 from .jobs import FitEvidence, FitReport, FitWeights, Job, ScoredJob
 from .learning import SuggestionList
 from .pack import AnswerItem, AtsCompare, AtsReport, CoverLetter, JobAnalysis, Pack, TailoredCV, WritingReport
 from .profile import SavedProfile, SearchProfile
-from .runs import ChannelSummary, Estimate, IntakeRun, RunIds
+from .runs import ChannelSummary, Estimate, IntakeRun, PreviewReadTally, RunIds
 from .settings import Settings, SettingsPatch, SettingsResponse
 from .strategy import TargetMatrix
 from .upskills import UpskillsReport, UpskillsVersion
@@ -69,6 +72,7 @@ RESPONSES = [
     ApplicationWithJob,
     ApplicationListItem,
     IntakeRun,
+    PreviewReadTally,
     ChannelSummary,
     Estimate,
     RunIds,
@@ -86,10 +90,13 @@ RESPONSES = [
     CvFile,
     CvPreview,
     CvFileSaved,
+    CvInsights,
+    MasterCvPreview,
     ApiErrorBody,
 ]
 REQUESTS = [
     DecisionIn,
+    DescriptionIn,
     ApplicationPatchIn,
     DocumentPatchIn,
     ImportUrlIn,
@@ -98,6 +105,7 @@ REQUESTS = [
     CvFileIn,
     CvImportIn,
     RunIn,
+    PreviewsReadIn,
     SiteReviewIn,
     SettingsPatch,
 ]

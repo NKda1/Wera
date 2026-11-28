@@ -14,6 +14,7 @@ from . import errors, tasks, watchdog
 from .api import scheduler
 from .api.routes import router
 from .clock import now_ms
+from .code_version import code_version
 from .db.session import transaction
 from .logging import configure as configure_logging
 from .observability import configure as configure_observability
@@ -92,6 +93,8 @@ async def lifespan(_app: FastAPI):
 
 def create_app(*, manage_database: bool = True) -> FastAPI:
     configure_logging()
+    # SET-08 (23 Nov): the source this process started with, for the web app's dev handshake.
+    started_with = code_version()
     app = FastAPI(
         title="WERA agent", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan if manage_database else None
     )
@@ -110,7 +113,7 @@ def create_app(*, manage_database: bool = True) -> FastAPI:
 
     @app.get("/healthz")
     def healthz() -> dict:
-        return {"ok": True, "demoMode": get_settings().wera_demo_mode}
+        return {"ok": True, "demoMode": get_settings().wera_demo_mode, "codeVersion": started_with}
 
     app.include_router(router)
     return app

@@ -16,6 +16,7 @@ is a second line of defence, not the first.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from ..clock import iso
@@ -25,6 +26,9 @@ from ..errors import ApiError
 from ..schemas.jobs import Job, JobSource
 from . import ats_feeds, browser, firecrawl_search, normalise, resolve
 from .firecrawl_search import SearchCaps, SearchOutcome
+
+if TYPE_CHECKING:
+    from ..schemas.cv import MasterCV
 
 # One page, and a credit ceiling that cannot run away with a person's balance on a single click.
 IMPORT_CAPS = SearchCaps(max_queries=0, max_pages=1, max_credits=5)
@@ -134,6 +138,31 @@ def from_text(text: str, now: int) -> Job:
     body = text.strip()
     title, company = title_and_company(body)
     return normalise.from_pasted(body, title=title, company=company, location_raw=_location_in(body), now=now)
+
+
+# 23 Nov (MATCH-04): a pasted ad over a job API's summary of it. Shorter than this is a summary
+# again (`normalise.from_pasted` calls 200 characters or fewer `partial`); longer is not one ad.
+PASTE_MIN, PASTE_MAX = 200, 30_000
+# Lines of the person's own CV a paste may carry before it reads as the CV rather than the ad.
+CV_LINES_ALLOWED = 1
+
+
+def checked_paste(text: str, cv: MasterCV) -> str:
+    """The full ad as pasted, or an `ApiError` saying why not: long enough to be more than a
+    summary, not the person's own CV pasted into the wrong box, and plain text (control characters
+    out). Kept as untrusted text, as every post is: prompts wrap it (`prompts.untrusted`)."""
+    from ..domain.vocab import cv_line_index, normalise_text
+
+    body = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text or "").strip()
+    if len(body) <= PASTE_MIN:
+        raise ApiError(422, "TOO_SHORT", "That's no longer than a summary. Paste the whole ad, from the title to how to apply.")
+    if len(body) > PASTE_MAX:
+        raise ApiError(422, "TOO_LONG", f"That's longer than one job ad ({len(body):,} characters). Paste just the ad.")
+    flat = normalise_text(body).lower()
+    own = [v["text"] for v in cv_line_index(cv).values() if len(v["text"]) >= 40]
+    if sum(1 for line in own if normalise_text(line).lower() in flat) > CV_LINES_ALLOWED:
+        raise ApiError(422, "LOOKS_LIKE_CV", "That looks like your CV, not the job ad. Paste the ad from the employer's page.")
+    return body
 
 
 def imported(*, url: str | None, text: str | None, now: int) -> Job:

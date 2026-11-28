@@ -1,11 +1,12 @@
 """Request bodies and composite responses for the agent's HTTP API (SPEC §9.1)."""
 
+from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .applications import ApplicationListItem, ApplicationStatus, ApplicationWithJob
-from .base import Model, Opt, check, required
+from .base import Model, Opt, check, fail, required
 from .cv_file import CvFile
 from .jobs import Job, ScoredJob
 from .learning import ReasonCode
@@ -56,6 +57,25 @@ class PreviewRead(Model):
     original: bool
 
 
+# 23 Nov: the most previews one bulk read takes — "Read the best 20", or twenty ticked.
+PREVIEWS_READ_MAX = 20
+
+
+class PreviewsReadIn(Model):
+    """`POST /jobs/previews/read` (23 Nov, SRCH-26): previews to read in full as one run — `ids`, the
+    ones the person ticked, exactly those; or `best`, the best N the section lists (following its
+    "Include other places" switch, those in the person's places first). One of the two."""
+
+    ids: Opt[Annotated[list[str], Field(min_length=1, max_length=PREVIEWS_READ_MAX)]] = None
+    best: Opt[Annotated[int, Field(ge=1, le=PREVIEWS_READ_MAX)]] = None
+
+    @model_validator(mode="after")
+    def _one(self) -> "PreviewsReadIn":
+        if (self.ids is None) == (self.best is None):
+            raise fail("one_of", "Say which previews to read: some ids, or how many of the best.")
+        return self
+
+
 class ShortlistMeta(Model):
     found: FoundCounts
     channels: list[ChannelSummary]
@@ -91,6 +111,12 @@ class ShortlistMeta(Model):
     previews: list[Job] = []
     previews_total: int = 0
     preview_cutoffs: Opt[PreviewCutoffs] = None
+    # 23 Nov (SRCH-32): of every preview, how many the location rule alone would hide — tagged
+    # "Outside your places" — whether or not they are listed; and whether they are (the person's
+    # "Include other places" switch, `Settings.show_previews_outside_places`). Off, `previews` and
+    # `previews_total` leave them out.
+    previews_outside: int = 0
+    show_previews_outside_places: bool = True
 
 
 class SiteOption(Model):
@@ -213,13 +239,48 @@ class DecisionIn(Model):
     force: Opt[bool] = None
 
 
+class DescriptionIn(Model):
+    """23 Nov (MATCH-04): `POST /jobs/{id}/description`, for a job WERA has only a summary of.
+
+    * `text` — the full ad, pasted. Checked like a pasted import (ATS-04) and kept as untrusted
+      text; the job is then `full`, `pasted`, and re-scored.
+    * `anyway` — no ad: draft from the summary, the pack marked `from_summary`.
+    * `find` — look for the employer's ad once more (the Review screen's "Find the full ad").
+
+    On a job not yet approved, the approve then goes ahead (`force` as on `DecisionIn`); on one with
+    a pack waiting for review, the pack is redrafted from the ad."""
+
+    text: Opt[Annotated[str, Field(max_length=40_000)]] = None
+    anyway: Opt[bool] = None
+    find: Opt[bool] = None
+    force: Opt[bool] = None
+
+
+def _is_iso(v: str) -> bool:
+    try:
+        datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+# A tracker date, as the web app sends it (`toISOString()`): checked to be one, so a bad value is a
+# 422 here rather than a crash where the board sorts by it.
+IsoTime = Annotated[str, Field(max_length=40), check(_is_iso, "date", "That isn't a date.")]
+
+
 class ApplicationPatchIn(Model):
     status: Opt[ApplicationStatus] = None
     # With `status: "discarded"`: why, the same reasons as a Gate 1 reject (MATCH-11, 19 Nov).
     reason_code: Opt[ReasonCode] = None
     reason: Opt[Annotated[str, Field(max_length=200)]] = None
     notes: Opt[Annotated[str, Field(max_length=4000)]] = None
-    follow_up_at: str | None = None  # explicit null clears it; absent leaves it alone
+    follow_up_at: IsoTime | None = None  # explicit null clears it; absent leaves it alone
+    # TRK-02/04 (23 Nov): the date the person applied, asked for when they mark it submitted (a
+    # card dragged to Submitted, or "Mark submitted") or corrected later; the follow-up defaults to
+    # 7 days after it. And the next interview, cleared by an explicit null like the follow-up.
+    submitted_at: Opt[IsoTime] = None
+    interview_at: IsoTime | None = None
 
 
 class DocumentPatchIn(Model):

@@ -982,7 +982,17 @@ def respond(task: str, variables: dict, context: dict | None, demo_input: PackIn
         # UPSK-08: a label per term from its category in code, never a merge — the demo has no
         # model to notice two spellings, and a guessed merge would change the counts.
         kinds = {"tool": "tool", "qualification": "qualification"}
+        # 23 Nov: with an overview, a summary naming only its top gaps (the real one is held to
+        # the report in code the same way).
+        top = (context or {}).get("overview") or []
+        summary = (
+            f"These jobs most often ask for {' and '.join(top)}, which your CV doesn't show yet. "
+            f"Start with {top[0]}: a project or course that uses it is the quickest way to show it."
+            if top
+            else None
+        )
         return {
+            "summary": summary,
             "notes": [
                 {
                     "term": t["term"],
@@ -992,7 +1002,7 @@ def respond(task: str, variables: dict, context: dict | None, demo_input: PackIn
                     else f"A project or course using {t['term']}",
                 }
                 for t in (context or {}).get("upskills", [])
-            ]
+            ],
         }
     if task == "email.extract":
         # Demo mode never opens a mailbox (DEMO-02), so there is no email to read. Returning

@@ -139,6 +139,8 @@ class ApplicationRow(Base):
     approved_at: Mapped[str | None] = mapped_column(Iso)
     submitted_at: Mapped[str | None] = mapped_column(Iso)
     follow_up_at: Mapped[str | None] = mapped_column(Iso)
+    # The next interview, set by the person on the tracker (TRK-04, 23 Nov; migration 0019).
+    interview_at: Mapped[str | None] = mapped_column(Iso)
     notes: Mapped[str | None] = mapped_column(Text)
 
 

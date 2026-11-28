@@ -119,6 +119,7 @@ def seed(session: Session, now: int) -> None:
             follow_up_at=(iso(now + follow * DAY) if follow is not None else iso(now - submitted * DAY + 7 * DAY))
             if submitted is not None
             else None,
+            interview_at=iso(now + a["interviewInDays"] * DAY) if "interviewInDays" in a else None,
             notes=a.get("notes"),
         )
         # The demo starts with finished packs, drafted by the same steps the graph runs, so the

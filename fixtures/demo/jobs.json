@@ -1818,7 +1818,8 @@
       "status": "interview",
       "daysAgo": 16,
       "submittedDaysAgo": 15,
-      "notes": "Technical screen Thursday 22 October, 14:00. Prepare the gateway design story.",
+      "interviewInDays": 2,
+      "notes": "Technical screen with the platform team. Prepare the gateway design story.",
       "job": {
         "id": "job-lattice-mle",
         "title": "ML Engineer, New Grad",

@@ -110,13 +110,14 @@ def absorb(preview: Job, read: Job) -> Job:
             "posted_at": read.posted_at or preview.posted_at,
             "salary": read.salary or preview.salary,
             "sources": [*read.sources, *[s for s in preview.sources if (s.channel, s.detail) not in seen]],
+            "outside_places": None,  # a preview's tag, not a job's
         }
     )
 
 
 def unread(preview: Job) -> Job:
     """A preview with no original to read: on the shortlist on its summary, scored rough-only."""
-    return preview.model_copy(update={"status": "new"})
+    return preview.model_copy(update={"status": "new", "outside_places": None})
 
 
 def read_many(

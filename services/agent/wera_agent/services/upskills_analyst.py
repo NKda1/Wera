@@ -23,22 +23,31 @@ kept, and is asked again next search.
 **Applied in code** by `upskills.report`, which checks each field again: the counts, the lifts,
 the charts and the order stay arithmetic.
 
+**The summary** (23 Nov): two or three sentences on what the jobs ask of this CV and where to start,
+from the same call when terms are sent, or else a small call of its own (the same task, no terms) at
+most once a day while the report has moved since the last one. Kept in kv `upskills_summary:<cv
+version>` with the report fingerprint it was written for (`upskills.version`). What it says is
+held to the report in code (`held_to_report`): a sentence naming a skill the report doesn't, or a
+number its overview doesn't give, is dropped.
+
 **A failure costs the notes, never the search**: the call runs after the search, on the near-miss
 thread (`graphs.search_pipeline._near_misses`), and `after_search` logs anything that goes wrong
 rather than raising it.
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 import logfire
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..clock import iso
+from ..clock import iso, parse_ms
 from ..config import wera
 from ..db.models import JobRow, SkillNoteRow
 from ..db.session import transaction
-from ..domain.vocab import group_key, text_has_term
+from ..domain.vocab import group_key, normalise_text, text_has_term
 from ..errors import ApiError
 from ..llm.gateway import PENDING, structured
 from ..llm.prompts import untrusted
@@ -53,6 +62,12 @@ EXAMPLE_CHARS = 160
 # Other report terms named for `same_as` only, beside the batch: the ones a merge could point at.
 OTHER_TERMS = 60
 STATUS_TEXT = {"missing": "not on the CV", "quick_win": "on the CV, not in skills"}
+# The summary (23 Nov): kept per CV version; written alone, with no terms to send, once a day at most.
+SUMMARY_KEY = "upskills_summary:"
+SUMMARY_EVERY_MS = 24 * 60 * 60 * 1000
+# How much of the report the overview names: the summary may name only these.
+OVERVIEW_GAPS, OVERVIEW_WINS, OVERVIEW_SHOWN = 8, 5, 5
+NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 
 
 @dataclass
@@ -76,6 +91,9 @@ class Analysed:
     merged: int = 0
     error: str | None = None
     terms: list[str] = field(default_factory=list)
+    # 23 Nov: whether a summary was asked for (with the terms, or alone), and what was kept.
+    summary_asked: bool = False
+    summary: str | None = None
 
 
 def _example(session: Session, job_ids: list[str], spellings: list[str]) -> str:
@@ -109,7 +127,10 @@ def _gaps(report: UpskillsReport) -> list[Upskill | QuickWin]:
 def pending(session: Session, cv: MasterCV, *, now: int, cap: int) -> tuple[list[Term], list[str], int]:
     """The gap terms to send, up to `cap`; the report's other terms, for `same_as`; and how many
     gap terms are unlabelled in all. Built from the report as it stands, notes applied."""
-    report = upskills.report(session, cv, now=now)
+    return _pending(session, cv, upskills.report(session, cv, now=now), cap=cap)
+
+
+def _pending(session: Session, cv: MasterCV, report: UpskillsReport, *, cap: int) -> tuple[list[Term], list[str], int]:
     labelled = set(upskills.notes_for(session, cv.version))
     fresh = [row for row in _gaps(report) if group_key(row.term) not in labelled]
     batch: list[Term] = []
@@ -139,8 +160,81 @@ def pending(session: Session, cv: MasterCV, *, now: int, cap: int) -> tuple[list
     return batch, others, len(fresh)
 
 
-def prompt_block(batch: list[Term], others: list[str]) -> str:
-    """The terms as the prompt reads them, every word from a post inside the untrusted block."""
+def overview(report: UpskillsReport) -> str:
+    """The report as the summary is written from: counts from code, terms the posts used. The
+    summary may name only what this names (`report_terms`) and use only its numbers."""
+    n = report.jobs_considered
+    lines = [f"Report overview: {n} scored job{'' if n == 1 else 's'} in the last {report.window_days} days."]
+    if report.missing:
+        gaps = [
+            f"{u.term} ({u.jobs} of {n} jobs{', ' + u.category if u.category else ''})" for u in report.missing[:OVERVIEW_GAPS]
+        ]
+        lines.append("Not on the CV, most important first: " + "; ".join(gaps))
+    if report.quick_wins:
+        wins = [f"{w.term} ({w.jobs} of {n} jobs)" for w in report.quick_wins[:OVERVIEW_WINS]]
+        lines.append("On the CV but not in its skills list (quick wins): " + "; ".join(wins))
+    shown = [d.term for d in report.demand if d.status == "covered"][:OVERVIEW_SHOWN]
+    if shown:
+        lines.append("Most-asked skills the CV lists: " + "; ".join(shown))
+    return "\n".join(lines)
+
+
+def report_terms(report: UpskillsReport) -> list[str]:
+    """Every term the overview names, with the spellings merged into it."""
+    out: list[str] = []
+    for u in report.missing[:OVERVIEW_GAPS]:
+        out += [u.term, *u.spellings, *u.merged]
+    for w in report.quick_wins[:OVERVIEW_WINS]:
+        out += [w.term, *w.merged]
+    out += [d.term for d in report.demand if d.status == "covered"][:OVERVIEW_SHOWN]
+    return list(dict.fromkeys(t for t in out if t.strip()))
+
+
+def held_to_report(text: str | None, *, allowed: list[str], vocabulary: list[str], numbers: str) -> str | None:
+    """The summary with every sentence dropped that names a skill outside `allowed` — any term of
+    `vocabulary` (every keyword the posts asked for, the CV's skills) left once the allowed terms
+    are taken out, so "financial modelling" allowed doesn't trip on "modelling" — or a number that
+    isn't in `numbers` (the overview). None when nothing is left."""
+    if not text:
+        return None
+    keys = {group_key(t).lower() for t in allowed}
+    others = [t for t in dict.fromkeys(vocabulary) if len(t) > 1 and group_key(t).lower() not in keys]
+    given = set(NUMBER.findall(numbers))
+    kept: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+        rest = normalise_text(sentence)
+        for term in sorted(allowed, key=len, reverse=True):
+            rest = re.sub(rf"(?<!\w){re.escape(normalise_text(term))}(?!\w)", " ", rest, flags=re.IGNORECASE)
+        if any(text_has_term(rest, t) for t in others) or any(n not in given for n in NUMBER.findall(sentence)):
+            continue
+        kept.append(sentence)
+    return " ".join(kept) or None
+
+
+def _vocabulary(session: Session, cv: MasterCV) -> list[str]:
+    """What counts as naming a skill: every keyword term the scored posts and near misses asked
+    for, the CV's own skills, and the common tech the citation guard watches for."""
+    from ..db.models import FitReportRow, JobSignalRow
+    from ..domain.guard import COMMON_TECH
+
+    terms: list[str] = [*COMMON_TECH, *(t for s in cv.skills for t in [s.name, *(s.aliases or [])])]
+    for evidence in session.scalars(select(FitReportRow.evidence)):
+        terms += [str(k.get("term") or "") for k in (evidence or {}).get("keywords") or []]
+    for keywords in session.scalars(select(JobSignalRow.keywords)):
+        terms += [str(k.get("term") or "") for k in keywords or []]
+    return [t.strip() for t in dict.fromkeys(terms) if t.strip()]
+
+
+def summary_for(session: Session, cv_version: int) -> str | None:
+    """The kept summary for this CV version, or None until one is written."""
+    from .store import get_kv
+
+    return (get_kv(session, f"{SUMMARY_KEY}{cv_version}") or {}).get("text") or None
+
+
+def prompt_block(batch: list[Term], others: list[str], overview_text: str | None = None) -> str:
+    """The terms as the prompt reads them, every word from a post inside the untrusted block. With
+    `overview_text` (23 Nov), the report overview the summary is written from, inside it too."""
     lines: list[str] = []
     for t in batch:
         lines.append(f"- term: {t.term}")
@@ -154,6 +248,10 @@ def prompt_block(batch: list[Term], others: list[str]) -> str:
             lines.append(f"  example: {t.example}")
     if others:
         lines += ["", "Other report terms (for same_as only, no note): " + "; ".join(others)]
+    if not batch:
+        lines.insert(0, "(No terms to label this time.)")
+    if overview_text:
+        lines += ["", overview_text]
     return untrusted("Upskills terms and lines from job posts", "\n".join(lines))
 
 
@@ -166,18 +264,29 @@ def _model(session: Session) -> str:
 
 
 def analyse(cv: MasterCV, *, now: int, dry_run: bool = False) -> Analysed:
-    """One pass: the unlabelled gap terms of this CV version, in one call at most, kept.
+    """One pass: the unlabelled gap terms of this CV version, in one call at most, kept — and the
+    summary, in that call or (with no terms to send) one of its own, when it is due.
 
     Raises nothing the model can cause: an `ApiError` (budget, a refused or bad reply) is logged
     and costs this pass its notes. A dry run counts what it would send and calls nothing."""
+    from .store import get_kv, set_kv
+
     out = Analysed()
     cap = wera().upskills.analyst_terms
     if cap <= 0:
         return out
     with transaction() as session:
-        batch, others, out.pending = pending(session, cv, now=now, cap=cap)
+        report = upskills.report(session, cv, now=now)
+        batch, others, out.pending = _pending(session, cv, report, cap=cap)
         out.sent, out.terms = len(batch), [t.term for t in batch]
-        if dry_run or not batch:
+        # The summary: with the terms whenever the report moved since it was written; alone at
+        # most once a day. Not for an empty report — there is nothing to say.
+        key = f"{SUMMARY_KEY}{cv.version}"
+        kept: dict[str, Any] = get_kv(session, key) or {}
+        moved = report.jobs_considered > 0 and kept.get("version") != upskills.version(session, cv)
+        tried = str(kept.get("triedAt") or "")
+        out.summary_asked = moved and (bool(batch) or not tried or now - parse_ms(tried) >= SUMMARY_EVERY_MS)
+        if dry_run or (not batch and not out.summary_asked):
             return out
         by_name: dict[str, Term] = {}
         for t in batch:
@@ -189,21 +298,25 @@ def analyse(cv: MasterCV, *, now: int, dry_run: bool = False) -> Analysed:
             **{t.key.lower(): t.key for t in batch},
             **{k: t.key for k, t in by_name.items()},
         }
+        overview_text = overview(report) if out.summary_asked else None
         try:
             reply = structured(
                 session,
                 TASK,
                 UpskillsNotes,
-                {"terms": prompt_block(batch, others)},
+                {"terms": prompt_block(batch, others, overview_text)},
                 context={
                     "terms": list(by_name),
                     # For the demo responder only (DEMO-02); the real path never reads these.
                     "upskills": [{"term": t.term, "category": t.category, "status": t.status} for t in batch],
+                    "overview": [u.term for u in report.missing[:2]] if out.summary_asked else None,
                 },
             )
         except ApiError as exc:
             logfire.warn("Upskills analyst: no notes this time ({code})", code=exc.code)
             out.error = exc.code
+            if out.summary_asked:
+                set_kv(session, key, {**kept, "triedAt": iso(now)})
             return out
         model, at = _model(session), iso(now)
         done: set[str] = set()
@@ -228,6 +341,19 @@ def analyse(cv: MasterCV, *, now: int, dry_run: bool = False) -> Analysed:
                 )
             )
         out.labelled = len(done)
+        if out.summary_asked:
+            session.flush()  # the notes just written are part of the fingerprint the summary is for
+            out.summary = held_to_report(
+                reply.summary,
+                allowed=report_terms(report),
+                vocabulary=_vocabulary(session, cv),
+                numbers=overview_text or "",
+            )
+            set_kv(
+                session,
+                key,
+                {"text": out.summary, "version": upskills.version(session, cv), "at": at, "triedAt": at, "model": model},
+            )
     logfire.info(
         "Upskills analyst labelled {labelled} of {sent} gap terms ({merged} merged, {pending} were new)",
         labelled=out.labelled,

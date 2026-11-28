@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ApiRequestError, api, type Estimate } from "@/lib/api";
-import { formatTime } from "@/lib/format";
+import { formatTime, previewReadMessage } from "@/lib/format";
 import type { IntakeChannel, IntakeRun, PlaceOption, RunPhase, SearchChannel, SearchProfile } from "@/lib/types";
 import { Button, Spinner } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
@@ -20,6 +20,7 @@ const NAMES: Record<IntakeChannel, string> = {
   watchlist: "ATS watchlist",
   rescore: "Re-scoring your shortlist",
   score_more: "Scoring more jobs",
+  read_previews: "Reading previews",
 };
 
 /** UX-01: what each stage is called, in words someone can act on.
@@ -64,6 +65,8 @@ const STEPS: Record<IntakeChannel, RunPhase[]> = {
   watchlist: ["feeds", "collapsing", "filtering", "scoring", "closing"],
   rescore: ["scoring"],
   score_more: ["scoring", "planning", "searching", "harvesting"],
+  // 23 Nov: previews the person asked to read — each round read, then scored.
+  read_previews: ["harvesting", "scoring"],
 };
 
 type Where = Pick<SearchProfile, "countries" | "locations" | "remote" | "cityScope">;
@@ -354,7 +357,7 @@ function stepsFor(r: IntakeRun): { label: string; state: StepState; detail?: str
 
 /** The current stage's count in its own unit: "3 / 12 jobs found". */
 function unitCount(r: IntakeRun): string | undefined {
-  const unit = PHASE_UNITS[r.phase];
+  const unit = r.channel === "read_previews" && r.phase === "harvesting" ? "previews" : PHASE_UNITS[r.phase];
   return r.total && unit ? `${r.done} / ${r.total} ${unit}` : undefined;
 }
 
@@ -427,6 +430,8 @@ function runStatus(r: IntakeRun): string {
   // Neither of these *finds* anything, by design: they judge jobs WERA already has. "nothing
   // new" — true of every one of them ever — would read as a run that failed.
   if (r.channel === "rescore") return r.total ? `Done · ${r.total} re-scored` : "Done";
+  // 23 Nov: what reading the previews came to, as its toast says it.
+  if (r.channel === "read_previews") return r.previews ? `Done · ${previewReadMessage(r.previews)}` : "Done";
   // 22 Nov: "Find more" says what it added to the list — the jobs the list now shows, previews it
   // read among them — and only otherwise what it scored that was already waiting there.
   if (r.channel === "score_more") {

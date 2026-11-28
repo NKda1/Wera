@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attribution, displayCase, employerLine, formatClosing, formatEvergreen, formatLiveness, formatOrigin, formatPostedAge, formatTime, inNewView, isNew, allowanceParts, previewLabel, previewsLeft, previewSource, sortPreviews, upskillAnchor } from "./format";
+import { attribution, displayCase, employerLine, formatClosing, formatEvergreen, formatLiveness, formatOrigin, formatPostedAge, formatTime, inNewView, isNew, allowanceParts, previewLabel, previewReadMessage, previewsLeft, previewSource, selectedPreviews, sortPreviews, upskillAnchor } from "./format";
 
 describe("new jobs (SRCH-25)", () => {
   const foundBy = { runId: "run-7", channel: "board_search" as const, at: "2026-11-11T08:00:00Z" };
@@ -150,6 +150,16 @@ describe("allowanceParts (H4, 21 Nov)", () => {
       "Firecrawl credits left this week: 380 of 500",
     ]);
   });
+  it("says the lookups' reserve after Google's searches (23 Nov)", () => {
+    expect(
+      allowanceParts({ googleSearchesLeftToday: 180, googleSearchesPerDay: 200, lookupsLeftToday: 50, lookupsPerDay: 50, weeklyCreditCap: 500, creditsThisWeek: 0 }),
+    ).toEqual(["Google searches left today: 180 of 200", "lookups left: 50 of 50", "Firecrawl credits left this week: 500 of 500"]);
+    expect(allowanceParts({ googleSearchesLeftToday: 0, googleSearchesPerDay: 200, lookupsLeftToday: -2, lookupsPerDay: 50 })).toEqual([
+      "Google searches left today: 0 of 200",
+      "lookups left: 0 of 50",
+    ]);
+    expect(allowanceParts({ lookupsLeftToday: 5, lookupsPerDay: 50 })).toEqual([]);
+  });
   it("leaves out a limit it isn't told, and never shows a negative", () => {
     expect(allowanceParts({})).toEqual([]);
     expect(allowanceParts({ googleSearchesLeftToday: 3, googleSearchesPerDay: null })).toEqual([]);
@@ -174,5 +184,35 @@ describe("inNewView (SRCH-25, 22 Nov)", () => {
     expect(inNewView({ ...found, seenAt: undefined })).toBe(true);
     expect(inNewView({ ...found, seenAt: "2026-11-22T11:00:00Z" })).toBe(false);
     expect(inNewView({ foundBy: undefined, seenAt: undefined })).toBe(false);
+  });
+});
+
+describe("reading previews in bulk (23 Nov)", () => {
+  it("says what the read came to, only the parts that happened", () => {
+    expect(previewReadMessage({ read: 10, added: 7, underBar: 2, hidden: 0, unread: 1, unscored: 0 })).toBe(
+      "Read 10: 7 added to your list, 2 under your bar, 1 couldn't be read.",
+    );
+    expect(previewReadMessage({ read: 2, added: 0, underBar: 0, hidden: 0, unread: 0, unscored: 0 })).toBe("Read 2: nothing new.");
+  });
+
+  it("says why it stopped", () => {
+    expect(previewReadMessage({ read: 1, added: 1, underBar: 0, hidden: 1, unread: 0, unscored: 0 }, [{ message: "The scoring limit is used up." }])).toBe(
+      "Read 1: 1 added to your list, 1 hidden by your profile. Stopped: The scoring limit is used up.",
+    );
+  });
+
+  it("sends the ticked ones still listed, in the list's order, twenty at most", () => {
+    const listed = Array.from({ length: 25 }, (_, i) => ({ id: `p${i}` }));
+    expect(selectedPreviews(listed, new Set(["p3", "p1", "gone"]))).toEqual(["p1", "p3"]);
+    expect(selectedPreviews(listed, new Set(listed.map((j) => j.id)))).toHaveLength(20);
+  });
+
+  it("lists previews outside your places after those in them", () => {
+    const jobs = [
+      { id: "far", previewMatch: 0.9, outsidePlaces: true },
+      { id: "near", previewMatch: 0.6 },
+      { id: "nearer", previewMatch: 0.7 },
+    ];
+    expect(sortPreviews(jobs).map((j) => j.id)).toEqual(["nearer", "near", "far"]);
   });
 });

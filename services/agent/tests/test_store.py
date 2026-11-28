@@ -166,6 +166,16 @@ class TestGate2AndTracker:
         nxt = api.ok("POST", f"/applications/{app['id']}/regenerate", {"note": "Make it shorter"})
         assert (nxt["status"], nxt["changeNote"]) == ("drafting", "Make it shorter")
 
+    def test_a_pack_with_no_gate_2_thread_is_redrafted_not_sent_to_gate_1(self, api, drafted):
+        """A seeded pack has no graph thread waiting at Gate 2. The change request used to restart
+        the thread and reach Gate 1, which rejected it and left the pack on changes_requested with
+        the old CV. It is now drafted again and comes back ready, with nothing failed."""
+        app = ready_app(api)
+        api.ok("POST", f"/applications/{app['id']}/regenerate", {"note": "Make it shorter"})
+        drafted()
+        after = api.ok("GET", f"/applications/{app['id']}")
+        assert after["status"] == "ready_for_review"
+
     def test_validates_cv_saves_and_bumps_the_version(self, api):
         cv = api.ok("GET", "/cv")
         assert api.ok("PUT", "/cv", cv)["version"] == cv["version"] + 1

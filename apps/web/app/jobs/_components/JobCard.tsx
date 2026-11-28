@@ -115,7 +115,9 @@ export function JobCard({
               {/* SRCH-25 (17 Nov): which search, to the minute, and how long ago — so a job from
                   this morning's search reads apart from one a week old. */}
               {origin ? (
-                <span className="text-small text-ink-2">
+                // "how long ago" is read at render, so the server and the browser can differ by a
+                // minute. That is expected here; without this React throws away the whole page.
+                <span className="text-small text-ink-2" suppressHydrationWarning>
                   {origin}
                   {job.foundBy ? <> · {formatAgo(job.foundBy.at)}</> : null}
                 </span>

@@ -20,6 +20,25 @@ class ApiError(Exception):
         self.fields = fields
 
 
+class FullAdNeeded(ApiError):
+    """23 Nov (MATCH-04): WERA has only a job API's summary of this ad and couldn't find the ad.
+
+    Answered as a 409 **after the request's work is committed** (`api.routes`): a preview read and
+    scored on its summary, or the note that the lookup found nothing, is kept — the read cost a
+    score and a lookup, and the person's next step (paste it, or draft anyway) builds on it. So it
+    is raised only before anything the request shouldn't keep is changed. `fields.summary` is the
+    summary, for the dialog to show."""
+
+    def __init__(self, title: str, company: str, summary: str | None):
+        super().__init__(
+            409,
+            "FULL_AD_NEEDED",
+            f"WERA has only a short summary of {title} at {company} and couldn't find the full ad. "
+            "Paste the ad, or draft from the summary.",
+            {"summary": (summary or "")[:800]},
+        )
+
+
 def error_body(code: str, message: str, fields: dict[str, str] | None = None) -> dict:
     err: dict = {"code": code, "message": message}
     if fields:

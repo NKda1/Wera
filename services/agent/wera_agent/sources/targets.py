@@ -30,6 +30,7 @@ from typing import Any
 
 import logfire
 
+from ..config import wera
 from ..domain.dedupe import canonical_url
 from ..errors import ApiError
 from ..settings import get_settings
@@ -94,11 +95,30 @@ def connect() -> Any:
 
 
 def source_of(target: Target) -> str:
-    """Which source found a posting, for the share each may take of a search (SRCH-26): the job
-    API that found it, else the search engine — Google through Serper, or Firecrawl's."""
-    if target.via:
-        return target.via
-    return "firecrawl" if target.query.startswith("firecrawl:") else "google"
+    """Which source found a posting, for each source's floor of a search's reads (SRCH-26): the job
+    API that found it, by id ("reed", "himalayas") — a snippet API's lead whose original was found
+    too — else "google": the open web, a board's `site:` search, a hunted link and Firecrawl's
+    stand-in search are one source (23 Nov), the search engine."""
+    return target.via or "google"
+
+
+def source_floor(n: int, active: int, share: float | None = None) -> int:
+    """Each source's floor of `n` reads (SRCH-26, 23 Nov): `share` (`source_share.floor_share`,
+    about half) of them shared out evenly between the `active` sources with leads, at least one
+    each. None with no source, or with `share` 0 (the floors off)."""
+    share = wera().source_share.floor_share if share is None else share
+    if active <= 0 or share <= 0:
+        return 0
+    return max(1, int(n * share) // active)
+
+
+def _under_floor(left: "list[Any]", source: "Callable[[Any], str]", got: dict[str, int], floor: int) -> list[str]:
+    """The sources with something in `left` still under `floor`, the one with fewest reads first
+    (then the one whose best is best)."""
+    if floor <= 0:
+        return []
+    present = dict.fromkeys(source(x) for x in left)
+    return sorted((s for s in present if got.get(s, 0) < floor), key=lambda s: got.get(s, 0))
 
 
 def country_floor(n: int, countries: "list[str] | tuple[str, ...]") -> int:
@@ -116,6 +136,7 @@ def floors_first(
     *,
     floor_ok: "Callable[[Any], bool] | None" = None,
     limit: int | None = None,
+    source: "Callable[[Any], str] | None" = None,
 ) -> list[int]:
     """Which of `ordered` (best match first) take `n` slots — a search's lookups, or the previews a
     short search reads (SRCH-32, 22 Nov) — by `Balance.choose`'s rule: a ticked country under its
@@ -123,6 +144,11 @@ def floors_first(
     `floor_ok` allows (the ones at the lookup bar or above); then the rest best match first,
     whichever country. A country with none left gives the rest of its share back. Returns the
     positions in the order they were taken, `limit` of them (default `n`).
+
+    With `source` (23 Nov), each source's floor too (`source_floor` of `n`, between the sources in
+    `ordered`): within the country whose turn it is — or anywhere, once every country has its
+    floor — a source under its floor goes first with its best that `floor_ok` allows, the one with
+    fewest first. No ceilings: past the floors, the best match, whichever source.
 
     The allowance went best match first until 22 Nov, so with Great Britain, Switzerland and the
     Netherlands ticked the British leads took it all: 28 Swiss previews waited, one Swiss job read."""
@@ -136,34 +162,55 @@ def floors_first(
     left = list(range(len(ordered)))
     chosen: list[int] = []
     place = [(country(x) or "").lower() for x in ordered]
+    ok = [floor_ok is None or floor_ok(x) for x in ordered]
+    kind = [source(x) for x in ordered] if source is not None else None
+    per_source = source_floor(n, len(set(kind))) if kind is not None else 0
+    by_source: dict[str, int] = {}
     while len(chosen) < take and left:
         pick = None
         behind = [c for c in ticked if got[c] < floor and c not in dry]
+        pool = left
         for c in sorted(behind, key=lambda c: got[c]):
-            pick = next((i for i in left if place[i] == c and (floor_ok is None or floor_ok(ordered[i]))), None)
-            if pick is not None:
+            mine = [i for i in left if place[i] == c and ok[i]]
+            if mine:
+                pool = mine
+                pick = mine[0]
                 break
             dry.add(c)
+        if kind is not None:
+            # Within the country whose turn it is (or anywhere), a source under its floor first.
+            eligible = [i for i in pool if ok[i]]
+            under = _under_floor(eligible, lambda i: kind[i], by_source, per_source)
+            if under:
+                pick = next(i for i in eligible if kind[i] == under[0])
         if pick is None:
             pick = left[0]
         left.remove(pick)
         chosen.append(pick)
         if place[pick] in got:
             got[place[pick]] += 1
+        if kind is not None:
+            by_source[kind[pick]] = by_source.get(kind[pick], 0) + 1
     return chosen
 
 
 @dataclass
 class Balance:
-    """A search's reads so far, and the one soft limit on them (SRCH-26).
+    """A search's reads so far, and the floors under them (SRCH-26). No ceilings.
 
-    The best match is read first, within a floor for each ticked country (about `per_run ÷
-    countries` of the reads, so a place with weaker matches still gets its share). The floor gives
-    way rather than leave a slot empty: a country with nothing left gives its share up.
+    1. **Each ticked country's floor** (about `per_run ÷ countries` of the reads), so a place with
+       weaker matches still gets its share.
+    2. **Each source's floor** (23 Nov): about half the reads (`source_share.floor_share`) shared
+       out evenly between the sources with leads in the pool — Google (the open web, boards, hunted
+       links and Firecrawl) and each job API by id (`source_of`) — at least one each. Within the
+       country whose turn it is, or anywhere once every country has its floor, a source under its
+       floor goes first with its best posting, the one with fewest reads first.
+    3. **The rest go to the best match**, from anywhere: one site can hold a lot of good jobs.
 
-    The per-source ceiling (18 Nov: no source above 40% of a search) went on 20 Nov. It shared reads
-    out by site rather than by quality, and one site can hold a lot of good jobs. Reads are still
-    counted by source, for the run's log.
+    A floor gives way rather than leave a slot empty: a country or a source with nothing left gives
+    its share up. On 23 Nov (run-224, US/CA) all 26 postings read were Himalayas', with 318 Adzuna,
+    Jooble and Careerjet leads waiting; the per-source ceiling of 18 Nov (40%) went on 20 Nov, and
+    stays gone — a floor guarantees a share without capping the best.
     """
 
     countries: list[str]
@@ -172,10 +219,22 @@ class Balance:
     by_source: dict[str, int] = field(default_factory=dict)
     # Ticked countries that were under their floor with nothing of theirs left to read (19 Nov).
     dry: set[str] = field(default_factory=set)
+    # 23 Nov: the sources with leads in the pool so far, and those under their floor that ran dry.
+    sources: set[str] = field(default_factory=set)
+    dry_sources: set[str] = field(default_factory=set)
+    # 23 Nov: of `by_source`, the leads scored on their summary to make up a snippet source's floor.
+    on_summary: dict[str, int] = field(default_factory=dict)
+    floor_share: float = field(default_factory=lambda: wera().source_share.floor_share)
 
     @property
     def floor(self) -> int:
         return country_floor(self.per_run, self.countries)
+
+    @property
+    def source_floor(self) -> int:
+        """Each source's floor: `floor_share` of `per_run`, shared between the sources seen with
+        leads. A source that appears later (a Google tier after the APIs) joins the share."""
+        return source_floor(self.per_run, len(self.sources), self.floor_share)
 
     def note(self, target: Target) -> None:
         if target.country:
@@ -183,19 +242,45 @@ class Balance:
         source = source_of(target)
         self.by_source[source] = self.by_source.get(source, 0) + 1
 
+    def note_summary(self, source: str, country: str | None) -> None:
+        """One snippet lead scored on its summary towards `source`'s floor (23 Nov): a read, counted
+        as one, and said as one in the split ("adzuna 2 (1 on its summary)")."""
+        self.sources.add(source)
+        if country:
+            self.by_country[country] = self.by_country.get(country, 0) + 1
+        self.by_source[source] = self.by_source.get(source, 0) + 1
+        self.on_summary[source] = self.on_summary.get(source, 0) + 1
+
+    def under_floor(self) -> dict[str, int]:
+        """The sources still under their floor, and how many reads each is short of it."""
+        floor = self.source_floor
+        return {s: floor - self.by_source.get(s, 0) for s in sorted(self.sources) if self.by_source.get(s, 0) < floor}
+
     def choose(self, ordered: list[Target], n: int) -> list[Target]:
-        """Up to `n` of `ordered` (best match first), each ticked country's floor first."""
+        """Up to `n` of `ordered` (best match first): each ticked country's floor first, each
+        source's floor within it, then the best match."""
         chosen: list[Target] = []
         left = list(ordered)
+        self.sources |= {source_of(t) for t in ordered}
         while len(chosen) < n and left:
             pick = None
+            pool = left
             # A ticked country under its floor goes first: its best posting, if it has one.
             behind = [c for c in self.countries if self.by_country.get(c, 0) < self.floor]
             for country in sorted(behind, key=lambda c: self.by_country.get(c, 0)):
-                pick = next((t for t in left if t.country == country), None)
-                if pick is not None:
+                mine = [t for t in left if t.country == country]
+                if mine:
+                    pool = mine
+                    pick = mine[0]
                     break
                 self.dry.add(country)
+            # A source under its floor next — within that country's turn, or anywhere.
+            floor = self.source_floor
+            present = {source_of(t) for t in left}
+            self.dry_sources |= {s for s in self.sources - present if self.by_source.get(s, 0) < floor}
+            under = _under_floor(pool, source_of, self.by_source, floor)
+            if under:
+                pick = next(t for t in pool if source_of(t) == under[0])
             if pick is None:
                 pick = left[0]
             left.remove(pick)
@@ -216,12 +301,22 @@ class Balance:
             if c in self.dry and self.by_country.get(c, 0) < self.floor
         ]
 
+    def short_sources(self) -> list[tuple[str, int, int]]:
+        """The sources that ended under their floor because they ran dry: (source, got, floor), as
+        `short` does for countries (23 Nov)."""
+        floor = self.source_floor
+        return sorted((s, self.by_source.get(s, 0), floor) for s in self.dry_sources if self.by_source.get(s, 0) < floor)
+
     def split(self) -> str:
         """The reads so far as the run's log says them: "ch 4, gb 4 · google 5, reed 3", then any
-        country that ran dry: "· us 2 of 3, none left to read"."""
+        country or source that ran dry under its floor: "· us 2 of 3, reed 1 of 2, none left to
+        read"."""
         places = ", ".join(f"{c} {n}" for c, n in sorted(self.by_country.items(), key=lambda x: -x[1]))
-        sources = ", ".join(f"{s} {n}" for s, n in sorted(self.by_source.items(), key=lambda x: -x[1]))
-        dry = ", ".join(f"{c} {got} of {floor}" for c, got, floor in self.short())
+        sources = ", ".join(
+            f"{s} {n}" + (f" ({self.on_summary[s]} on its summary)" if self.on_summary.get(s) else "")
+            for s, n in sorted(self.by_source.items(), key=lambda x: -x[1])
+        )
+        dry = ", ".join(f"{c} {got} of {floor}" for c, got, floor in (*self.short(), *self.short_sources()))
         return " · ".join(part for part in (places, sources, dry and f"{dry}, none left to read") if part)
 
 
