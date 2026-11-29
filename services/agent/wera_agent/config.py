@@ -163,7 +163,7 @@ class Company(BaseModel):
     """An employer whose public ATS feed WERA watches (ATS-01)."""
 
     name: str
-    vendor: Literal["greenhouse", "lever", "ashby"]
+    vendor: Literal["greenhouse", "lever", "ashby", "recruitee", "personio", "workable", "smartrecruiters", "teamtailor", "bamboohr"]
     token: str
     enabled: bool = True
     # ATS-05: set when WERA found this board itself, by searching for the watch titles. An

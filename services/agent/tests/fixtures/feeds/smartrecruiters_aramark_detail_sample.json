@@ -1,0 +1,219 @@
+{
+ "id": "3743990017115684",
+ "name": "Pastry Chef - Avoca Dunboyne ",
+ "uuid": "06dfdfa0-5ef6-423a-8fe9-a9727655d060",
+ "jobId": "61dd258b-7473-4673-b457-22e52642763f",
+ "jobAdId": "5b52bcb9-c3ca-4ebc-aa85-20d0e09fc614",
+ "defaultJobAd": true,
+ "refNumber": "REF1274C",
+ "company": {
+  "name": "Aramark",
+  "identifier": "Aramark"
+ },
+ "location": {
+  "city": "Dunboyne",
+  "region": "MH",
+  "country": "ie",
+  "remote": false,
+  "hybrid": false,
+  "latitude": "53.4192677",
+  "longitude": "-6.4758857",
+  "fullLocation": "Dunboyne, MH, Ireland"
+ },
+ "customField": [
+  {
+   "fieldId": "6aa9afc526f0003e3ea69a8f",
+   "fieldLabel": "Region",
+   "valueId": "33302159",
+   "valueLabel": "Avoca ROI - FLC"
+  },
+  {
+   "fieldId": "6aa9afc857ef24800a3e7f0c",
+   "fieldLabel": "Employee Type",
+   "valueId": "6642",
+   "valueLabel": "Hourly"
+  },
+  {
+   "fieldId": "6aa849897ec7a3995a056b15",
+   "fieldLabel": "Standard Weekly Hours",
+   "valueLabel": "40"
+  },
+  {
+   "fieldId": "6aa9afc508f65ed94299587b",
+   "fieldLabel": "Business Unit",
+   "valueId": "33302120",
+   "valueLabel": "Avoca"
+  },
+  {
+   "fieldId": "6aa9afb557ef24800a3e7f08",
+   "fieldLabel": "Job",
+   "valueId": "1108467",
+   "valueLabel": "Culinary P05"
+  },
+  {
+   "fieldId": "6aa849c7268a16b167e01975",
+   "fieldLabel": "Budgeted Base Pay",
+   "valueLabel": "17"
+  },
+  {
+   "fieldId": "6aa9afba529b5f1e065af965",
+   "fieldLabel": "Collective Bargaining Agreement",
+   "valueId": "6812",
+   "valueLabel": "No"
+  },
+  {
+   "fieldId": "6aa9afc957ef24800a3e7f0d",
+   "fieldLabel": "Regular/Temporary",
+   "valueId": "18099",
+   "valueLabel": "Regular"
+  },
+  {
+   "fieldId": "6aa9afc608f65ed94299587c",
+   "fieldLabel": "Line of Business",
+   "valueId": "33302135",
+   "valueLabel": "Avoca ROI"
+  },
+  {
+   "fieldId": "6aa9afb308f65ed942995876",
+   "fieldLabel": "Career Site Region",
+   "valueId": "10898",
+   "valueLabel": "Northern-Europe"
+  },
+  {
+   "fieldId": "6aa9afb793382f7280738ba4",
+   "fieldLabel": "Career Level",
+   "valueId": "29161",
+   "valueLabel": "Level 5"
+  },
+  {
+   "fieldId": "6aa9afc608f65ed94299587d",
+   "fieldLabel": "Employee Class",
+   "valueId": "11223",
+   "valueLabel": "Standard"
+  },
+  {
+   "fieldId": "6aa9afbf93382f7280738ba6",
+   "fieldLabel": "Location",
+   "valueId": "17451",
+   "valueLabel": "IRL County Meath"
+  },
+  {
+   "fieldId": "6aa9afc157ef24800a3e7f0b",
+   "fieldLabel": "Union",
+   "valueId": "767002",
+   "valueLabel": "Not Applicable"
+  },
+  {
+   "fieldId": "6aa9afbc26f0003e3ea69a8e",
+   "fieldLabel": "Legal Entity",
+   "valueId": "81699735",
+   "valueLabel": "AVOCA Handweavers Shops Ltd"
+  },
+  {
+   "fieldId": "6aa9afb808f65ed942995879",
+   "fieldLabel": "Commission Eligible",
+   "valueId": "6812",
+   "valueLabel": "No"
+  },
+  {
+   "fieldId": "COUNTRY",
+   "fieldLabel": "Country/Region",
+   "valueId": "ie",
+   "valueLabel": "Ireland"
+  },
+  {
+   "fieldId": "6a218fd5944b70ddabf9c626",
+   "fieldLabel": "Brands",
+   "valueId": "default",
+   "valueLabel": "Aramark"
+  },
+  {
+   "fieldId": "6aa9afc093382f7280738ba7",
+   "fieldLabel": "Division",
+   "valueId": "1035002",
+   "valueLabel": "ARAMARK Ireland"
+  },
+  {
+   "fieldId": "6aa9afc3529b5f1e065af967",
+   "fieldLabel": "District",
+   "valueId": "33312857",
+   "valueLabel": "MONICA CZUBAK (AVOCA ROI - FLC)"
+  },
+  {
+   "fieldId": "6aa9afb693382f7280738ba3",
+   "fieldLabel": "Job Class",
+   "valueId": "17860",
+   "valueLabel": "Operations Management"
+  },
+  {
+   "fieldId": "6aa9afbb93382f7280738ba5",
+   "fieldLabel": "Is Fulltime?",
+   "valueId": "6811",
+   "valueLabel": "Yes"
+  },
+  {
+   "fieldId": "6aa9afbc529b5f1e065af966",
+   "fieldLabel": "Profit Center",
+   "valueId": "83763026",
+   "valueLabel": "Avoca Dunboyne"
+  },
+  {
+   "fieldId": "6aa9afb408f65ed942995877",
+   "fieldLabel": "Career Area",
+   "valueId": "10890",
+   "valueLabel": "Culinary"
+  }
+ ],
+ "releasedDate": "2026-11-27T16:45:15.125Z",
+ "creator": {
+  "name": "",
+  "avatarUrl": ""
+ },
+ "postingUrl": "https://jobs.smartrecruiters.com/Aramark/3743990017115684-pastry-chef-avoca-dunboyne-",
+ "applyUrl": "https://jobs.smartrecruiters.com/Aramark/3743990017115684-pastry-chef-avoca-dunboyne-?oga=true",
+ "referralUrl": "https://jobs.smartrecruiters.com/external-referrals/company/Aramark/publication/06dfdfa0-5ef6-423a-8fe9-a9727655d060?dcr_ci=Aramark",
+ "jobAd": {
+  "sections": {
+   "companyDescription": {
+    "title": "Company Description",
+    "text": "<p><em>Avoca operates in 13 locations across the country. After all this time, the ethos of Avoca remains the same. We cherish our time-honoured traditions, which have been lovingly passed down through several generations. Our skills might be steeped in a long and rich tradition, but our attitude is to look to the future. We are now heralded as one of Ireland\u2019s most exciting retail stores, with a host of award-winning cafes, restaurants and food markets crammed with artisanal ingredients from near and far.</em></p>"
+   },
+   "jobDescription": {
+    "title": "Job Description",
+    "text": "<p><strong><u>Pastry Chef&#xa0;</u></strong><strong><u>Avoca Dunboyne</u></strong></p><p>&#xa0;</p><p><strong><u>Job Specification</u></strong></p><p>&#xa0;</p><p>We are seeking an experienced Pastry Chef to join our Avoca Dunboyne team to prepare food, dishes, and recipes in line with Avoca standards and quality.&#xa0;This is a full-time permanent position.</p><p>This position is ideal for anyone who is seeking to advance their culinary career. You will be working with fresh food produce and artisan ingredients. Our chefs are hardworking and creative, and we are very team focused. It is a busy kitchen and there will be high volume orders during seasonal periods, but it is an exciting time of development for us. You will be working closely with our experienced team of Chefs, to continue to develop our artisanal food offering, and.to prepare cakes, pastries and other baked goods in line with Avoca standards, recipes and quality.</p><p>&#xa0;</p><p><strong><u>Key Responsibilities:</u></strong></p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;Supporting the Head Chef in delivering consistently high-quality food to Avoca customers.</p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;Keeping up to date with new products, recipes, preparation techniques and HACCP requirements.</p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;Responsible for all health and safety standards and food management systems (HACCP) when the Head Chef is absent. Includes knowledge of all procedures and policies pertaining to food preparation, allergens, receiving products, storage, and sanitation.</p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;Ensuring stock is properly rotated, products are ordered in time from our various suppliers, with attention paid to stock levels.</p><p>&#xa0;</p><p>&#xa0;</p><p><strong><u>Why work with us?</u></strong></p><p>We're always on the lookout for like-minded folks to join our merry band of men and women.&#xa0;So, apart from coming to work with your amazing teammates every day, we also offer the following benefits:</p><p>&#xa0;</p><ul><li>Pension Scheme</li><li>Professional Development</li><li>Employee Assistance Programme</li><li>Staff discount&#xa0;</li><li>Employee Referral Bonus</li><li>Family Friendly Policies</li><li>Life Assurance Benefit</li><li>Cycle To Work Scheme</li><li>Health &amp; Wellness Programmes</li></ul>"
+   },
+   "qualifications": {
+    "title": "Qualifications",
+    "text": "<p><strong><u>Key Requirements:</u></strong></p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;A minimum of 2 years of experience</p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;Ability to work well with your team during busy periods</p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;Bring creativity with your input into menu design.</p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;A full knowledge of HACCP and its implementation</p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;Be detail oriented especially in relation to health and safety rules</p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;Be energetic and have a friendly disposition, strong interpersonal skills, a good team player.</p><p>\u00b7&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;&#xa0;Be reliable and trustworthy.</p>"
+   },
+   "additionalInformation": {
+    "title": "Additional Information",
+    "text": "<div sr-tagline=\"\"></div><p><strong>About Avoca</strong></p><p>Beyond the workplace, Avoca fosters a strong sense of community, both within our team and with our customers.&#xa0;</p><p>We take pride in our role as a beloved retail destination, where people come not just to shop, but to experience the warmth and hospitality that defines the Avoca brand. From our bustling food markets to our enchanting gardens, every aspect of Avoca life is infused with a sense of passion and purpose.\u202f&#xa0;</p><p><strong>At Avoca we truly care about fostering an inclusive and enjoyable working environment.&#xa0;</strong></p>"
+   }
+  }
+ },
+ "active": true,
+ "visibility": "PUBLIC",
+ "unpublishOn": "2026-12-11T00:00:00.000Z",
+ "industry": {
+  "id": "hospitality",
+  "label": "Hospitality"
+ },
+ "function": {
+  "id": "general_business",
+  "label": "General Business"
+ },
+ "experienceLevel": {
+  "id": "executive",
+  "label": "Executive"
+ },
+ "typeOfEmployment": {
+  "id": "permanent",
+  "label": "Full-time"
+ },
+ "language": {
+  "code": "en",
+  "label": "English",
+  "labelNative": "English (US)"
+ }
+}

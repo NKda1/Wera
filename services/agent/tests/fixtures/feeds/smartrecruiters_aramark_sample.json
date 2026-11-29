@@ -1,0 +1,396 @@
+{
+ "offset": 0,
+ "limit": 2,
+ "totalFound": 652,
+ "content": [
+  {
+   "id": "3743990017115684",
+   "name": "Pastry Chef - Avoca Dunboyne ",
+   "uuid": "06dfdfa0-5ef6-423a-8fe9-a9727655d060",
+   "jobAdId": "5b52bcb9-c3ca-4ebc-aa85-20d0e09fc614",
+   "defaultJobAd": true,
+   "refNumber": "REF1274C",
+   "company": {
+    "identifier": "Aramark",
+    "name": "Aramark"
+   },
+   "releasedDate": "2026-11-27T16:45:15.125Z",
+   "location": {
+    "city": "Dunboyne",
+    "region": "MH",
+    "country": "ie",
+    "remote": false,
+    "hybrid": false,
+    "latitude": "53.4192677",
+    "longitude": "-6.4758857",
+    "fullLocation": "Dunboyne, MH, Ireland"
+   },
+   "industry": {
+    "id": "hospitality",
+    "label": "Hospitality"
+   },
+   "department": {},
+   "function": {
+    "id": "general_business",
+    "label": "General Business"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "executive",
+    "label": "Executive"
+   },
+   "customField": [
+    {
+     "fieldId": "6aa9afc526f0003e3ea69a8f",
+     "fieldLabel": "Region",
+     "valueId": "33302159",
+     "valueLabel": "Avoca ROI - FLC"
+    },
+    {
+     "fieldId": "6aa9afc857ef24800a3e7f0c",
+     "fieldLabel": "Employee Type",
+     "valueId": "6642",
+     "valueLabel": "Hourly"
+    },
+    {
+     "fieldId": "6aa9afc508f65ed94299587b",
+     "fieldLabel": "Business Unit",
+     "valueId": "33302120",
+     "valueLabel": "Avoca"
+    },
+    {
+     "fieldId": "6aa9afb557ef24800a3e7f08",
+     "fieldLabel": "Job",
+     "valueId": "1108467",
+     "valueLabel": "Culinary P05"
+    },
+    {
+     "fieldId": "6aa9afba529b5f1e065af965",
+     "fieldLabel": "Collective Bargaining Agreement",
+     "valueId": "6812",
+     "valueLabel": "No"
+    },
+    {
+     "fieldId": "6aa9afc957ef24800a3e7f0d",
+     "fieldLabel": "Regular/Temporary",
+     "valueId": "18099",
+     "valueLabel": "Regular"
+    },
+    {
+     "fieldId": "6aa9afc608f65ed94299587c",
+     "fieldLabel": "Line of Business",
+     "valueId": "33302135",
+     "valueLabel": "Avoca ROI"
+    },
+    {
+     "fieldId": "6aa9afb308f65ed942995876",
+     "fieldLabel": "Career Site Region",
+     "valueId": "10898",
+     "valueLabel": "Northern-Europe"
+    },
+    {
+     "fieldId": "6aa9afb793382f7280738ba4",
+     "fieldLabel": "Career Level",
+     "valueId": "29161",
+     "valueLabel": "Level 5"
+    },
+    {
+     "fieldId": "6aa9afc608f65ed94299587d",
+     "fieldLabel": "Employee Class",
+     "valueId": "11223",
+     "valueLabel": "Standard"
+    },
+    {
+     "fieldId": "6aa9afbf93382f7280738ba6",
+     "fieldLabel": "Location",
+     "valueId": "17451",
+     "valueLabel": "IRL County Meath"
+    },
+    {
+     "fieldId": "6aa9afc157ef24800a3e7f0b",
+     "fieldLabel": "Union",
+     "valueId": "767002",
+     "valueLabel": "Not Applicable"
+    },
+    {
+     "fieldId": "6aa9afbc26f0003e3ea69a8e",
+     "fieldLabel": "Legal Entity",
+     "valueId": "81699735",
+     "valueLabel": "AVOCA Handweavers Shops Ltd"
+    },
+    {
+     "fieldId": "6aa9afb808f65ed942995879",
+     "fieldLabel": "Commission Eligible",
+     "valueId": "6812",
+     "valueLabel": "No"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "ie",
+     "valueLabel": "Ireland"
+    },
+    {
+     "fieldId": "6a218fd5944b70ddabf9c626",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Aramark"
+    },
+    {
+     "fieldId": "6aa9afc093382f7280738ba7",
+     "fieldLabel": "Division",
+     "valueId": "1035002",
+     "valueLabel": "ARAMARK Ireland"
+    },
+    {
+     "fieldId": "6aa9afc3529b5f1e065af967",
+     "fieldLabel": "District",
+     "valueId": "33312857",
+     "valueLabel": "MONICA CZUBAK (AVOCA ROI - FLC)"
+    },
+    {
+     "fieldId": "6aa9afb693382f7280738ba3",
+     "fieldLabel": "Job Class",
+     "valueId": "17860",
+     "valueLabel": "Operations Management"
+    },
+    {
+     "fieldId": "6aa9afbb93382f7280738ba5",
+     "fieldLabel": "Is Fulltime?",
+     "valueId": "6811",
+     "valueLabel": "Yes"
+    },
+    {
+     "fieldId": "6aa9afbc529b5f1e065af966",
+     "fieldLabel": "Profit Center",
+     "valueId": "83763026",
+     "valueLabel": "Avoca Dunboyne"
+    },
+    {
+     "fieldId": "6aa9afb408f65ed942995877",
+     "fieldLabel": "Career Area",
+     "valueId": "10890",
+     "valueLabel": "Culinary"
+    },
+    {
+     "fieldId": "6aa849897ec7a3995a056b15",
+     "fieldLabel": "Standard Weekly Hours",
+     "valueLabel": "40"
+    },
+    {
+     "fieldId": "6aa849c7268a16b167e01975",
+     "fieldLabel": "Budgeted Base Pay",
+     "valueLabel": "17"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/aramark/postings/3743990017115684",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   },
+   "unpublishOn": "2026-12-11T00:00:00.000Z"
+  },
+  {
+   "id": "3743990017113966",
+   "name": "Caf\u00e9 Manager",
+   "uuid": "b3e6095e-2ec7-4d35-b8b4-f5c26d1b36e6",
+   "jobAdId": "bee190a9-c368-4cbe-9615-018e07b4b775",
+   "defaultJobAd": true,
+   "refNumber": "REF1272J",
+   "company": {
+    "identifier": "Aramark",
+    "name": "Aramark"
+   },
+   "releasedDate": "2026-11-27T15:21:04.453Z",
+   "location": {
+    "city": "Dublin",
+    "region": "County Dublin",
+    "country": "ie",
+    "remote": false,
+    "hybrid": false,
+    "latitude": "53.3498053",
+    "longitude": "-6.2603097",
+    "fullLocation": "Dublin, County Dublin, Ireland"
+   },
+   "industry": {
+    "id": "food_and_beverages",
+    "label": "Food And Beverages"
+   },
+   "department": {},
+   "function": {
+    "id": "other",
+    "label": "Other"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "not_applicable",
+    "label": "Not Applicable"
+   },
+   "customField": [
+    {
+     "fieldId": "6aa9afc526f0003e3ea69a8f",
+     "fieldLabel": "Region",
+     "valueId": "33302163",
+     "valueLabel": "Food ROI - FLC"
+    },
+    {
+     "fieldId": "6aa9afc857ef24800a3e7f0c",
+     "fieldLabel": "Employee Type",
+     "valueId": "6642",
+     "valueLabel": "Hourly"
+    },
+    {
+     "fieldId": "6aa9afc508f65ed94299587b",
+     "fieldLabel": "Business Unit",
+     "valueId": "33302121",
+     "valueLabel": "Food IRL"
+    },
+    {
+     "fieldId": "6aa9afb557ef24800a3e7f08",
+     "fieldLabel": "Job",
+     "valueId": "1108447",
+     "valueLabel": "Catering Management M05"
+    },
+    {
+     "fieldId": "6aa9afba529b5f1e065af965",
+     "fieldLabel": "Collective Bargaining Agreement",
+     "valueId": "6812",
+     "valueLabel": "No"
+    },
+    {
+     "fieldId": "6aa9afc957ef24800a3e7f0d",
+     "fieldLabel": "Regular/Temporary",
+     "valueId": "18099",
+     "valueLabel": "Regular"
+    },
+    {
+     "fieldId": "6aa9afc608f65ed94299587c",
+     "fieldLabel": "Line of Business",
+     "valueId": "33302137",
+     "valueLabel": "Food ROI"
+    },
+    {
+     "fieldId": "6aa9afb308f65ed942995876",
+     "fieldLabel": "Career Site Region",
+     "valueId": "73274",
+     "valueLabel": "Ireland"
+    },
+    {
+     "fieldId": "6aa9afb793382f7280738ba4",
+     "fieldLabel": "Career Level",
+     "valueId": "29161",
+     "valueLabel": "Level 5"
+    },
+    {
+     "fieldId": "6aa9afc608f65ed94299587d",
+     "fieldLabel": "Employee Class",
+     "valueId": "11223",
+     "valueLabel": "Standard"
+    },
+    {
+     "fieldId": "6aa9afbf93382f7280738ba6",
+     "fieldLabel": "Location",
+     "valueId": "25082",
+     "valueLabel": "IRL  Blackhall Place Dublin"
+    },
+    {
+     "fieldId": "6aa9afc157ef24800a3e7f0b",
+     "fieldLabel": "Union",
+     "valueId": "767002",
+     "valueLabel": "Not Applicable"
+    },
+    {
+     "fieldId": "6aa9afbc26f0003e3ea69a8e",
+     "fieldLabel": "Legal Entity",
+     "valueId": "931503",
+     "valueLabel": "Campbell Catering Ltd"
+    },
+    {
+     "fieldId": "6aa9afb808f65ed942995879",
+     "fieldLabel": "Commission Eligible",
+     "valueId": "6812",
+     "valueLabel": "No"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "ie",
+     "valueLabel": "Ireland"
+    },
+    {
+     "fieldId": "6a218fd5944b70ddabf9c626",
+     "fieldLabel": "Brands",
+     "valueId": "40e1fcc7-639a-451d-ba2f-d6b9837a85f8",
+     "valueLabel": "Ireland"
+    },
+    {
+     "fieldId": "6aa9afc093382f7280738ba7",
+     "fieldLabel": "Division",
+     "valueId": "1035002",
+     "valueLabel": "ARAMARK Ireland"
+    },
+    {
+     "fieldId": "6aa9afc3529b5f1e065af967",
+     "fieldLabel": "District",
+     "valueId": "86567195",
+     "valueLabel": "RICHARD LI (FOOD ROI - FLC)"
+    },
+    {
+     "fieldId": "6aa9afb693382f7280738ba3",
+     "fieldLabel": "Job Class",
+     "valueId": "17860",
+     "valueLabel": "Operations Management"
+    },
+    {
+     "fieldId": "6aa9afbb93382f7280738ba5",
+     "fieldLabel": "Is Fulltime?",
+     "valueId": "6811",
+     "valueLabel": "Yes"
+    },
+    {
+     "fieldId": "6aa9afbc529b5f1e065af966",
+     "fieldLabel": "Profit Center",
+     "valueId": "1065196050",
+     "valueLabel": "Law Society - Friary Caf\u00e9"
+    },
+    {
+     "fieldId": "6aa9afb408f65ed942995877",
+     "fieldLabel": "Career Area",
+     "valueId": "73278",
+     "valueLabel": "Aramark Food Services"
+    },
+    {
+     "fieldId": "6aa849897ec7a3995a056b15",
+     "fieldLabel": "Standard Weekly Hours",
+     "valueLabel": "40"
+    },
+    {
+     "fieldId": "6aa849c7268a16b167e01975",
+     "fieldLabel": "Budgeted Base Pay",
+     "valueLabel": "17.00"
+    },
+    {
+     "fieldId": "6aa84941f6fd9973beddc51d",
+     "fieldLabel": "FTE Hours",
+     "valueLabel": "1"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/aramark/postings/3743990017113966",
+   "language": {
+    "code": "en-GB",
+    "label": "English (UK)",
+    "labelNative": "English (UK)"
+   },
+   "unpublishOn": "2026-12-27T00:00:00.000Z"
+  }
+ ]
+}

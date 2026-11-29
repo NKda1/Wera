@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<workzag-jobs>
+
+<position>
+    <id>2908898</id>
+    <subcompany>Personio SE &amp; Co. KG</subcompany>
+    <office>Munich</office>
+    <additionalOffices>
+        <office>Berlin</office>
+    </additionalOffices>
+    <department>Product and Tech</department>
+    <name>[Sharin - Test]</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>7-10</yearsOfExperience>
+    <occupation>product_management</occupation>
+    <occupationCategory>marketing_and_product</occupationCategory>
+    <createdAt>2026-11-26T16:55:38+00:00</createdAt>
+</position>
+
+<position>
+    <id>2908467</id>
+    <subcompany>Personio SE &amp; Co. KG</subcompany>
+    <office>Munich</office>
+    <additionalOffices>
+        <office>Berlin</office>
+    </additionalOffices>
+    <department>Product and Tech</department>
+    <name>Anthony Test - Software Developer</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>7-10</yearsOfExperience>
+    <occupation>general_and_other_engineering</occupation>
+    <occupationCategory>engineering</occupationCategory>
+    <createdAt>2026-11-26T13:59:59+00:00</createdAt>
+    <salaryInformation>
+        <min>110000.00</min>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2903246</id>
+    <subcompany>Personio SE &amp; Co. KG</subcompany>
+    <office>Amsterdam</office>
+    <department>CEO Office</department>
+    <name>Business Development Representative .- Test</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>entry-level</seniority>
+    <schedule>full-time</schedule>
+    <occupation>general_and_other_sales_and_business_development</occupation>
+    <occupationCategory>sales_and_business_development</occupationCategory>
+    <createdAt>2026-11-24T13:21:25+00:00</createdAt>
+</position>
+
+<position>
+    <id>2885178</id>
+    <office>Berlin</office>
+    <department>Go to Market</department>
+    <name>Business Development Representative (d/f/m)</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>entry-level</seniority>
+    <schedule>full-time</schedule>
+    <occupation>business_development_and_new_accounts</occupation>
+    <occupationCategory>sales_and_business_development</occupationCategory>
+    <createdAt>2026-11-11T17:43:42+00:00</createdAt>
+</position>
+
+<position>
+    <id>2908456</id>
+    <office>Berlin</office>
+    <department>People</department>
+    <name>Javid_Test_Talent Acquisition Partner (w/m/d)</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-or-part-time</schedule>
+    <yearsOfExperience>2-5</yearsOfExperience>
+    <keywords>Recruiting,Talent Acquisition,Talent,Sourcing,Candidate Experience</keywords>
+    <occupation>recruiting_and_sourcing</occupation>
+    <occupationCategory>human_resources</occupationCategory>
+    <createdAt>2026-11-26T14:53:47+00:00</createdAt>
+    <salaryInformation>
+        <min>200.00</min>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2903544</id>
+    <subcompany>Personio Group SE</subcompany>
+    <office>Barcelona</office>
+    <department>FLS</department>
+    <name>Test</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>intern</employmentType>
+    <seniority>executive</seniority>
+    <schedule>full-time</schedule>
+    <keywords>test</keywords>
+    <occupation>bookkeeping</occupation>
+    <occupationCategory>accounting_and_finance</occupationCategory>
+    <createdAt>2026-11-24T15:12:25+00:00</createdAt>
+</position>
+
+<position>
+    <id>2884392</id>
+    <office>Munich</office>
+    <department>Product and Tech</department>
+    <name>Test Job</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <occupation>other</occupation>
+    <occupationCategory>other</occupationCategory>
+    <createdAt>2026-11-11T10:53:10+00:00</createdAt>
+</position>
+
+<position>
+    <id>2908464</id>
+    <subcompany>Personio SE &amp; Co. KG</subcompany>
+    <office>Munich</office>
+    <additionalOffices>
+        <office>Berlin</office>
+    </additionalOffices>
+    <department>Go to Market</department>
+    <name>Test JP - Account Manager</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-or-part-time</schedule>
+    <yearsOfExperience>2-5</yearsOfExperience>
+    <keywords>Account Management,Sales,Existing Business</keywords>
+    <occupation>international_sales</occupation>
+    <occupationCategory>sales_and_business_development</occupationCategory>
+    <createdAt>2026-11-26T14:58:54+00:00</createdAt>
+</position>
+
+<position>
+    <id>2901398</id>
+    <office>Munich</office>
+    <department>Product and Tech</department>
+    <name>Test Offer Approval Flow</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <occupation>web_and_ui_and_ux_design</occupation>
+    <occupationCategory>it_software</occupationCategory>
+    <createdAt>2026-11-23T16:02:00+00:00</createdAt>
+</position>
+
+<position>
+    <id>2904500</id>
+    <subcompany>Personio SE &amp; Co. KG</subcompany>
+    <office>Berlin</office>
+    <department>Product and Tech</department>
+    <name>TEST Product Designer (Senior/Staff) (d/f/m)</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <occupation>general_and_other_marketing_and_product</occupation>
+    <occupationCategory>marketing_and_product</occupationCategory>
+    <createdAt>2026-11-25T09:05:56+00:00</createdAt>
+</position>
+
+<position>
+    <id>2905361</id>
+    <subcompany>Personio SE &amp; Co. KG</subcompany>
+    <office>Munich</office>
+    <department>Product and Tech</department>
+    <name>TEST Software Engineer - Front End - L5</name>
+    <jobDescriptions></jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <occupation>general_and_other_engineering</occupation>
+    <occupationCategory>engineering</occupationCategory>
+    <createdAt>2026-11-25T12:39:01+00:00</createdAt>
+</position>
+
+</workzag-jobs>

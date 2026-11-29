@@ -406,7 +406,20 @@ export interface ApplicationWithJob {
 export interface Ats {
   boardToken: string;
   jobId: string;
-  vendor: "greenhouse" | "lever" | "ashby" | "un_careers" | "taleo" | "workday" | "successfactors";
+  vendor:
+    | "greenhouse"
+    | "lever"
+    | "ashby"
+    | "recruitee"
+    | "personio"
+    | "workable"
+    | "smartrecruiters"
+    | "teamtailor"
+    | "bamboohr"
+    | "un_careers"
+    | "taleo"
+    | "workday"
+    | "successfactors";
 }
 /**
  * ATSC-08 (20 Nov): the job ad beside the CV, each keyword highlighted where it is.

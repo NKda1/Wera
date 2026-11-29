@@ -17,8 +17,10 @@ outage can never mark someone's jobs closed by mistake.
 
 import html
 import re
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import logfire
@@ -31,6 +33,20 @@ from ..schemas.jobs import Ats, InternationalPost, Location
 GREENHOUSE = "https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
 LEVER = "https://api.lever.co/v0/postings/{token}?mode=json"
 ASHBY = "https://api.ashbyhq.com/posting-api/job-board/{token}"
+RECRUITEE = "https://{token}.recruitee.com/api/offers/"
+PERSONIO = "https://{token}.jobs.personio.de/xml"
+WORKABLE = "https://apply.workable.com/api/v1/widget/accounts/{token}?details=true"
+SMARTRECRUITERS = "https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=100"
+SMARTRECRUITERS_DETAIL = "https://api.smartrecruiters.com/v1/companies/{token}/postings/{id}"
+TEAMTAILOR = "https://{token}.teamtailor.com/jobs.rss"
+BAMBOOHR = "https://{token}.bamboohr.com/careers/list"
+BAMBOOHR_DETAIL = "https://{token}.bamboohr.com/careers/{id}/detail"
+# Feeds that are XML rather than JSON: the parser reads the text.
+XML_VENDORS = frozenset({"personio", "teamtailor"})
+# Vendors whose list has no descriptions: each posting's detail is fetched, up to this many per run, so
+# one large company can't cost hundreds of requests in a single run.
+DETAIL_VENDORS = frozenset({"smartrecruiters", "bamboohr"})
+DETAIL_LIMIT = 25
 
 TAGS = re.compile(r"<[^>]+>")
 BLANKS = re.compile(r"\n{3,}")
@@ -228,13 +244,192 @@ def _ashby(company: Company, body: dict[str, Any]) -> list[FeedJob]:
     return out
 
 
-URLS = {"greenhouse": GREENHOUSE, "lever": LEVER, "ashby": ASHBY}
+def _recruitee(company: Company, body: dict[str, Any]) -> list[FeedJob]:
+    out = []
+    for offer in body.get("offers") or []:
+        job_id = str(offer.get("id") or "")
+        title = (offer.get("title") or "").strip()
+        if not job_id or not title:
+            continue
+        place = ", ".join(p for p in [offer.get("city"), offer.get("country")] if p)
+        out.append(
+            FeedJob(
+                ats=Ats(vendor="recruitee", board_token=company.token, job_id=job_id),
+                title=title,
+                company=company.name,
+                location=Location(city=offer.get("city") or None, country=offer.get("country_code") or None, raw=place or "Not stated"),
+                apply_url=offer.get("careers_apply_url") or offer.get("careers_url") or "",
+                description=html_to_text(offer.get("description")),
+                posted_at=offer.get("published_at"),
+                remote="remote" if offer.get("remote") else None,
+                closes_at=offer.get("close_at") or None,
+            )
+        )
+    return out
+
+
+def _personio(company: Company, text: str) -> list[FeedJob]:
+    """Personio's public XML: one `position` per opening, with its description in `jobDescriptions`."""
+    out = []
+    for position in ET.fromstring(text).findall("position"):
+        job_id = (position.findtext("id") or "").strip()
+        title = (position.findtext("name") or "").strip()
+        if not job_id or not title:
+            continue
+        office = (position.findtext("office") or "").strip()
+        parts = [
+            f"{item.findtext('name') or ''}\n{item.findtext('value') or ''}"
+            for item in position.findall("jobDescriptions/jobDescription")
+        ]
+        out.append(
+            FeedJob(
+                ats=Ats(vendor="personio", board_token=company.token, job_id=job_id),
+                title=title,
+                company=company.name,
+                location=_location(office or None),
+                apply_url=f"https://{company.token}.jobs.personio.de/job/{job_id}",
+                description=html_to_text("\n\n".join(parts)),
+                posted_at=(position.findtext("createdAt") or None),
+            )
+        )
+    return out
+
+
+def _workable(company: Company, body: dict[str, Any]) -> list[FeedJob]:
+    out = []
+    for job in body.get("jobs") or []:
+        shortcode = (job.get("shortcode") or "").strip()
+        title = (job.get("title") or "").strip()
+        if not shortcode or not title:
+            continue
+        place = ", ".join(p for p in [job.get("city"), job.get("state"), job.get("country")] if p)
+        out.append(
+            FeedJob(
+                ats=Ats(vendor="workable", board_token=company.token, job_id=shortcode),
+                title=title,
+                company=company.name,
+                location=_location(place or None),
+                apply_url=job.get("url") or job.get("application_url") or "",
+                description=html_to_text(job.get("description")),
+                posted_at=job.get("published_on") or job.get("created_at"),
+                remote="remote" if job.get("telecommuting") else None,
+            )
+        )
+    return out
+
+
+def _smartrecruiters(company: Company, body: dict[str, Any]) -> list[FeedJob]:
+    """SmartRecruiters' list has no descriptions. `body["details"]` carries each fetched posting (by id)."""
+    details = body.get("details") or {}
+    out = []
+    for item in body.get("content") or []:
+        job_id = str(item.get("id") or "")
+        title = (item.get("name") or "").strip()
+        if not job_id or not title:
+            continue
+        ad = (details.get(job_id) or {}).get("jobAd") or {}
+        sections = ad.get("sections") or {}
+        text = "\n\n".join(
+            html_to_text((sections.get(key) or {}).get("text")) for key in ("jobDescription", "qualifications") if sections.get(key)
+        )
+        where = item.get("location") or {}
+        identifier = (item.get("company") or {}).get("identifier") or company.token
+        out.append(
+            FeedJob(
+                ats=Ats(vendor="smartrecruiters", board_token=company.token, job_id=job_id),
+                title=title,
+                company=company.name,
+                location=_location(where.get("fullLocation") or ", ".join(p for p in [where.get("city"), where.get("country")] if p) or None),
+                apply_url=f"https://jobs.smartrecruiters.com/{identifier}/{job_id}",
+                description=text,
+                posted_at=item.get("releasedDate"),
+                remote="remote" if where.get("remote") else None,
+            )
+        )
+    return out
+
+
+def _teamtailor(company: Company, text: str) -> list[FeedJob]:
+    """Teamtailor's RSS: one `item` per opening, with its description and location in the item."""
+    out = []
+    channel = ET.fromstring(text).find("channel")
+    for item in channel.findall("item") if channel is not None else []:
+        guid = (item.findtext("guid") or "").strip()
+        title = (item.findtext("title") or "").strip()
+        if not guid or not title:
+            continue
+        locations_tag = "{https://teamtailor.com/locations}locations"
+        place = " ".join((item.findtext(locations_tag) or "").split())
+        posted = item.findtext("pubDate")
+        try:
+            posted = parsedate_to_datetime(posted).isoformat() if posted else None
+        except (TypeError, ValueError):
+            posted = None
+        out.append(
+            FeedJob(
+                ats=Ats(vendor="teamtailor", board_token=company.token, job_id=guid),
+                title=title,
+                company=company.name,
+                location=_location(place or None),
+                apply_url=(item.findtext("link") or "").strip(),
+                description=html_to_text(item.findtext("description")),
+                posted_at=posted,
+                remote="remote" if (item.findtext("remoteStatus") or "").lower() == "remote" else None,
+            )
+        )
+    return out
+
+
+def _bamboohr(company: Company, body: dict[str, Any]) -> list[FeedJob]:
+    """BambooHR's careers list. `body["details"]` carries each fetched opening (by id), which has the description."""
+    details = body.get("details") or {}
+    out = []
+    for opening in body.get("result") or []:
+        job_id = str(opening.get("id") or "")
+        title = (opening.get("jobOpeningName") or "").strip()
+        if not job_id or not title:
+            continue
+        full = ((details.get(job_id) or {}).get("result") or {}).get("jobOpening") or {}
+        where = opening.get("location") or {}
+        place = ", ".join(p for p in [where.get("city"), where.get("state")] if p)
+        out.append(
+            FeedJob(
+                ats=Ats(vendor="bamboohr", board_token=company.token, job_id=job_id),
+                title=title,
+                company=company.name,
+                location=_location(place or None),
+                apply_url=f"https://{company.token}.bamboohr.com/careers/{job_id}",
+                description=html_to_text(full.get("description")),
+                posted_at=full.get("datePosted"),
+                remote="remote" if opening.get("isRemote") else None,
+            )
+        )
+    return out
+
+
+URLS = {
+    "greenhouse": GREENHOUSE,
+    "lever": LEVER,
+    "ashby": ASHBY,
+    "recruitee": RECRUITEE,
+    "personio": PERSONIO,
+    "workable": WORKABLE,
+    "smartrecruiters": SMARTRECRUITERS,
+    "teamtailor": TEAMTAILOR,
+    "bamboohr": BAMBOOHR,
+}
 
 # Each system's public careers page for one employer: the page a person browses, not the API.
 CAREERS = {
     "greenhouse": "https://job-boards.greenhouse.io/{token}",
     "lever": "https://jobs.lever.co/{token}",
     "ashby": "https://jobs.ashbyhq.com/{token}",
+    "recruitee": "https://{token}.recruitee.com/",
+    "personio": "https://{token}.jobs.personio.de/",
+    "workable": "https://apply.workable.com/{token}/",
+    "smartrecruiters": "https://jobs.smartrecruiters.com/{token}",
+    "teamtailor": "https://{token}.teamtailor.com/jobs",
+    "bamboohr": "https://{token}.bamboohr.com/careers",
 }
 
 
@@ -252,7 +447,39 @@ def careers_url(ats: Any) -> str | None:
     return f"https://{org.host}/" if org else None
 
 
-PARSERS = {"greenhouse": _greenhouse, "lever": _lever, "ashby": _ashby}
+PARSERS = {
+    "greenhouse": _greenhouse,
+    "lever": _lever,
+    "ashby": _ashby,
+    "recruitee": _recruitee,
+    "personio": _personio,
+    "workable": _workable,
+    "smartrecruiters": _smartrecruiters,
+    "teamtailor": _teamtailor,
+    "bamboohr": _bamboohr,
+}
+
+
+def _with_details(company: Company, body: Any) -> Any:
+    """For a vendor whose list lacks descriptions, fetch each posting's detail (up to DETAIL_LIMIT) into
+    `body["details"]`. A posting whose detail doesn't answer keeps its place with an empty description."""
+    if company.vendor not in DETAIL_VENDORS or not isinstance(body, dict):
+        return body
+    if company.vendor == "smartrecruiters":
+        ids = [str(item.get("id")) for item in body.get("content") or []][:DETAIL_LIMIT]
+        url = SMARTRECRUITERS_DETAIL
+    else:
+        ids = [str(item.get("id")) for item in body.get("result") or []][:DETAIL_LIMIT]
+        url = BAMBOOHR_DETAIL
+    details: dict[str, Any] = {}
+    for job_id in ids:
+        try:
+            response = request("GET", url.format(token=company.token, id=job_id))
+            response.raise_for_status()
+            details[job_id] = response.json()
+        except Exception:  # noqa: BLE001 — one detail missing leaves that posting without a description
+            continue
+    return {**body, "details": details}
 
 
 def fetch_company(company: Company) -> tuple[list[FeedJob], str | None]:
@@ -261,7 +488,8 @@ def fetch_company(company: Company) -> tuple[list[FeedJob], str | None]:
     try:
         response = request("GET", url)
         response.raise_for_status()
-        body = response.json()
+        body = response.text if company.vendor in XML_VENDORS else response.json()
+        body = _with_details(company, body)
     except Exception as exc:  # noqa: BLE001 — one board being down is not the run failing
         logfire.warn("{vendor} feed for {company} didn't answer", vendor=company.vendor, company=company.name)
         return [], f"{company.name}: its {company.vendor} board didn't answer ({type(exc).__name__})"
