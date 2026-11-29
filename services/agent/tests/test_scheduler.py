@@ -66,7 +66,7 @@ class TestSchedule:
         channel added to the morning sweep should have to pass this too.
         """
         for job in scheduler.build(intake=True).get_jobs():
-            assert job.id != scheduler.SEARCH_JOB
+            assert job.id != scheduler.search_job_id()
             for channels in job.args:
                 assert "board_search" not in channels, f"{job.id} would spend credits on its own"
 
@@ -160,16 +160,16 @@ class TestTheScheduledSearch:
 
     def test_turning_it_on_adds_the_job_and_off_removes_it(self, pending):
         scheduler.apply_search_schedule({"enabled": True, "cron": "0 8 * * 1-5"})
-        job = pending.get_job(scheduler.SEARCH_JOB)
+        job = pending.get_job(scheduler.search_job_id())
         assert job is not None and "hour='8'" in str(job.trigger) and "day_of_week='1-5'" in str(job.trigger)
         scheduler.apply_search_schedule({"enabled": True, "cron": "30 18 * * *"})
-        assert "hour='18'" in str(pending.get_job(scheduler.SEARCH_JOB).trigger)
+        assert "hour='18'" in str(pending.get_job(scheduler.search_job_id()).trigger)
         scheduler.apply_search_schedule({"enabled": False, "cron": "30 18 * * *"})
-        assert pending.get_job(scheduler.SEARCH_JOB) is None
+        assert pending.get_job(scheduler.search_job_id()) is None
 
     def test_a_schedule_it_cant_read_schedules_nothing(self, pending):
         scheduler.apply_search_schedule({"enabled": True, "cron": "whenever"})
-        assert pending.get_job(scheduler.SEARCH_JOB) is None
+        assert pending.get_job(scheduler.search_job_id()) is None
 
     def test_saving_the_setting_applies_it_once_the_save_commits(self, store, pending):
         import asyncio
@@ -177,10 +177,10 @@ class TestTheScheduledSearch:
         from wera_agent.schemas.settings import SettingsPatch
 
         store.put_settings(SettingsPatch.model_validate({"searchSchedule": {"enabled": True, "cron": "0 7 * * *"}}))
-        assert pending.get_job(scheduler.SEARCH_JOB) is None  # not before the commit
+        assert pending.get_job(scheduler.search_job_id()) is None  # not before the commit
         ((make, name),) = [d for d in store.deferred if d[1] == "scheduled-search:apply"]
         asyncio.run(make())
-        assert pending.get_job(scheduler.SEARCH_JOB) is not None
+        assert pending.get_job(scheduler.search_job_id()) is not None
 
     def test_it_runs_one_board_search_and_leaves_the_plan_to_the_pipeline(self, client, monkeypatch):
         """SRCH-20: planning is stage 1 of every board search, so the schedule doesn't do it twice —
@@ -238,3 +238,24 @@ class TestTheDailyIntakeSwitch:
     def test_saving_it_is_remembered(self, api):
         api.ok("PUT", "/settings", {"scheduledIntake": True})
         assert api.ok("GET", "/settings")["scheduledIntake"] is True
+
+
+class TestEachAccountsSearch:
+    """30 Nov (M2): each account's scheduled search is its own job, at the time its account chose."""
+
+    @pytest.fixture
+    def pending(self, monkeypatch):
+        built = scheduler.build()
+        monkeypatch.setattr(scheduler, "_scheduler", built)
+        return built
+
+    def test_each_account_has_its_own_job_at_its_own_time(self, pending):
+        scheduler.apply_search_schedule({"enabled": True, "cron": "0 8 * * 1-5"}, account="ana")
+        scheduler.apply_search_schedule({"enabled": True, "cron": "30 18 * * *"}, account="ben")
+        ana, ben = pending.get_job(scheduler.search_job_id("ana")), pending.get_job(scheduler.search_job_id("ben"))
+        assert ana is not None and ben is not None and ana.id != ben.id
+        assert "hour='8'" in str(ana.trigger) and "hour='18'" in str(ben.trigger)
+        assert tuple(ana.args) == ("ana",) and tuple(ben.args) == ("ben",)
+        scheduler.apply_search_schedule({"enabled": False, "cron": "30 18 * * *"}, account="ben")
+        assert pending.get_job(scheduler.search_job_id("ben")) is None
+        assert pending.get_job(scheduler.search_job_id("ana")) is not None

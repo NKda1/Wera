@@ -58,7 +58,7 @@ GRACE_SECONDS = 60 * 60
 _scheduler: AsyncIOScheduler | None = None
 
 
-async def _run_channels(channels: list[str], *, key: str = "scheduledIntake") -> None:
+async def _run_channels(channels: list[str], *, key: str = "scheduledIntake", account: str | None = None) -> None:
     """One scheduled pass, for each account that switched it on (M2). Failures are swallowed
     deliberately: a scheduled run that raises would kill the job, and the next morning would be silent.
     """
@@ -70,10 +70,10 @@ async def _run_channels(channels: list[str], *, key: str = "scheduledIntake") ->
     from ..services.store import Store
     from ..tenancy import acting_for
 
-    for account in account_ids():
-        if not scheduled_for(account, key):
+    for one in [account] if account else account_ids():
+        if not scheduled_for(one, key):
             continue
-        with acting_for(account):
+        with acting_for(one):
             try:
                 with transaction() as session:
                     store = Store(session)
@@ -165,7 +165,14 @@ def stored_intake_enabled() -> bool:
 SEARCH_JOB = "scheduled-search"
 
 
-async def _scheduled_search() -> None:
+def search_job_id(account: str | None = None) -> str:
+    """Each account's scheduled search is its own job, at its own cron time (M2, 30 Nov)."""
+    from ..tenancy import current_user
+
+    return f"{SEARCH_JOB}:{account or current_user()}"
+
+
+async def _scheduled_search(account: str | None = None) -> None:
     """The person's scheduled job search: one pass of the search pipeline (SRCH-20).
 
     Nothing to do here but start it. Stage 1 of the pipeline refreshes the Strategist's plan when
@@ -174,16 +181,20 @@ async def _scheduled_search() -> None:
     queries are built from the CV and profile alone.
     """
     with logfire.span("scheduled search"):
-        await _run_channels(["board_search"], key="searchSchedule")
+        await _run_channels(["board_search"], key="searchSchedule", account=account)
 
 
-def apply_search_schedule(schedule: dict[str, Any]) -> None:
-    """Add, move or remove the scheduled search to match the person's setting. Applies at once;
-    a no-op in demo mode, where nothing is scheduled at all."""
+def apply_search_schedule(schedule: dict[str, Any], *, account: str | None = None) -> None:
+    """Add, move or remove one account's scheduled search to match its setting. Applies at once; a
+    no-op in demo mode, where nothing is scheduled at all. `account` defaults to the one in context."""
+    from ..tenancy import current_user
+
     if _scheduler is None:
         return
-    if _scheduler.get_job(SEARCH_JOB) is not None:
-        _scheduler.remove_job(SEARCH_JOB)
+    account = account or current_user()
+    job_id = search_job_id(account)
+    if _scheduler.get_job(job_id) is not None:
+        _scheduler.remove_job(job_id)
     if not schedule.get("enabled"):
         logfire.info("Scheduled search is off")
         return
@@ -193,7 +204,7 @@ def apply_search_schedule(schedule: dict[str, Any]) -> None:
     except ValueError:
         logfire.warn("Scheduled search not set: {cron!r} isn't a schedule", cron=cron)
         return
-    job = _scheduler.add_job(_scheduled_search, trigger, id=SEARCH_JOB, replace_existing=True)
+    job = _scheduler.add_job(_scheduled_search, trigger, args=[account], id=job_id, replace_existing=True)
     logfire.info("Scheduled search set: {cron}, next at {next}", cron=cron, next=str(getattr(job, "next_run_time", None)))
 
 
@@ -296,7 +307,16 @@ def start() -> AsyncIOScheduler | None:
         archive=ARCHIVE_HOUR,
         archive_minute=ARCHIVE_MINUTE,
     )
-    apply_search_schedule(_stored_search_schedule())
+    # One scheduled search per account, each at its own time (M2, 30 Nov).
+    from ..services.accounts import account_ids
+
+    try:
+        accounts = account_ids()
+    except Exception:  # noqa: BLE001 — no database yet means no accounts to schedule, not a failed start
+        logfire.warn("Scheduled searches not set: the accounts can't be read yet")
+        accounts = []
+    for account in accounts:
+        apply_search_schedule(_stored_search_schedule(account), account=account)
     if _archive_due():
         from datetime import datetime, timedelta
 
@@ -310,14 +330,14 @@ def start() -> AsyncIOScheduler | None:
     return scheduler
 
 
-def _stored_search_schedule() -> dict[str, Any]:
-    """The person's saved schedule, or "off" if it can't be read — a schedule that can't be read
+def _stored_search_schedule(account: str | None = None) -> dict[str, Any]:
+    """An account's saved schedule, or "off" if it can't be read — a schedule that can't be read
     is not one to guess at."""
     from ..db import state
     from ..db.session import transaction
 
     try:
-        with transaction() as session:
+        with transaction(account) as session:
             return dict(state.settings_data(session).get("searchSchedule") or {})
     except Exception:  # noqa: BLE001
         logfire.exception("Couldn't read the scheduled search setting")
