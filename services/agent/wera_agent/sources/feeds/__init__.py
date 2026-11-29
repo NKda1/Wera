@@ -237,6 +237,10 @@ def call(
     key = answer_key(
         feed_id, key_url or url, sorted((key_params if key_params is not None else params).items()), kwargs.get("json")
     )
+    # Phase 5: every provider's daily share is enforced, not only Serper's. A remembered answer is still
+    # served (it costs nothing and is never counted), so only a question that would need a call is refused.
+    if guard.spent() and guard.answer(key) is None:
+        return None, "daily budget reached"
 
     def fetch() -> Any | None:
         try:

@@ -14,6 +14,7 @@ Model calls don't come through here: LangChain owns that socket. The same denyli
 apply there because a prompt is never a URL to fetch.
 """
 
+import threading
 from urllib.parse import urlparse
 
 import httpx
@@ -70,8 +71,28 @@ def check(url: str, *, from_email: bool = False) -> None:
         raise ApiError(409, "DEMO_MODE", "Demo mode makes no outbound requests. Turn it off in Settings to fetch live data.")
 
 
+# One client for the whole process (Phase 5). A client per request meant a new connection, TLS handshake
+# and pool for every call, with no ceiling on how many were open at once. The limits are the ceiling.
+_CLIENT: httpx.Client | None = None
+_CLIENT_LOCK = threading.Lock()
+MAX_CONNECTIONS = 50
+MAX_KEEPALIVE = 20
+
+
+def _client() -> httpx.Client:
+    global _CLIENT
+    with _CLIENT_LOCK:
+        if _CLIENT is None:
+            _CLIENT = httpx.Client(
+                timeout=TIMEOUT,
+                follow_redirects=False,
+                headers={"user-agent": "WERA/0.1"},
+                limits=httpx.Limits(max_connections=MAX_CONNECTIONS, max_keepalive_connections=MAX_KEEPALIVE),
+            )
+        return _CLIENT
+
+
 def request(method: str, url: str, *, from_email: bool = False, **kwargs) -> httpx.Response:
-    """One checked request. The caller handles the status; nothing here retries."""
+    """One checked request, on the shared client. The caller handles the status; nothing here retries."""
     check(url, from_email=from_email)
-    with httpx.Client(timeout=TIMEOUT, follow_redirects=False, headers={"user-agent": "WERA/0.1"}) as client:
-        return client.request(method, url, **kwargs)
+    return _client().request(method, url, **kwargs)

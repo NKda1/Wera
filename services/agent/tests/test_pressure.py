@@ -1,0 +1,61 @@
+"""Phase 5: how the job APIs behave under pressure from many accounts.
+
+Every provider keeps to its daily share, a remembered answer is served past it, and every request
+goes through one pooled client rather than a new connection each time.
+"""
+
+import fakeredis
+import pytest
+
+from wera_agent import http
+from wera_agent.config import BreakerConfig, GuardConfig
+from wera_agent.sources import feeds
+from wera_agent.sources.provider_guard import Guard, answer_key
+
+CONFIG = GuardConfig(
+    cache_minutes=180,
+    lock_seconds=2,
+    breaker=BreakerConfig(failures=3, window_seconds=60, open_seconds=60),
+    daily={"adzuna": 200},
+    stop_at=0.8,
+)
+URL = "https://api.adzuna.com/v1/api/jobs/gb/search/1"
+
+
+@pytest.fixture
+def redis():
+    return fakeredis.FakeRedis(server=fakeredis.FakeServer(), decode_responses=True)
+
+
+def guard(redis) -> Guard:
+    return Guard(redis, "adzuna", config=CONFIG, sleep=lambda _s: None)
+
+
+class TestTheDailyShareIsEnforced:
+    def test_a_job_api_past_its_share_makes_no_call(self, redis, monkeypatch):
+        g = guard(redis)
+        g.count(n=170)  # 170 of 200 used, and the search stops at 80% of it, which is 160
+        monkeypatch.setattr(feeds, "request", lambda *a, **k: pytest.fail("a call was made past the daily share"))
+        assert feeds.call(g, "adzuna", URL, params={"what": "analyst"}) == (None, "daily budget reached")
+
+    def test_a_remembered_answer_is_served_past_the_share(self, redis, monkeypatch):
+        g = guard(redis)
+        params = {"what": "analyst"}
+        g.remember(answer_key("adzuna", URL, sorted(params.items()), None), {"results": []})
+        g.count(n=190)
+        monkeypatch.setattr(feeds, "request", lambda *a, **k: pytest.fail("a remembered answer was refetched"))
+        value, how = feeds.call(g, "adzuna", URL, params=params)
+        assert value == {"results": []} and how == "cached"
+
+    def test_a_provider_with_no_share_is_never_refused_for_one(self, redis):
+        g = Guard(redis, "reed", config=CONFIG, sleep=lambda _s: None)
+        assert g.spent() is False
+
+
+class TestOneClientForEveryRequest:
+    def test_every_request_shares_one_pooled_client(self):
+        assert http._client() is http._client()
+
+    def test_the_pool_has_a_ceiling(self):
+        limits = http._client()._transport._pool._max_connections  # noqa: SLF001 — the ceiling is the point
+        assert limits == http.MAX_CONNECTIONS
