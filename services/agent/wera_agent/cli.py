@@ -7,6 +7,9 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from .db.models import MasterCvRow
+from .db.session import owned
+
 # `ignore_no_config` is set in pyproject.toml, but Logfire reads that from the *working
 # directory* — so running `uv run --project services/agent wera …` from the repo root, which is
 # the documented way to do it, finds no config and warns on every call. The warning is correct
@@ -322,11 +325,10 @@ def _cv_summary(*, write: bool) -> int:
     """TAIL-07's general summary for the CV saved now, which came without one.
 
     `--write` puts it on the **current** version rather than saving a new one: with
-    `reset_on_cv_upload` on, a new version would clear every job and pack, and adding a summary
+    starting fresh on a new CV, a new version would clear every job and pack, and adding a summary
     WERA wrote from the same lines is not a new CV. Fit scores stay valid — they judged the same
     roles and lines.
     """
-    from .db.models import MasterCvRow
     from .db.session import transaction
     from .nodes.tailor import compose_master_summary
     from .services.store import Store
@@ -346,7 +348,7 @@ def _cv_summary(*, write: bool) -> int:
         if not write:
             print("Run again with --write to put it on the CV. You can edit or remove it on the CV screen.")
             return 0
-        row = session.get(MasterCvRow, cv.version)
+        row = owned(session, MasterCvRow, cv.version)
         row.data = cv.model_copy(update={"summary": summary}).model_dump(mode="json")
         print(f"Written to CV version {cv.version}, marked as WERA's.")
     return 0

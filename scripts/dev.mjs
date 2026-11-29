@@ -5,6 +5,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -21,11 +22,38 @@ if (spawnSync("uv", ["--version"], { stdio: "ignore" }).status !== 0) {
   process.exit(1);
 }
 
+// The root .env.local is read by the agent itself, but Next.js only reads env files inside apps/web, so
+// the web process would never see the sign-in settings. Pass it the browser-safe ones only: the
+// NEXT_PUBLIC_ keys, hosted mode and the public URL. Provider keys stay with the agent (SEC-04).
+const WEB_KEYS = /^(NEXT_PUBLIC_.+|WERA_HOSTED|WERA_PUBLIC_URL)$/;
+
+function readRootEnv() {
+  const values = {};
+  let text = "";
+  try {
+    text = readFileSync(new URL("../.env.local", import.meta.url), "utf8");
+  } catch {
+    return values; // no local file: the defaults apply
+  }
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#") || !line.includes("=")) continue;
+    const at = line.indexOf("=");
+    const key = line.slice(0, at).trim();
+    let value = line.slice(at + 1).trim();
+    if (/^(['"]).*\1$/.test(value)) value = value.slice(1, -1);
+    values[key] = value; // the last line wins, as in dotenv
+  }
+  return values;
+}
+
+const webEnv = Object.fromEntries(Object.entries(readRootEnv()).filter(([key]) => WEB_KEYS.test(key)));
+
 const children = [];
 let stopping = false;
 
-function start(name, color, command, args, cwd) {
-  const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+function start(name, color, command, args, cwd, childEnv = env) {
+  const child = spawn(command, args, { cwd, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
   const tag = `\x1b[${color}m[${name}]\x1b[0m `;
   for (const stream of [child.stdout, child.stderr]) {
     let buffer = "";
@@ -55,4 +83,11 @@ process.on("SIGINT", () => stop(0));
 process.on("SIGTERM", () => stop(0));
 
 start("agent", "32", "uv", ["run", "--project", "services/agent", "wera", "serve"], root);
-start("web", "36", process.execPath, [fileURLToPath(new URL("../apps/web/node_modules/next/dist/bin/next", import.meta.url)), "dev"], new URL("../apps/web/", import.meta.url));
+start(
+  "web",
+  "36",
+  process.execPath,
+  [fileURLToPath(new URL("../apps/web/node_modules/next/dist/bin/next", import.meta.url)), "dev"],
+  new URL("../apps/web/", import.meta.url),
+  { ...env, ...webEnv },
+);

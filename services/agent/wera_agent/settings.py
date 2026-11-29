@@ -27,6 +27,12 @@ class Settings(BaseSettings):
     )
 
     wera_demo_mode: bool = True
+    # Phase 3: a hosted WERA serves signed-in accounts, so every request must name one (`x-wera-user`,
+    # set by the web app after it checks the sign-in). Self-hosted, an unnamed request is the local account.
+    wera_hosted: bool = False
+    # Hosted: the emails that are admins (clear jobs). Comma-separated. The first sign-in with one of them
+    # claims the account as admin; an email can be verified by the sign-in provider, so this is the claim.
+    admin_emails: str = ""
     # What kind of run this process is, when demo/real isn't the whole answer: `wera eval` sets
     # "eval". A live eval is demo mode off, so it reported itself as "real" — in Logfire and in
     # what WERA tells OpenRouter — though its calls land in a scratch database that is wiped.

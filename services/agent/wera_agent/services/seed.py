@@ -10,12 +10,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..clock import iso
-from ..config import companies, wera
+from ..config import companies
 from ..db.models import ContactRow, MasterCvRow, ProfileRow, SettingsRow
 from ..nodes.fit import scoring_fingerprint
 from ..schemas.cv import MasterCV
 from ..settings import get_settings
 from . import store as st
+from .accounts import starting_settings
 from .demo_data import DAY, MIN, fixture, preview_seeds, seed_to_job, seed_to_preview
 from .drafting import draft_pack
 
@@ -27,7 +28,6 @@ def is_seeded(session: Session) -> bool:
 def seed(session: Session, now: int) -> None:
     """Fill an empty database with the demo data. Real (non-demo) databases start from the
     same CV and profile so the screens work; the user replaces them on the CV page."""
-    cfg = wera()
     settings = get_settings()
     local = datetime.fromtimestamp(now / 1000).astimezone()
     ran = local.replace(hour=8, minute=2, second=0, microsecond=0)
@@ -38,29 +38,9 @@ def seed(session: Session, now: int) -> None:
     cv = MasterCV.model_validate(fixture("cv.json"))
     session.add(MasterCvRow(version=cv.version, data=cv.model_dump(mode="json"), saved_at=iso(now)))
     contact = fixture("contact.json")
-    session.add(ContactRow(id=1, email=contact["email"], phone=contact.get("phone"), address=contact.get("address")))
-    session.add(ProfileRow(id=1, data={**fixture("profile.json"), "updatedAt": iso(now)}))
-    session.add(
-        SettingsRow(
-            id=1,
-            data={
-                "redactContact": True,
-                "weeklyBudgetUsd": cfg.weekly_budget_usd,
-                "spentThisWeekUsd": 1.84 if settings.wera_demo_mode else 0,
-                "cvPages": cfg.cv_pages,
-                "baseUrl": settings.llm_base_url,
-                "models": cfg.models.model_dump(),
-                "weights": cfg.weights.model_dump(),
-                "inbox": {
-                    "label": settings.alerts_imap_user or "[your-alerts-mailbox]",
-                    "folder": settings.alerts_folder,
-                    "lastCheckedAt": iso(now - 10 * MIN) if settings.wera_demo_mode else None,
-                    "emailsThisWeek": 23 if settings.wera_demo_mode else 0,
-                    "senders": ["LinkedIn job alerts", "Indeed", "Bright Network", "Gradcracker"],
-                },
-            },
-        )
-    )
+    session.add(ContactRow(email=contact["email"], phone=contact.get("phone"), address=contact.get("address")))
+    session.add(ProfileRow(data={**fixture("profile.json"), "updatedAt": iso(now)}))
+    session.add(SettingsRow(data=starting_settings(now, demo=settings.wera_demo_mode)))
     # The channel strip on the shortlist reads these. A real database starts at zero with no
     # timestamps — "not run yet" — and the first run fills them in; the demo starts mid-week so
     # the screens have something to show.

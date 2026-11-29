@@ -222,7 +222,7 @@ See [SECURITY.md](SECURITY.md) to report a leak or a vulnerability.
 
 ## Licence
 
-MIT — see [LICENSE](LICENSE).
+AGPL-3.0-only — see [LICENSE](LICENSE). If you run a modified WERA as a network service, the AGPL requires you to offer its users the source of your modified version (section 13).
 
 The place names WERA reads a job's country from (`services/agent/wera_agent/domain/places_data/`) are
 from [GeoNames](https://www.geonames.org/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

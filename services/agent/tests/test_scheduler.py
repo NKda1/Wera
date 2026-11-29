@@ -192,7 +192,7 @@ class TestTheScheduledSearch:
         monkeypatch.setattr(Store, "refresh_strategy", lambda self: pytest.fail("the scheduler planned on its own"))
         ran: list[list[str]] = []
 
-        async def run(channels):
+        async def run(channels, **_):
             ran.append(channels)
 
         monkeypatch.setattr(scheduler, "_run_channels", run)

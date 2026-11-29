@@ -11,7 +11,7 @@ from sqlalchemy import select
 from wera_agent import clock
 from wera_agent.clock import iso, now_ms, parse_ms
 from wera_agent.db.models import IntakeRunRow, JobRow, LlmCallRow
-from wera_agent.db.session import transaction
+from wera_agent.db.session import owned, transaction
 from wera_agent.graphs import intake
 from wera_agent.schemas.jobs import Ats, Job, JobSource, Location
 from wera_agent.services.store import Store
@@ -83,15 +83,9 @@ def scoring_calls() -> int:
 class TestReScoringAfterACvChange:
     """CV-08: saving a CV sets off a pass that re-judges what WERA already has.
 
-    The path a multi-user install runs, and the reason `reset_on_cv_upload` is a flag rather than
-    a rewrite of `put_cv`: a user fixing a typo in their CV must keep their shortlist. Pinned on
-    purpose — the shipped config currently chooses the other path (see `TestClearingTheBacklog`),
-    and these tests would otherwise pass or fail on a setting someone flipped for an afternoon.
+    The path a multi-user install runs: a user fixing a typo in their CV must keep their shortlist,
+    which is `put_cv`'s default now that no config flag can change it (Phase 3 M1).
     """
-
-    @pytest.fixture(autouse=True)
-    def _rescore(self, cv_upload_mode):
-        cv_upload_mode("rescore")
 
     def new_cv(self, store) -> None:
         cv = store.cv()
@@ -153,24 +147,25 @@ class TestReScoringAfterACvChange:
 
 
 class TestClearingTheBacklog:
-    """`reset_on_cv_upload`: saving a CV throws away everything built from the old one.
+    """Starting fresh: a new CV throws away everything built from the old one, when the person
+    asks for it (`fresh=True`) and clearing is allowed.
 
-    The testing-phase path, and the one the shipped config currently chooses. The loop it serves
-    is "upload a CV, search, read the shortlist and the generated documents, do it again with a
-    different CV" — which only measures anything if each pass starts from nothing.
+    The testing-phase path. The loop it serves is "upload a CV, search, read the shortlist and the
+    generated documents, do it again with a different CV" — which only measures anything if each
+    pass starts from nothing.
     """
 
     @pytest.fixture(autouse=True)
-    def _reset(self, cv_upload_mode):
-        cv_upload_mode("reset")
+    def _clearing(self, clearing_allowed):
+        pass
 
     def new_cv(self, store) -> None:
-        """A new CV from an upload or import (`replace`): the only save that may start fresh."""
+        """A new CV from an upload or import (`replace`), started fresh: the only save that may."""
         cv = store.cv()
         cv.summary.text = f"{cv.summary.text} And a line that changes the document."
-        store.put_cv(cv, replace=True)
+        store.put_cv(cv, replace=True, fresh=True)
 
-    def test_an_edit_never_clears_anything_even_with_the_reset_on(self, client):
+    def test_an_edit_never_clears_anything_even_when_clearing_is_allowed(self, client):
         """18 Nov: a skill-level edit cleared every job, score and pack, because the reset ran on
         every save. An edit is never a fresh start."""
         from wera_agent.db.models import ApplicationRow
@@ -288,7 +283,7 @@ class TestClearingTheBacklog:
         before = len(api.ok("GET", "/jobs?status=new")["items"])
         assert before, "the demo seed should have left a backlog"
 
-        result = api.ok("PUT", "/cv?replace=true", cv)
+        result = api.ok("PUT", "/cv?replace=true&fresh=true", cv)
 
         assert result["clearedJobs"] >= before
         assert api.ok("GET", "/jobs?status=new")["items"] == []
@@ -723,7 +718,7 @@ class TestWatchlistClosing:
         summary = intake.run(["watchlist"], ids)
         assert summary["closed"] == 1
         with transaction() as session:
-            assert session.get(JobRow, "job-gone").status == "closed"
+            assert owned(session, JobRow, "job-gone").status == "closed"
 
     def test_a_board_outage_closes_nothing(self, client, runs, channels):
         ats = Ats(vendor="lever", board_token="saltmarsh", job_id="gone-1")
@@ -739,7 +734,7 @@ class TestWatchlistClosing:
         summary = intake.run(["watchlist"], ids)
         assert summary["closed"] == 0
         with transaction() as session:
-            assert session.get(JobRow, "job-gone").status == "new"
+            assert owned(session, JobRow, "job-gone").status == "new"
 
 
 class TestProgress:

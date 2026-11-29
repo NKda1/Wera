@@ -12,7 +12,7 @@ import pytest
 
 from wera_agent.clock import iso, now_ms
 from wera_agent.db.models import JobRow
-from wera_agent.db.session import transaction
+from wera_agent.db.session import owned, transaction
 from wera_agent.graphs import recheck
 from wera_agent.schemas.jobs import Ats, Job, JobSource, Location
 from wera_agent.services.store import Store, save_job
@@ -69,13 +69,13 @@ class TestTheArchiveClock:
         store(job(id="j1", last_seen=iso(NOW - 40 * DAY), last_confirmed_at=iso(NOW)))
         with transaction() as session:
             assert Store(session, NOW).archive_stale(30) == 0
-            assert session.get(JobRow, "j1").status == "new"
+            assert owned(session, JobRow, "j1").status == "new"
 
     def test_a_job_neither_seen_nor_confirmed_for_the_window_is_archived(self, store):
         store(job(id="j1", last_seen=iso(NOW - 40 * DAY)))
         with transaction() as session:
             assert Store(session, NOW).archive_stale(30) == 1
-            assert session.get(JobRow, "j1").status == "archived"
+            assert owned(session, JobRow, "j1").status == "archived"
 
     def test_a_job_inside_the_window_is_left_alone(self, store):
         store(job(id="j1", last_seen=iso(NOW - 10 * DAY)))
@@ -114,7 +114,7 @@ class TestClosingNeedsAFeedThatAnswered:
         monkeypatch.setattr(ats_feeds, "fetch_boards", lambda boards, limit: ats_feeds.FeedResult(answered={"greenhouse:acme"}))
         assert recheck.run(force=True)["closed"] == 1
         with transaction() as session:
-            row = session.get(JobRow, "j1")
+            row = owned(session, JobRow, "j1")
             assert row.status == "closed"
             # LIFE-01: when, not just whether.
             assert (row.data or {}).get("closedAt")
@@ -127,7 +127,7 @@ class TestClosingNeedsAFeedThatAnswered:
         monkeypatch.setattr(ats_feeds, "fetch_boards", lambda boards, limit: ats_feeds.FeedResult(errors=["acme: didn't answer"]))
         assert recheck.run(force=True)["closed"] == 0
         with transaction() as session:
-            assert session.get(JobRow, "j1").status == "new"
+            assert owned(session, JobRow, "j1").status == "new"
 
 
 class TestOneFetchPerBoard:
@@ -174,10 +174,10 @@ class TestFlaggedNotHidden:
         with transaction() as session:
             Store(session, NOW).record_liveness("j1", confirmed=False)
         with transaction() as session:
-            data = session.get(JobRow, "j1").data
+            data = owned(session, JobRow, "j1").data
             assert data["lastCheckedAt"]
             assert data.get("lastConfirmedAt") is None
-            assert session.get(JobRow, "j1").status == "new"  # still ranked
+            assert owned(session, JobRow, "j1").status == "new"  # still ranked
             assert data.get("hiddenReason") is None
 
     def test_a_confirmed_job_records_both(self, store):
@@ -185,7 +185,7 @@ class TestFlaggedNotHidden:
         with transaction() as session:
             Store(session, NOW).record_liveness("j1", confirmed=True)
         with transaction() as session:
-            data = session.get(JobRow, "j1").data
+            data = owned(session, JobRow, "j1").data
             assert data["lastCheckedAt"] == data["lastConfirmedAt"]
 
 

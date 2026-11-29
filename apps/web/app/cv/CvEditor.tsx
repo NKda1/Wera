@@ -54,7 +54,16 @@ function remember(key: string, value: unknown) {
  * jobs, and the skills as chips with Upskills' suggestions. One save for everything, which never
  * deletes anything (CV-08).
  */
-export function CvEditor({ initialCv, initialContact }: { initialCv: MasterCV; initialContact: Contact }) {
+export function CvEditor({
+  initialCv,
+  initialContact,
+  allowClearJobs,
+}: {
+  initialCv: MasterCV;
+  initialContact: Contact;
+  /** `allow_clear_jobs`: whether starting fresh is on offer. Off, a new CV keeps the jobs and re-scores them. */
+  allowClearJobs: boolean;
+}) {
   const router = useRouter();
   const toast = useToast();
   const [saved, setSaved] = useState(initialCv);
@@ -131,7 +140,9 @@ export function CvEditor({ initialCv, initialContact }: { initialCv: MasterCV; i
   const skillsMoved = skillsChanged(cv, saved);
 
   const save = async () => {
-    if (imported && cvDirty) return setChoosing(true);
+    // Starting fresh is only on offer when clearing is allowed; otherwise a new CV keeps the jobs
+    // and re-scores them, with nothing to choose.
+    if (imported && cvDirty && allowClearJobs) return setChoosing(true);
     await persist();
   };
 

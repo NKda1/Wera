@@ -43,6 +43,9 @@ from typing import Any
 
 import yaml
 
+from .db.models import FitReportRow, JobRow, MasterCvRow
+from .db.session import owned
+
 
 def _tick(done: int, total: int, label: str = "") -> None:
     """A bar that rewrites itself while the eval works.
@@ -1105,7 +1108,6 @@ def run_letters(
 
     from .clock import iso, now_ms
     from .db import state
-    from .db.models import JobRow
     from .db.session import make_engine, transaction
     from .errors import ApiError
     from .llm import gateway
@@ -1186,7 +1188,7 @@ def run_letters(
                 return out
             companies: set[str] = set()
             for job_id in ids:
-                row = live.get(JobRow, job_id)
+                row = owned(live, JobRow, job_id)
                 if row is None or row.company.casefold() in companies:
                     continue
                 companies.add(row.company.casefold())
@@ -1452,7 +1454,7 @@ def read_approved_packs(source_url: str, n: int) -> list[OptimisePack]:
     from sqlalchemy import select, text
     from sqlalchemy.orm import Session
 
-    from .db.models import ApplicationRow, DecisionRow, DocumentRow, FitReportRow, JobRow, MasterCvRow
+    from .db.models import ApplicationRow, DecisionRow, DocumentRow
     from .db.session import make_engine
     from .nodes.fit import with_posted_keywords
     from .schemas.cv import MasterCV
@@ -1478,11 +1480,11 @@ def read_approved_packs(source_url: str, n: int) -> list[OptimisePack]:
                     select(DocumentRow).where(DocumentRow.application_id == app.id).order_by(DocumentRow.version)
                 ).all()
                 latest = {d.kind: d.content for d in docs}
-                job_row, fit_row = live.get(JobRow, app.job_id), live.get(FitReportRow, app.job_id)
+                job_row, fit_row = owned(live, JobRow, app.job_id), owned(live, FitReportRow, app.job_id)
                 if "cv" not in latest or job_row is None or fit_row is None:
                     continue
                 doc = TailoredCV.model_validate(latest["cv"])
-                cv_row = live.get(MasterCvRow, doc.cv_version)
+                cv_row = owned(live, MasterCvRow, doc.cv_version)
                 if cv_row is None:
                     continue
                 job = current_view(Job.model_validate(job_row.data))

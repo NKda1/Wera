@@ -16,10 +16,13 @@ from .api.routes import router
 from .clock import now_ms
 from .code_version import code_version
 from .db.session import transaction
+from .errors import ApiError
 from .logging import configure as configure_logging
 from .observability import configure as configure_observability
+from .services.accounts import admin_emails, checked_account
 from .services.seed import is_seeded, seed
 from .settings import get_settings
+from .tenancy import LOCAL, acting_for
 
 
 def ensure_database() -> None:
@@ -109,7 +112,24 @@ def create_app(*, manage_database: bool = True) -> FastAPI:
         given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
         if expected is None or not secrets.compare_digest(given.encode(), expected.get_secret_value().encode()):
             return JSONResponse(errors.error_body("UNAUTHORIZED", "This service only answers the WERA web app."), status_code=401)
-        return await call_next(request)
+        # The account the web app names (M2). Believed only here, behind the service token. Hosted,
+        # a request must name one; self-hosted, none means the local account.
+        named = request.headers.get("x-wera-user")
+        if named is None and get_settings().wera_hosted:
+            return JSONResponse(errors.error_body("NO_ACCOUNT", "This request does not say whose account it is."), status_code=401)
+        try:
+            account = LOCAL if named is None else checked_account(named)
+        except ApiError as refused:
+            return JSONResponse(errors.error_body(refused.code, refused.message), status_code=refused.status)
+        email = request.headers.get("x-wera-email")
+        # An admin's sign-in is the local account: the one a self-hosted install already has its data in.
+        # Without this, the admin's Supabase id would open an empty account and the data would look gone.
+        if email and email.strip().lower() in admin_emails():
+            account = LOCAL
+        request.state.account = account
+        request.state.email = email
+        with acting_for(account):
+            return await call_next(request)
 
     @app.get("/healthz")
     def healthz() -> dict:

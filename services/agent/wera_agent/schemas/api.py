@@ -198,7 +198,7 @@ class Started(Model):
 
 class CvVersion(Model):
     version: int
-    # How many jobs saving this CV cleared (`reset_on_cv_upload`). Zero on the ordinary path,
+    # How many jobs saving this CV cleared (starting fresh on a new CV). Zero on the ordinary path,
     # where the shortlist is re-scored instead and nothing is lost. Reported so the CV page can
     # say what happened — a list that empties itself without a word reads as a bug, whoever
     # asked for it.

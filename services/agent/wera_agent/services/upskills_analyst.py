@@ -46,7 +46,7 @@ from sqlalchemy.orm import Session
 from ..clock import iso, parse_ms
 from ..config import wera
 from ..db.models import JobRow, SkillNoteRow
-from ..db.session import transaction
+from ..db.session import owned, transaction
 from ..domain.vocab import group_key, normalise_text, text_has_term
 from ..errors import ApiError
 from ..llm.gateway import PENDING, structured
@@ -99,7 +99,7 @@ class Analysed:
 def _example(session: Session, job_ids: list[str], spellings: list[str]) -> str:
     """The first line of an asking job's post that names the term, cut to `EXAMPLE_CHARS`."""
     for job_id in job_ids:
-        row = session.get(JobRow, job_id)
+        row = owned(session, JobRow, job_id)
         text = str(((row.data if row else None) or {}).get("descriptionMd") or "")
         for line in text.splitlines():
             line = line.strip(" -*•\t")

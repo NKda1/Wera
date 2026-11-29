@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from ..clock import iso
 from ..db.models import FitReportRow
+from ..db.session import owned
 from ..domain.degrees import looks_like_degree
 from ..domain.scoring import build_fit_report, rough_only
 from ..domain.vocab import in_post, text_has_term
@@ -67,7 +68,7 @@ def cached_evidence(session: Session, job: Job, *, cv_version: int, model: str, 
     Judged by the CV's scoring fingerprint when both the score and the caller have one, else by
     the CV version — the rule for scores written before fingerprints existed (18 Nov).
     """
-    row = session.get(FitReportRow, job.id)
+    row = owned(session, FitReportRow, job.id)
     if row is None or row.model != model:
         return None
     if cv_hash is not None and row.cv_hash is not None:
@@ -99,7 +100,7 @@ def with_posted_keywords(evidence: FitEvidence, job: Job) -> FitEvidence:
 def save_evidence(
     session: Session, job: Job, evidence: FitEvidence, *, cv_version: int, now: int, cv_hash: str | None = None
 ) -> None:
-    row = session.get(FitReportRow, job.id)
+    row = owned(session, FitReportRow, job.id)
     data = evidence.model_dump(mode="json")
     if row is None:
         session.add(
@@ -166,7 +167,7 @@ def known_keywords(session: Session, job: Job) -> PostAsks | None:
     re-score after a CV edit, or with another model, reuses them instead of paying to read the ad
     again — the old report's `job_hash` says whether the ad is the one it read.
     """
-    row = session.get(FitReportRow, job.id)
+    row = owned(session, FitReportRow, job.id)
     if row is None or (row.job_hash or "") != job_hash(job):
         return None
     stored = FitEvidence.model_validate(row.evidence)

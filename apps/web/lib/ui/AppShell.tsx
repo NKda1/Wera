@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { agentIsStale, STALE_AGENT } from "../devVersion";
+import { hostedMode } from "../server/env";
 import { agent } from "../server/agent";
 import { cachedCodeVersion } from "../server/codeVersion";
 import type { NavCounts } from "../types";
@@ -40,6 +41,13 @@ export async function AppShell({ children }: { children: ReactNode }) {
           <div className="mt-auto space-y-3 px-1">
             {nav.demoMode ? <DemoBadge /> : null}
             <ThemeToggle />
+            {hostedMode() ? (
+              <form action="/auth/signout" method="post">
+                <button type="submit" className="min-h-11 text-small font-semibold text-ink-2 underline underline-offset-2 hover:text-forest-900">
+                  Sign out
+                </button>
+              </form>
+            ) : null}
             <p className="text-small text-ink-2">Self-hosted · v0.1</p>
           </div>
         </div>

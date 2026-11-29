@@ -12,6 +12,7 @@ from sqlalchemy import func, select, text
 
 from wera_agent.cli import main
 from wera_agent.db.models import DecisionRow, FitReportRow, IntakeRunRow, JobRow, LlmCallRow
+from wera_agent.db.session import owned
 from wera_agent.llm.gateway import write_pending
 from wera_agent.services.analytics import FIT_TOTALS, refresh_fit_totals
 from wera_agent.services.store import save_job
@@ -59,7 +60,7 @@ class TestTheViews:
         assert count == scored > 0
         weights = store.weights()
         for row in store.s.execute(select(FIT_TOTALS)).mappings():
-            job_row = store.s.get(JobRow, row["job_id"])
+            job_row = owned(store.s, JobRow, row["job_id"])
             assert row["total"] == store.scored(store._job(job_row), weights).fit.total
 
     def test_a_refresh_replaces_rather_than_adds(self, store):

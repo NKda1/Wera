@@ -14,7 +14,7 @@ import respx
 
 from wera_agent import tasks
 from wera_agent.db.models import JobRow
-from wera_agent.db.session import transaction
+from wera_agent.db.session import owned, transaction
 from wera_agent.domain import filters
 from wera_agent.graphs import preview_reads, search_pipeline
 from wera_agent.schemas.settings import SettingsPatch
@@ -42,7 +42,7 @@ def switch(on: bool) -> None:
 
 def status(job_id: str) -> str:
     with transaction() as session:
-        return session.get(JobRow, job_id).status
+        return owned(session, JobRow, job_id).status
 
 
 def finished(api, run_id: str) -> dict:

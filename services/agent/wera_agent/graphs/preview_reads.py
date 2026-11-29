@@ -21,7 +21,7 @@ import logfire
 
 from ..clock import now_ms
 from ..config import sites, wera
-from ..db.session import transaction
+from ..db.session import owned, transaction
 from ..errors import ApiError
 from ..schemas.runs import PreviewReadTally
 from ..sources import previews
@@ -150,7 +150,7 @@ def run(run_id: str, ids: list[str]) -> dict[str, Any]:
                 except ApiError as exc:
                     errors.append((exc.code, exc.message))
                     break
-                rows = [session.get(JobRow, i) for i in ids[start : start + PREVIEW_ROUND]]
+                rows = [owned(session, JobRow, i) for i in ids[start : start + PREVIEW_ROUND]]
                 batch = [store._job(r) for r in rows if r is not None and r.status == "preview"]
                 # The day's limit comes before the rest: what it leaves is read, and the run stops.
                 capped = allowance is not None and len(batch) > allowance

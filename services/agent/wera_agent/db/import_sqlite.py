@@ -28,9 +28,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, Integer, create_engine, func, insert, inspect, select, text
+from sqlalchemy import Engine, Integer, create_engine, func, insert, inspect, literal, select, text
 from sqlalchemy.engine import make_url
 
+from ..tenancy import LOCAL
 from .models import ApplicationRow, Base, JobRow
 from .session import make_engine
 
@@ -131,7 +132,11 @@ def _check_target_is_empty(dst: Engine) -> None:
     present = set(inspect(dst).get_table_names())
     with dst.connect() as conn:
         for table in Base.metadata.sorted_tables:
-            if table.name in present and conn.execute(select(func.count()).select_from(table)).scalar():
+            # The migration leaves the local account's row in `users`: the import replaces it.
+            filtered = select(func.count()).select_from(table)
+            if table.name == "users":
+                filtered = filtered.where(table.c.id != LOCAL)
+            if table.name in present and conn.execute(filtered).scalar():
                 raise ImportRefused(
                     f"The target database already has rows in `{table.name}`. Import only into an "
                     "empty database — drop and re-create it, or use a new one."
@@ -152,7 +157,14 @@ def _copy_rows(src: Engine, dst: Engine) -> None:
     so JSON comes back as dicts, booleans as booleans, and the target's types do the rest."""
     with src.connect() as reading, dst.begin() as writing:
         for table in Base.metadata.sorted_tables:
-            result = reading.execute(select(table))
+            if table.name == "users":
+                # The migration's own `local` row is replaced by the source's accounts.
+                writing.execute(table.delete())
+            # An install from before accounts (migration 0020) has no user_id: its rows are the
+            # local account's, and the copy says so.
+            have = {c["name"] for c in inspect(reading).get_columns(table.name)}
+            columns = [c if c.name in have else literal(LOCAL).label(c.name) for c in table.columns]
+            result = reading.execute(select(*columns).select_from(table))
             while chunk := result.mappings().fetchmany(BATCH):
                 writing.execute(insert(table), [dict(row) for row in chunk])
         # Ids were copied as they were, so each serial column's sequence is still at 1. Without

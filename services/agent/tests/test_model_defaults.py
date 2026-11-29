@@ -9,7 +9,7 @@ carried on using it, failing about half of its `letter.write` calls.
 
 from wera_agent.config import wera
 from wera_agent.db import state
-from wera_agent.db.session import transaction
+from wera_agent.db.session import owned, transaction
 from wera_agent.schemas.settings import SettingsPatch
 from wera_agent.services.store import Store
 
@@ -17,7 +17,7 @@ from wera_agent.services.store import Store
 def stored(session) -> dict:
     from wera_agent.db.models import SettingsRow
 
-    return session.get(SettingsRow, 1).data
+    return owned(session, SettingsRow).data
 
 
 class TestADefaultTracksTheConfigFile:

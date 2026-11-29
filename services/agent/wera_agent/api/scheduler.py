@@ -58,22 +58,29 @@ GRACE_SECONDS = 60 * 60
 _scheduler: AsyncIOScheduler | None = None
 
 
-async def _run_channels(channels: list[str]) -> None:
-    """One scheduled pass. Failures are swallowed deliberately: a scheduled run that raises
-    would kill the job, and the next morning would be silent."""
+async def _run_channels(channels: list[str], *, key: str = "scheduledIntake") -> None:
+    """One scheduled pass, for each account that switched it on (M2). Failures are swallowed
+    deliberately: a scheduled run that raises would kill the job, and the next morning would be silent.
+    """
+    import asyncio
+
     from ..db.session import transaction
     from ..graphs import intake
+    from ..services.accounts import account_ids, scheduled_for
     from ..services.store import Store
+    from ..tenancy import acting_for
 
-    try:
-        with transaction() as session:
-            store = Store(session)
-            ids = store.start_runs(channels, scheduled=True)
-        import asyncio
-
-        await asyncio.to_thread(intake.run, channels, ids)
-    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
-        logfire.exception("Scheduled intake for {channels} failed", channels=channels)
+    for account in account_ids():
+        if not scheduled_for(account, key):
+            continue
+        with acting_for(account):
+            try:
+                with transaction() as session:
+                    store = Store(session)
+                    ids = store.start_runs(channels, scheduled=True)
+                await asyncio.to_thread(intake.run, channels, ids)
+            except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
+                logfire.exception("Scheduled intake for {channels} failed for an account", channels=channels)
 
 
 # SCH-05: the jobs `scheduledIntake` turns on — off by default, every one of them.
@@ -167,7 +174,7 @@ async def _scheduled_search() -> None:
     queries are built from the CV and profile alone.
     """
     with logfire.span("scheduled search"):
-        await _run_channels(["board_search"])
+        await _run_channels(["board_search"], key="searchSchedule")
 
 
 def apply_search_schedule(schedule: dict[str, Any]) -> None:
@@ -210,11 +217,17 @@ async def _recheck() -> None:
     """SRCH-13: ask whether the jobs WERA already found still exist. Free, and its own job
     rather than a channel — it fetches nothing new, so it has no `intake_runs` row to write."""
     from ..graphs import recheck
+    from ..services.accounts import account_ids, scheduled_for
+    from ..tenancy import acting_for
 
-    try:
-        await recheck.run_async()
-    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
-        logfire.exception("Lifecycle sweep failed")
+    for account in account_ids():
+        if not scheduled_for(account, "scheduledIntake"):
+            continue
+        with acting_for(account):
+            try:
+                await recheck.run_async()
+            except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
+                logfire.exception("Lifecycle sweep failed for an account")
 
 
 async def _backup() -> None:

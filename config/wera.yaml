@@ -543,31 +543,11 @@ ats_threshold: 0.75
 weekly_budget_usd: 5
 cv_pages: 1
 
-# Saving a CV clears every job, score, application and pack built from the old one, so the next
-# search starts from nothing (`Store.reset_job_world`).
-#
-# **On because WERA has one user and that user is testing it.** The loop this serves is: upload a
-# CV, run a search, judge the shortlist, read the generated CV and letter, then do it again with
-# a different CV. Each pass has to be independent, and without this it isn't — a pack cites
-# master-CV bullet ids, and ids are derived from employer names (`domain/cv_build`), so a pack
-# written against a different person's CV doesn't merely show stale scores, it cites lines that
-# no longer exist. The crawl cache goes too, or the "fresh search" replays the last one's results
-# from cache and the search is the one thing not being tested.
-#
-# **Turn this off before accounts exist.** Then a new CV means CV-08's re-score — the behaviour
-# `put_cv` still has when this is false — because a real user editing their CV must not lose the
-# applications they have already sent. What stays either way is the money and the person: the
-# `llm_calls` ledger behind the weekly budget (COST-01), the CV itself, the contact details, the
-# search profile and the settings.
-# 18 Nov: **only the default for a CV upload's "start fresh" choice, never applied to an edit.**
-# It used to run on every CV save, so a skill-level edit cleared every job, score and pack.
-reset_on_cv_upload: false
-
 # SRCH-27: a "Clear jobs" control in Settings (and `wera jobs clear`) that deletes every job,
 # application and pack so the next search starts from an empty screen. Kept: the CV, the profile,
 # the settings, and both ledgers (model spend and Firecrawl credits), so clearing never hands back
-# budget. **Testing only — turn this off before accounts exist**, as with `reset_on_cv_upload`.
-allow_clear_jobs: true
+# budget. **Off before accounts exist**: only an admin may clear (Phase 3 M2).
+allow_clear_jobs: false
 
 # How much of a posting the prompts that write may see (see config.py for why).
 job_description_limit: 6000

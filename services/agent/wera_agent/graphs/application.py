@@ -26,6 +26,7 @@ from ..errors import ApiError
 from ..llm.gateway import flush_unrecorded
 from ..services import drafting
 from ..services.store import Store
+from ..tenancy import LOCAL, current_user
 
 type Gate1Action = Literal["approve", "snooze", "reject"]
 type Gate2Action = Literal["approve", "request_changes", "discard"]
@@ -48,7 +49,10 @@ class AppState(BaseModel):
 
 
 def thread_id(job_id: str) -> str:
-    return f"job:{job_id}"
+    # The local account keeps the ids its threads were saved under, so a pack waiting at Gate 2
+    # survives this change. Other accounts get their own thread for the same job (M2).
+    account = current_user()
+    return f"job:{job_id}" if account == LOCAL else f"job:{account}:{job_id}"
 
 
 def config_for(job_id: str) -> dict[str, Any]:
@@ -288,6 +292,18 @@ async def _record_failure(job_id: str, exc: BaseException) -> None:
 
 
 async def resume_unfinished() -> int:
+    """REL-03, for every account: each one's stopped drafts are picked up (M2)."""
+    from ..services.accounts import account_ids
+    from ..tenancy import acting_for
+
+    resumed = 0
+    for account in account_ids():
+        with acting_for(account):
+            resumed += await _resume_account()
+    return resumed
+
+
+async def _resume_account() -> int:
     """REL-03: on startup, pick up threads that stopped mid-run.
 
     A thread with pending `next` nodes and no interrupt was interrupted by a crash, not by a

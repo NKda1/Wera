@@ -2,7 +2,7 @@
 name = "wera-agent"
 version = "0.1.0"
 description = "WERA agent service: data, scoring, LangGraph gates and intake behind the web app."
-license = "MIT"
+license = "AGPL-3.0-only"
 requires-python = ">=3.12"
 dependencies = [
   "alembic==1.20.0",

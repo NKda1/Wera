@@ -12,11 +12,11 @@
 create extension if not exists vector;
 
 CREATE TABLE IF NOT EXISTS contact (
-	id SERIAL NOT NULL,
+	user_id VARCHAR(64) NOT NULL,
 	email VARCHAR(320) NOT NULL,
 	phone VARCHAR(64),
 	address TEXT,
-	PRIMARY KEY (id)
+	PRIMARY KEY (user_id)
 );
 
 CREATE TABLE IF NOT EXISTS crawl_cache (
@@ -32,6 +32,7 @@ CREATE INDEX IF NOT EXISTS ix_crawl_cache_kind ON crawl_cache (kind);
 
 CREATE TABLE IF NOT EXISTS decisions (
 	id SERIAL NOT NULL,
+	user_id VARCHAR(64) NOT NULL,
 	job_id VARCHAR(64) NOT NULL,
 	gate INTEGER NOT NULL,
 	decision VARCHAR(32) NOT NULL,
@@ -44,9 +45,11 @@ CREATE TABLE IF NOT EXISTS decisions (
 	PRIMARY KEY (id)
 );
 CREATE INDEX IF NOT EXISTS ix_decisions_job_id ON decisions (job_id);
+CREATE INDEX IF NOT EXISTS ix_decisions_user_id ON decisions (user_id);
 
 CREATE TABLE IF NOT EXISTS intake_runs (
 	id VARCHAR(64) NOT NULL,
+	user_id VARCHAR(64) NOT NULL,
 	channel VARCHAR(32) NOT NULL,
 	status VARCHAR(16) NOT NULL,
 	started_at VARCHAR(32) NOT NULL,
@@ -72,6 +75,7 @@ CREATE TABLE IF NOT EXISTS intake_runs (
 	PRIMARY KEY (id)
 );
 CREATE INDEX IF NOT EXISTS ix_intake_runs_status ON intake_runs (status);
+CREATE INDEX IF NOT EXISTS ix_intake_runs_user_id ON intake_runs (user_id);
 
 CREATE TABLE IF NOT EXISTS job_signals (
 	key VARCHAR(64) NOT NULL,
@@ -91,6 +95,7 @@ CREATE INDEX IF NOT EXISTS ix_job_signals_job_id ON job_signals (job_id);
 CREATE INDEX IF NOT EXISTS ix_job_signals_seen_at ON job_signals (seen_at);
 
 CREATE TABLE IF NOT EXISTS jobs (
+	user_id VARCHAR(64) NOT NULL,
 	id VARCHAR(64) NOT NULL,
 	dedupe_key VARCHAR(512) NOT NULL,
 	status VARCHAR(32) NOT NULL,
@@ -101,19 +106,21 @@ CREATE TABLE IF NOT EXISTS jobs (
 	snoozed_until VARCHAR(32),
 	data JSONB NOT NULL,
 	questions JSONB NOT NULL,
-	PRIMARY KEY (id),
-	UNIQUE (dedupe_key)
+	PRIMARY KEY (user_id, id),
+	UNIQUE (user_id, dedupe_key)
 );
 CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs (status);
 
 CREATE TABLE IF NOT EXISTS kv (
+	user_id VARCHAR(64) NOT NULL,
 	key VARCHAR(64) NOT NULL,
 	value JSONB NOT NULL,
-	PRIMARY KEY (key)
+	PRIMARY KEY (user_id, key)
 );
 
 CREATE TABLE IF NOT EXISTS llm_calls (
 	id SERIAL NOT NULL,
+	user_id VARCHAR(64) NOT NULL,
 	task VARCHAR(32) NOT NULL,
 	tier VARCHAR(16) NOT NULL,
 	model VARCHAR(128) NOT NULL,
@@ -134,27 +141,30 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 CREATE INDEX IF NOT EXISTS ix_llm_calls_called_at ON llm_calls (called_at);
 CREATE INDEX IF NOT EXISTS ix_llm_calls_task ON llm_calls (task);
 CREATE INDEX IF NOT EXISTS ix_llm_calls_trace_id ON llm_calls (trace_id);
+CREATE INDEX IF NOT EXISTS ix_llm_calls_user_id ON llm_calls (user_id);
 
 CREATE TABLE IF NOT EXISTS master_cv (
+	user_id VARCHAR(64) NOT NULL,
 	version INTEGER NOT NULL,
 	data JSONB NOT NULL,
 	saved_at VARCHAR(32) NOT NULL,
-	PRIMARY KEY (version)
+	PRIMARY KEY (user_id, version)
 );
 
 CREATE TABLE IF NOT EXISTS search_profile (
-	id SERIAL NOT NULL,
+	user_id VARCHAR(64) NOT NULL,
 	data JSONB NOT NULL,
-	PRIMARY KEY (id)
+	PRIMARY KEY (user_id)
 );
 
 CREATE TABLE IF NOT EXISTS settings (
-	id SERIAL NOT NULL,
+	user_id VARCHAR(64) NOT NULL,
 	data JSONB NOT NULL,
-	PRIMARY KEY (id)
+	PRIMARY KEY (user_id)
 );
 
 CREATE TABLE IF NOT EXISTS skill_notes (
+	user_id VARCHAR(64) NOT NULL,
 	term VARCHAR(200) NOT NULL,
 	cv_version INTEGER NOT NULL,
 	kind VARCHAR(16) NOT NULL,
@@ -163,12 +173,21 @@ CREATE TABLE IF NOT EXISTS skill_notes (
 	family_note TEXT,
 	model VARCHAR(128) NOT NULL,
 	created_at VARCHAR(32) NOT NULL,
-	PRIMARY KEY (term, cv_version)
+	PRIMARY KEY (user_id, term, cv_version)
 );
 CREATE INDEX IF NOT EXISTS ix_skill_notes_created_at ON skill_notes (created_at);
 
+CREATE TABLE IF NOT EXISTS users (
+	id VARCHAR(64) NOT NULL,
+	email VARCHAR(320),
+	is_admin BOOLEAN NOT NULL,
+	created_at VARCHAR(32) NOT NULL,
+	PRIMARY KEY (id)
+);
+
 CREATE TABLE IF NOT EXISTS applications (
 	id VARCHAR(80) NOT NULL,
+	user_id VARCHAR(64) NOT NULL,
 	job_id VARCHAR(64) NOT NULL,
 	status VARCHAR(32) NOT NULL,
 	created_at VARCHAR(32) NOT NULL,
@@ -181,12 +200,14 @@ CREATE TABLE IF NOT EXISTS applications (
 	interview_at VARCHAR(32),
 	notes TEXT,
 	PRIMARY KEY (id),
-	FOREIGN KEY(job_id) REFERENCES jobs (id)
+	FOREIGN KEY(user_id, job_id) REFERENCES jobs (user_id, id)
 );
 CREATE INDEX IF NOT EXISTS ix_applications_job_id ON applications (job_id);
 CREATE INDEX IF NOT EXISTS ix_applications_status ON applications (status);
+CREATE INDEX IF NOT EXISTS ix_applications_user_id ON applications (user_id);
 
 CREATE TABLE IF NOT EXISTS fit_reports (
+	user_id VARCHAR(64) NOT NULL,
 	job_id VARCHAR(64) NOT NULL,
 	evidence JSONB NOT NULL,
 	model VARCHAR(128) NOT NULL,
@@ -194,12 +215,13 @@ CREATE TABLE IF NOT EXISTS fit_reports (
 	cv_hash VARCHAR(32),
 	job_hash VARCHAR(32),
 	created_at VARCHAR(32) NOT NULL,
-	PRIMARY KEY (job_id),
-	FOREIGN KEY(job_id) REFERENCES jobs (id) ON DELETE CASCADE
+	PRIMARY KEY (user_id, job_id),
+	FOREIGN KEY(user_id, job_id) REFERENCES jobs (user_id, id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS documents (
 	id SERIAL NOT NULL,
+	user_id VARCHAR(64) NOT NULL,
 	application_id VARCHAR(80) NOT NULL,
 	kind VARCHAR(16) NOT NULL,
 	version INTEGER NOT NULL,
@@ -210,6 +232,7 @@ CREATE TABLE IF NOT EXISTS documents (
 	FOREIGN KEY(application_id) REFERENCES applications (id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS ix_documents_application_id ON documents (application_id);
+CREATE INDEX IF NOT EXISTS ix_documents_user_id ON documents (user_id);
 
 -- ---------------------------------------------------------------------------
 -- MATCH-05: the embedding pre-filter.
@@ -254,6 +277,7 @@ alter table master_cv enable row level security;
 alter table search_profile enable row level security;
 alter table settings enable row level security;
 alter table skill_notes enable row level security;
+alter table users enable row level security;
 alter table applications enable row level security;
 alter table fit_reports enable row level security;
 alter table documents enable row level security;

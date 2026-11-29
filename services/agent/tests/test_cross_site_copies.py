@@ -9,6 +9,7 @@ title whose words are inside another's.
 
 from wera_agent.clock import iso, now_ms
 from wera_agent.db.models import ApplicationRow, JobRow
+from wera_agent.db.session import owned
 from wera_agent.domain import dedupe
 from wera_agent.schemas.jobs import Ats, Job, JobSource, Location
 from wera_agent.services.store import save_job
@@ -83,10 +84,10 @@ class TestSaving:
         store.upsert_jobs([job("job-bebee", BEBEE)])
         stored, new = store.upsert_jobs([job("job-ashby", ASHBY, via="adzuna")])
         assert new == set() and [j.id for j in stored] == ["job-bebee"]
-        row = store.s.get(JobRow, "job-bebee")
+        row = owned(store.s, JobRow, "job-bebee")
         assert row.data["applyUrl"] == ASHBY and row.dedupe_key == dedupe.key_for(stored[0])
         assert {s["detail"] for s in row.data["sources"]} == {"bebee.com", "jobs.ashbyhq.com"}
-        assert row.data["via"] == "adzuna" and store.s.get(JobRow, "job-ashby") is None
+        assert row.data["via"] == "adzuna" and owned(store.s, JobRow, "job-ashby") is None
 
     def test_a_second_opening_on_the_same_site_is_saved(self, store):
         store.upsert_jobs([job("job-1", BUILTIN)])
@@ -101,13 +102,13 @@ class TestTheRepair:
         store.s.flush()
         [found] = [f for f in store.dedupe_saved() if f["company"] == "Abound"]
         assert (found["action"], found["keep"]) == ("would merge", "job-ashby")
-        assert store.s.get(JobRow, "job-bebee").status == "new"  # a dry run changes nothing
+        assert owned(store.s, JobRow, "job-bebee").status == "new"  # a dry run changes nothing
 
         store.dedupe_saved(apply=True)
-        kept = store.s.get(JobRow, "job-ashby")
+        kept = owned(store.s, JobRow, "job-ashby")
         assert len(kept.data["sources"]) == 3
         for copy in ("job-bebee", "job-builtin"):
-            row = store.s.get(JobRow, copy)
+            row = owned(store.s, JobRow, copy)
             assert (row.status, row.data["hiddenReason"]) == (
                 "hidden",
                 "Duplicate: the same job as job-ashby, seen on another site",
@@ -119,9 +120,9 @@ class TestTheRepair:
         store.s.add(ApplicationRow(id="app-x", job_id="job-bebee", status="ready_for_review", created_at=iso(now_ms())))
         store.s.flush()
         store.dedupe_saved(apply=True)
-        kept = store.s.get(JobRow, "job-bebee")
+        kept = owned(store.s, JobRow, "job-bebee")
         assert kept.status == "new" and kept.data["applyUrl"] == ASHBY  # it applies at the employer now
-        assert store.s.get(JobRow, "job-ashby").status == "hidden"
+        assert owned(store.s, JobRow, "job-ashby").status == "hidden"
 
 
 class TestTrackingTags:

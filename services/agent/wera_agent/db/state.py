@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from ..errors import ApiError
 from ..schemas.cv import Contact
 from .models import ContactRow, SettingsRow
+from .session import owned
 
 NOT_SEEDED = "WERA hasn't set up its database yet. Run `wera reset`."
 
@@ -22,7 +23,7 @@ MODELS_CHOSEN = "modelsChosenByUser"
 
 
 def settings_data(session: Session) -> dict[str, Any]:
-    row = session.get(SettingsRow, 1)
+    row = owned(session, SettingsRow)
     if row is None:
         raise ApiError(503, "NOT_SEEDED", NOT_SEEDED)
     return with_model_defaults(row.data)
@@ -62,7 +63,7 @@ def with_model_defaults(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def save_settings_data(session: Session, data: dict[str, Any]) -> None:
-    row = session.get(SettingsRow, 1)
+    row = owned(session, SettingsRow)
     if row is None:
         raise ApiError(503, "NOT_SEEDED", NOT_SEEDED)
     row.data = data
@@ -70,7 +71,7 @@ def save_settings_data(session: Session, data: dict[str, Any]) -> None:
 
 def contact(session: Session) -> Contact:
     """CV-06: stored apart from the CV. Read here only to redact it (PRIV-01) or export it."""
-    row = session.get(ContactRow, 1)
+    row = owned(session, ContactRow)
     if row is None:
         raise ApiError(503, "NOT_SEEDED", NOT_SEEDED)
     return Contact(email=row.email, phone=row.phone, address=row.address)

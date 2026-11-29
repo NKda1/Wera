@@ -20,18 +20,33 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _run_on(conn) -> None:  # noqa: ANN001 — an Alembic connection
+    # SQLite ignores `PRAGMA foreign_keys` inside a transaction, so it is switched off before the
+    # migrations open one, and back on after. Migration 0020 rebuilds tables that other tables
+    # reference, and a DROP with enforcement on would cascade into them (see that file).
+    sqlite = conn.dialect.name == "sqlite"
+    if sqlite:
+        # Committed straight away: the pragma must not leave a transaction open, or Alembic's own
+        # transaction would see one already open and never commit its migrations.
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.commit()
+    context.configure(connection=conn, target_metadata=target_metadata, render_as_batch=True)
+    with context.begin_transaction():
+        context.run_migrations()
+    if sqlite:
+        conn.commit()
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+        conn.commit()
+
+
 def run_migrations_online() -> None:
     connection = config.attributes.get("connection")
     if connection is not None:
-        context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True)
-        with context.begin_transaction():
-            context.run_migrations()
+        _run_on(connection)
         return
     engine = make_engine(_url())
     with engine.connect() as conn:
-        context.configure(connection=conn, target_metadata=target_metadata, render_as_batch=True)
-        with context.begin_transaction():
-            context.run_migrations()
+        _run_on(conn)
     engine.dispose()
 
 

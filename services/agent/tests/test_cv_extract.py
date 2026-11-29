@@ -359,3 +359,70 @@ class TestTheParsePath:
 
         with pytest.raises(ApiError):
             store.parse_cv_text("   ")
+
+
+# A UK law graduate's CV, as its text comes out of the PDF. Its roles sit under "LEGAL EXPERIENCE",
+# a heading with a word of its own in front, which was read as a continuation of Education: the
+# three jobs became degrees, and the skills went missing with them.
+LAW_CV = """\
+ELEANOR VANCE
+London, United Kingdom | +44 (0) 7700 900412 | eleanor.vance@example.co.uk | linkedin.com/in/eleanor-vancelaw
+PERSONAL STATEMENT
+Detail-oriented UK Law Graduate (LLB First Class Honours) currently completing an LLM in Corporate & Commercial Law while preparing to sit the Solicitors Qualifying Examination (SQE1). Brings one year of hands-on corporate law firm experience supporting M&A transactions, due diligence exercises, and commercial contract reviews.
+EDUCATION & PROFESSIONAL QUALIFICATIONS
+LLM in Corporate & Commercial Law — University College London (UCL), London Sept 2025 – Present
+Current Grade Average: Distinction (74%). Key modules: Mergers & Acquisitions, International Commercial Arbitration, Corporate Finance, and Governance & Compliance.
+LLB (Hons) Law (Qualifying Law Degree) — University of Bristol, Bristol Sept 2021 – June 2024
+Achieved First Class Honours (72%). Awarded the Faculty Prize for Commercial Law (78%) and Distinction in Company Law (75%).
+LEGAL EXPERIENCE
+Corporate Paralegal / Legal Assistant — Ashford & Mercer LLP (City Corporate Practice), London July 2024 – Aug 2025
+• Assisted fee-earners across 12 mid-market M&A and private equity transactions valued between £5m and £45m.
+• Drafted and proofread ancillary transaction documents, including board minutes and shareholder resolutions.
+Pro Bono Student Legal Advisor — University of Bristol Law Clinic, Bristol Oct 2023 – May 2024
+• Conducted initial client interviews for local start-ups and social enterprises.
+Summer Vacation Scheme Student — Vanguard Commercial Law LLP, Birmingham June 2023 (2 Weeks)
+• Completed seat rotations in Corporate Finance and Commercial Dispute Resolution.
+POSITIONS OF RESPONSIBILITY & EXTRA-CURRICULAR
+Commercial Awareness Officer — University of Bristol Law Society Sept 2022 – June 2023
+• Organised weekly commercial briefings and hosted panel workshops with City solicitors.
+KEY SKILLS & COMPETENCIES
+Legal & Technical: Corporate Due Diligence, Document Drafting & Proofreading, Companies House Filings, Completion Management.
+Software & Languages: Microsoft Office Suite (Advanced Word Track Changes, Excel, PowerPoint), iManage DMS; English (Native), French (Conversational).
+"""
+
+
+class TestHeadingsWithAWordOfTheirOwn:
+    def test_a_heading_with_a_word_in_front_is_still_a_heading(self):
+        assert cv_extract._heading("LEGAL EXPERIENCE") == "experience"
+        assert cv_extract._heading("KEY SKILLS & COMPETENCIES") == "skills"
+        assert cv_extract._heading("POSITIONS OF RESPONSIBILITY & EXTRA-CURRICULAR") == "interests"
+
+    def test_a_long_line_that_mentions_experience_is_not_a_heading(self):
+        assert cv_extract._heading("Gained a great deal of practical hands on experience") is None
+
+    def test_a_single_month_is_the_date_of_a_short_placement(self):
+        text = CLEAN.replace(
+            "Teaching Assistant, University of Leeds\nOct 2024 – May 2025",
+            "Summer Vacation Scheme Student — Vanguard Commercial Law LLP, Birmingham June 2023 (2 Weeks)",
+        )
+        roles = read(text).cv.experience
+        placement = next(role for role in roles if role.org.startswith("Vanguard"))
+        assert (placement.title, placement.start, placement.end) == ("Summer Vacation Scheme Student", "June 2023", "June 2023")
+
+    def test_a_bare_year_at_the_end_of_a_sentence_is_not_a_date(self):
+        assert cv_extract.SINGLE_DATE.search("Built the reporting pipeline that shipped in 2024") is None
+
+
+class TestTheLawGraduateCv:
+    def test_all_three_roles_are_read_as_jobs_and_not_as_degrees(self):
+        result = read(LAW_CV)
+        assert result.decline is None
+        assert [role.org for role in result.cv.experience] == [
+            "Ashford & Mercer LLP (City Corporate Practice)",
+            "University of Bristol Law Clinic",
+            "Vanguard Commercial Law LLP",
+        ]
+        assert [entry.institution for entry in result.cv.education] == ["University College London (UCL)", "University of Bristol"]
+
+    def test_the_skills_under_their_heading_are_kept(self):
+        assert {"Corporate Due Diligence", "Completion Management"} <= set(read(LAW_CV).cv.skills)

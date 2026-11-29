@@ -22,6 +22,7 @@ import type {
   SuggestionList,
   UpskillsReport,
 } from "../types";
+import { requireAccountIfHosted } from "./account";
 import { agentConfig } from "./env";
 import { ApiError } from "./http";
 
@@ -56,11 +57,15 @@ function timeoutFor(path: string): number {
 async function call(path: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}): Promise<Response> {
   const { url, token } = agentConfig();
   if (!token) throw new ApiError(503, "AGENT_NOT_CONFIGURED", "AGENT_TOKEN isn't set on the web server. Start WERA with `pnpm dev`.");
+  // Hosted: the signed-in account, which the agent believes only because this request carries its
+  // service token. Self-hosted: no account is named, and the agent answers for the local one.
+  const account = await requireAccountIfHosted();
   try {
     return await fetch(`${url}${path}`, {
       method: init.method ?? "GET",
       headers: {
         authorization: `Bearer ${token}`,
+        ...(account ? { "x-wera-user": account.id, ...(account.email ? { "x-wera-email": account.email } : {}) } : {}),
         ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
         ...init.headers,
       },

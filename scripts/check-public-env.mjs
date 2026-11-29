@@ -6,7 +6,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const BAD = /\bNEXT_PUBLIC_[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*/g;
+// A publishable key is public by design (Supabase's browser key), so it is the one KEY that may be prefixed.
+const BAD = /\bNEXT_PUBLIC_(?![A-Z0-9_]*PUBLISHABLE_KEY\b)[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*/g;
 const SELF = "scripts/check-public-env.mjs";
 
 const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { encoding: "utf8" })

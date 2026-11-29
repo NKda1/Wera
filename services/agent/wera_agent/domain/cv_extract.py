@@ -44,7 +44,8 @@ HEADINGS: dict[str, tuple[str, ...]] = {
     "links": ("links", "contact", "details", "personal details"),
     "interests": (
         "interests", "hobbies", "references", "awards", "certifications", "publications",
-        "honours", "honors", "achievements", "activities", "extracurricular", "volunteering",
+        "honours", "honors", "achievements", "activities", "extracurricular", "extra curricular",
+        "volunteering", "positions responsibility",
     ),
 }  # fmt: skip
 
@@ -54,6 +55,8 @@ _JOINERS = frozenset({"and", "or", "of", "the"})
 
 # Long enough for "Professional Experience (most recent first)", short enough to exclude prose.
 MAX_HEADING_CHARS = 48
+# How many words a heading can have, once the joining words are taken out: "Key Skills & Competencies".
+MAX_HEADING_WORDS = 4
 
 BULLET = re.compile(r"^\s*[•·▪●■⁃∙*+–—-]\s+")
 
@@ -61,6 +64,9 @@ _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
 _POINT = rf"(?:{_MONTH}\s+\d{{4}}|\d{{1,2}}[/.]\d{{4}}|\d{{4}}-\d{{1,2}}|\d{{4}})"
 _OPEN = r"(?:present|current|now|ongoing|to date|date)"
 DATE_RANGE = re.compile(rf"(?i)(?P<start>{_POINT})\s*(?:–|—|-|−|to|until|→)\s*(?P<end>{_OPEN}|{_POINT})")
+# A header with one month for its date, not a range: a short placement ("June 2023 (2 Weeks)"). Only a
+# month and a year at the end of the line count, so a sentence ending in a bare year does not.
+SINGLE_DATE = re.compile(rf"(?i)(?:^|[\s,|–—-])(?P<date>{_MONTH}\s+\d{{4}})(?:\s*\([^)]*\))?\s*$")
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 # Loose on purpose: this is used to *remove* a phone number, and a missed one would travel.
@@ -137,6 +143,16 @@ def _heading(line: str) -> str | None:
             vocabulary = {word for name in names for word in name.split()}
             if all(word in vocabulary for word in words):
                 return section
+    # A short line that starts or ends with a section's own words is that heading, with a word of its
+    # own in front: "Legal Experience", "Key Skills & Competencies". Missed, the section's roles fell
+    # into whatever section came before (a law CV's jobs read as degrees). A longer line is prose or
+    # an entry, and is left alone.
+    if words and len(words) <= MAX_HEADING_WORDS:
+        for section, names in HEADINGS.items():
+            for name in names:
+                phrase = name.split()
+                if words[: len(phrase)] == phrase or words[-len(phrase) :] == phrase:
+                    return section
     return None
 
 
@@ -317,7 +333,7 @@ def _entries(lines: list[str], ambiguous: list[str], *, project: bool = False, d
             line, text = body[index]
             if BULLET.match(line):
                 return False
-            if DATE_RANGE.search(text):
+            if DATE_RANGE.search(text) or SINGLE_DATE.search(text):
                 return True
         return False
 
@@ -384,6 +400,14 @@ def _entries(lines: list[str], ambiguous: list[str], *, project: bool = False, d
                 " ".join([*pending, DATE_RANGE.sub("", text).strip(" ,;|–—-")]).strip(),
                 found.group("start"),
                 found.group("end"),
+            )
+            pending = []
+            continue
+        if single := SINGLE_DATE.search(text):
+            add_entry(
+                " ".join([*pending, text[: single.start()].strip(" ,;|–—-")]).strip(),
+                single.group("date"),
+                single.group("date"),
             )
             pending = []
             continue

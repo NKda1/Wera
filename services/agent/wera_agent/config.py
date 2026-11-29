@@ -578,18 +578,10 @@ class WeraConfig(BaseModel):
     ats_threshold: float = 0.75
     weekly_budget_usd: float = 5
     cv_pages: int = 1
-    # Whether saving a CV wipes everything downstream of it (CV-08). See
-    # `Store.reset_job_world` for what "downstream" means and why the default is off.
-    #
-    # **This is a single-user testing setting and it must be off before accounts exist.** It is a
-    # flag rather than plain code in `put_cv` for exactly that reason: with real users, someone
-    # correcting a typo in their CV must not lose their applications, and the line that would
-    # cause it should be one a reader can find and switch off rather than a behaviour buried in
-    # a save path.
-    reset_on_cv_upload: bool = False
     # SRCH-27: whether Settings offers "Clear jobs", which deletes every job, application and pack
-    # on demand (`Store.clear_jobs`). Off unless the config turns it on. **A testing control,
-    # like `reset_on_cv_upload`, and it must be off before accounts exist.**
+    # on demand (`Store.clear_jobs`), and whether a person may start fresh on a new CV upload.
+    # Off unless the config turns it on. **A testing control, and it must be off before accounts
+    # exist** (see Phase 3 M1: admin-only once accounts do).
     allow_clear_jobs: bool = False
     # How much of a job posting the prompts that *write* may see. The ad's first part is the job;
     # the rest is benefits, boilerplate and legal. `prefilter.job_text` has always capped at

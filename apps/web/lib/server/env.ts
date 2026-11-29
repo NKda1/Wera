@@ -10,3 +10,24 @@ export function agentConfig(): { url: string; token: string | null } {
     token: process.env.AGENT_TOKEN?.trim() || null,
   };
 }
+
+// Hosted WERA: people sign in with Supabase and the agent serves each account its own data
+// (Phase 3, M2). Off by default, so a self-hosted install and the demo never ask anyone to sign in.
+export function hostedMode(): boolean {
+  return process.env.WERA_HOSTED?.trim().toLowerCase() === "true";
+}
+
+// The project's URL and publishable key. Both are public by design (the browser needs them), and the
+// signed-in person's session is what gates access, not these values. The service-role key is never
+// read here.
+export function supabaseConfig(): { url: string; key: string } {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
+  if (!url || !key) throw new Error("Supabase isn't configured: set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY.");
+  return { url, key };
+}
+
+// Where the sign-in link sends people back to: this app's own address, as the browser reaches it.
+export function publicUrl(): string {
+  return (process.env.WERA_PUBLIC_URL?.trim() || "http://localhost:3000").replace(/\/+$/, "");
+}

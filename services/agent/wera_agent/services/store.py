@@ -13,6 +13,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime
+from functools import partial
 from typing import Any
 from urllib.parse import urlparse
 
@@ -39,6 +40,7 @@ from ..db.models import (
     MasterCvRow,
     ProfileRow,
 )
+from ..db.session import account_of, owned
 from ..domain import cv_build, cv_extract, dedupe, description, filters
 from ..domain.applications import ALLOWED
 from ..domain.cv_profile import build_profile
@@ -109,7 +111,9 @@ from ..settings import get_settings, llm_provider_name
 from ..sources import normalise
 from ..sources.ats_feeds import careers_url
 from ..sources.harvest import BATCH
+from ..tenancy import PLATFORM, acting_for
 from . import learning, providers
+from .accounts import is_admin
 from .demo_data import DAY, MIN, first_run_seeds, fixture, seed_to_job
 
 # The order the graph drafts a pack in, which the review screen shows as progress (PERF-03).
@@ -167,15 +171,31 @@ FULL_AD_LOOKUP_KEY = "full_ad_lookup:"
 FROM_SUMMARY_KEY = "from_summary:"
 
 
+
+async def _as_account(account: str, make: Callable[[], Any]) -> Any:
+    """Run a deferred coroutine as the account that queued it (see `Store.defer`)."""
+    with acting_for(account):
+        return await make()
+
+# The id counter is shared by every account: application ids are built from it, and two accounts
+# drafting the same job must not get the same id. So it lives under the platform's own owner.
+PLATFORM_KEYS = frozenset({"counter"})
+
+
+def _kv_owner(session: Session, key: str) -> str:
+    return PLATFORM if key in PLATFORM_KEYS else account_of(session)
+
+
 def get_kv(session: Session, key: str, default: Any = None) -> Any:
-    row = session.get(KvRow, key)
+    row = session.get(KvRow, (_kv_owner(session, key), key))
     return default if row is None else row.value
 
 
 def set_kv(session: Session, key: str, value: Any) -> None:
-    row = session.get(KvRow, key)
+    owner = _kv_owner(session, key)
+    row = session.get(KvRow, (owner, key))
     if row is None:
-        session.add(KvRow(key=key, value=value))
+        session.add(KvRow(user_id=owner, key=key, value=value))
     else:
         row.value = value
 
@@ -219,7 +239,7 @@ def save_job(
     row without it is a score WERA can't tell is stale. `cv_hash` (`fit.scoring_fingerprint`) is
     the better key when the caller has the CV; without it the version is the key.
     """
-    row = session.get(JobRow, job.id)
+    row = owned(session, JobRow, job.id)
     if row is None:
         row = JobRow(id=job.id, questions=questions or [])
         session.add(row)
@@ -241,7 +261,7 @@ def save_job(
         # score that arrived through here (the demo seed, a manual import) missed the cache and
         # was paid for again on the next pass. It also made the row unreadable to the staleness
         # check, which compares the same three things.
-        fit = session.get(FitReportRow, job.id)
+        fit = owned(session, FitReportRow, job.id)
         data = evidence.model_dump(mode="json")
         # A seeded or imported score is taken as today's rubric, like the CV version it is given.
         data["rubric"] = data.get("rubric") or RUBRIC
@@ -353,6 +373,11 @@ class Store:
         # Work to start once this unit of work is committed; see wera_agent/tasks.py.
         self.deferred: list[tuple[Callable[[], Any], str]] = []
 
+    @property
+    def account(self) -> str:
+        """The account this store works for (its session's)."""
+        return account_of(self.s)
+
     def defer(self, make: Callable[[], Any], *, name: str) -> None:
         """Run this after the transaction closes, not inside it.
 
@@ -362,7 +387,9 @@ class Store:
         left one un-awaited, which Python reports as a warning and which is a dropped task
         wearing a warning's clothes.
         """
-        self.deferred.append((make, name))
+        # The work runs later, on the event loop, where the request's account is no longer set. So the
+        # account is captured here and restored around the work.
+        self.deferred.append((partial(_as_account, self.account, make), name))
 
     # ---- loading ----
 
@@ -387,7 +414,7 @@ class Store:
         """The one profile row. `seed()` creates it for real and demo databases alike, so its
         absence means an un-seeded or hand-edited database — which is worth saying out loud
         rather than raising `AttributeError` from somewhere three screens away."""
-        row = self.s.get(ProfileRow, 1)
+        row = owned(self.s, ProfileRow)
         if row is None:
             raise ApiError(500, "NOT_SEEDED", "This database has no search profile. Run `wera reset` to rebuild it.")
         return row
@@ -399,7 +426,7 @@ class Store:
         return current_view(Job.model_validate(row.data))
 
     def _job_row(self, job_id: str) -> JobRow:
-        row = self.s.get(JobRow, job_id)
+        row = owned(self.s, JobRow, job_id)
         if row is None:
             raise ApiError(404, "NOT_FOUND", "That job doesn't exist.")
         return row
@@ -425,11 +452,11 @@ class Store:
         """
         from ..nodes.fit import with_posted_keywords
 
-        row = self.s.get(FitReportRow, job_id)
+        row = owned(self.s, FitReportRow, job_id)
         if row is None:
             return None
         evidence = FitEvidence.model_validate(row.evidence)
-        job = self.s.get(JobRow, job_id)
+        job = owned(self.s, JobRow, job_id)
         return with_posted_keywords(evidence, self._job(job)) if job is not None else evidence
 
     def scoring_model(self) -> str:
@@ -448,7 +475,7 @@ class Store:
         """
         from ..nodes.fit import current_rubric, job_hash
 
-        row = self.s.get(FitReportRow, job.id)
+        row = owned(self.s, FitReportRow, job.id)
         if row is None:
             return False
         # The scoring fingerprint when the score has one (18 Nov): a save that changed nothing the
@@ -760,7 +787,7 @@ class Store:
         if not self.awaiting_score() and not self.s.scalar(select(func.count()).select_from(FitReportRow)):
             return 0
         waiting = self.jobs_needing_score(cv_version=self.cv().version, model=self.scoring_model())
-        return sum(1 for j in waiting if self.s.get(FitReportRow, j.id) is not None)
+        return sum(1 for j in waiting if owned(self.s, FitReportRow, j.id) is not None)
 
     def scored_today(self) -> int:
         """How many jobs reached the scoring tier in the last 24 hours (MATCH-05).
@@ -898,7 +925,7 @@ class Store:
     def _unread_preview(self, job: Job) -> bool:
         """A job that is a preview nobody has read: ranked as one and never scored. What a snoozed
         preview wakes as, and what a decision on one has to read first."""
-        return job.preview_match is not None and self.s.get(FitReportRow, job.id) is None
+        return job.preview_match is not None and owned(self.s, FitReportRow, job.id) is None
 
     def save_previews(self, jobs: list[Job], *, run_ids: dict[str, str] | None = None) -> int:
         """A search's previews (`normalise.from_lead`), after the hard filters. Returns how many
@@ -1106,7 +1133,7 @@ class Store:
 
     def get_job_status(self, job_id: str) -> str | None:
         """A job's status, or None for no such job — read from the column, without building it."""
-        row = self.s.get(JobRow, job_id)
+        row = owned(self.s, JobRow, job_id)
         return row.status if row is not None else None
 
     def mark_seen(self, job_id: str) -> None:
@@ -1346,7 +1373,7 @@ class Store:
         logfire.info("Gate 1 {action} on {job_id}", action=d.action, job_id=job_id, job_status=job.status)
         GATE1_DECISIONS.add(1, {"action": d.action})
         # A preview snoozed or rejected unread (21 Nov) has no fit to report: the job as it is.
-        return self.scored(job) if self.s.get(FitReportRow, job.id) is not None else job
+        return self.scored(job) if owned(self.s, FitReportRow, job.id) is not None else job
 
     # ---- summary-only jobs (23 Nov, MATCH-04) ----
 
@@ -1474,7 +1501,7 @@ class Store:
             return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
 
         for app in self.s.scalars(select(ApplicationRow).where(ApplicationRow.status != "discarded")).all():
-            other_row = self.s.get(JobRow, app.job_id)
+            other_row = owned(self.s, JobRow, app.job_id)
             if other_row is None:
                 continue
             if other_row.dedupe_key == job.dedupe_key:
@@ -1784,7 +1811,7 @@ class Store:
         for job_id, total in totals:
             if total >= bar or job_id in unhidden:
                 continue
-            row = self.s.get(JobRow, job_id)
+            row = owned(self.s, JobRow, job_id)
             if row is None or row.status != "new":
                 continue
             job = self._job(row)
@@ -1858,7 +1885,7 @@ class Store:
         `hidden_reason` or the fit, so the job keeps its place on the shortlist and the screen
         says when it was last confirmed. Inconclusive is not evidence of withdrawal.
         """
-        row = self.s.get(JobRow, job_id)
+        row = owned(self.s, JobRow, job_id)
         if row is None:
             return
         job = self._job(row)
@@ -1907,7 +1934,7 @@ class Store:
         already in flight keeps its job."""
         closed = 0
         for job_id in job_ids:
-            row = self.s.get(JobRow, job_id)
+            row = owned(self.s, JobRow, job_id)
             if row is None or row.status in ("in_application", "closed", "archived"):
                 continue
             job = self._job(row)
@@ -1955,8 +1982,8 @@ class Store:
             by_company.setdefault(dedupe.employer_key(company, title), []).append((job_id, dedupe.bare_title(company, title)))
         for job in jobs:
             existing = (
-                self.s.get(JobRow, job.id)
-                or (self.s.get(JobRow, by_key[job.dedupe_key]) if job.dedupe_key in by_key else None)
+                owned(self.s, JobRow, job.id)
+                or (owned(self.s, JobRow, by_key[job.dedupe_key]) if job.dedupe_key in by_key else None)
                 or self._copy_of(job, by_company)
             )
             if existing is None:
@@ -2020,7 +2047,7 @@ class Store:
         for job_id, title in by_company.get(dedupe.employer_key(job.company, job.title), []):
             if dedupe.title_similarity_sorted(title, dedupe.bare_title(job.company, job.title)) < dedupe.COPY_TITLE:
                 continue
-            row = self.s.get(JobRow, job_id)
+            row = owned(self.s, JobRow, job_id)
             if row is not None and dedupe.is_copy_elsewhere(self._job(row), job):
                 logfire.info(
                     "{title} at {company} is a copy of a saved job, from another site; merged",
@@ -3029,11 +3056,10 @@ class Store:
     def clear_jobs(self) -> JobsCleared:
         """SRCH-27: the testing control — every job and everything built on one, gone, so the next
         search starts from an empty screen. The same operation a CV upload runs when
-        `reset_on_cv_upload` is on (`reset_job_world`), on demand.
+        a person starts fresh on a new CV (`reset_job_world`), or on demand.
 
         Refused unless `allow_clear_jobs` is set. **That setting is for single-user testing and must
-        be off before accounts exist**, for the reason `reset_on_cv_upload` must: someone else's
-        applications are not a test fixture.
+        be off before accounts exist**: someone else's applications are not a test fixture.
         """
         self._assert_clear_allowed()
         counts = self.reset_job_world(reason="Clear jobs")
@@ -3406,11 +3432,15 @@ class Store:
     def _assert_clear_allowed(self) -> None:
         if not wera().allow_clear_jobs:
             raise ApiError(403, "CLEAR_JOBS_OFF", "Clearing jobs is turned off (allow_clear_jobs in config/wera.yaml).")
+        # M2: clearing deletes the account's whole shortlist, so only an admin may; an ordinary
+        # account never gets it, however the config is set.
+        if not is_admin(self.s):
+            raise ApiError(403, "NOT_ADMIN", "Only an admin can clear jobs.")
 
     def reset_job_world(self, *, reason: str = "a new CV") -> dict[str, int]:
         """Delete every job, score, decision, application and pack, and the crawl cache with them.
 
-        What `reset_on_cv_upload` does when it is on, and the operation that makes "upload a CV
+        What starting fresh on a new CV does, and the operation that makes "upload a CV
         and see how the whole service handles it" repeatable. Returns a row count per table so
         the caller can say what it removed rather than clearing someone's work silently.
 
@@ -3487,12 +3517,13 @@ class Store:
         spend money on fixtures and race the thing being measured.
 
         **An edit never deletes anything** (18 Nov). `replace` is a new CV from an upload or import;
-        only then may the person choose to start fresh (`fresh`; `reset_on_cv_upload` is the
-        default choice), and starting fresh needs `allow_clear_jobs`. On 18 Nov a skill-level edit
-        cleared every job, score and pack, because the reset ran on every save.
+        only then may the person choose to start fresh. Starting fresh is an explicit `fresh=True`
+        from that person, and it needs `allow_clear_jobs`. Anything else keeps the jobs and re-scores
+        them (CV-08). The default is keep: a config flag once made it a global choice, which is
+        not a choice an account can make for someone else.
         """
-        start_fresh = replace and (wera().reset_on_cv_upload if fresh is None else fresh)
-        if replace and fresh and not wera().allow_clear_jobs:
+        start_fresh = replace and bool(fresh)
+        if start_fresh and not wera().allow_clear_jobs:
             raise ApiError(403, "CLEAR_JOBS_OFF", "Starting fresh is turned off (allow_clear_jobs in config/wera.yaml).")
         ids = [
             *([cv.summary.id] if cv.summary else []),
@@ -3618,7 +3649,7 @@ class Store:
         return state.contact(self.s)
 
     def put_contact(self, contact: Contact) -> Contact:
-        row = self.s.get(ContactRow, 1)
+        row = owned(self.s, ContactRow)
         if row is None:  # same reasoning as `_profile_row`
             raise ApiError(500, "NOT_SEEDED", "This database has no contact row. Run `wera reset` to rebuild it.")
         row.email, row.phone, row.address = contact.email, contact.phone, contact.address

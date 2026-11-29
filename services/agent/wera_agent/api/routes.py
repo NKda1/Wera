@@ -52,6 +52,7 @@ from ..schemas.runs import Estimate, IntakeRun, RunIds
 from ..schemas.settings import SettingsPatch, SettingsResponse
 from ..schemas.strategy import TargetMatrix
 from ..schemas.upskills import UpskillsReport, UpskillsVersion
+from ..services.accounts import ensure_account
 from ..services.store import Store
 
 # Aliased: this module already has a `get_settings` *route*, which would shadow it.
@@ -67,10 +68,16 @@ CHANNELS = ["board_search", "email_alert", "watchlist"]
 STATUSES = ["new", "shortlisted", "in_application", "snoozed", "rejected", "closed", "archived"]
 
 
-def store() -> Iterator[Store]:
+def store(request: Request) -> Iterator[Store]:
     deferred: list[tuple[Any, str]] = []
     try:
-        with transaction() as session:
+        account = request.state.account
+        # The account's row is created in its own transaction, so a request that then fails (a
+        # missing CV, say) cannot roll the new account back with it (M2).
+        with transaction(account) as session:
+            ensure_account(session, account, email=request.state.email if hasattr(request.state, "email") else None)
+        # The session is the request's account's (set by the middleware, `main.create_app`).
+        with transaction(account) as session:
             s = Store(session)
             deferred = s.deferred
             yield s

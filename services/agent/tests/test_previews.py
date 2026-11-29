@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 
 from wera_agent.config import wera
 from wera_agent.db.models import FitReportRow, JobRow, LlmCallRow
-from wera_agent.db.session import transaction
+from wera_agent.db.session import owned, transaction
 from wera_agent.domain import scoring
 from wera_agent.graphs import recheck, search_pipeline
 from wera_agent.nodes import fit, strategist
@@ -131,7 +131,7 @@ class TestSavingPreviews:
             "GB",
         )
         assert normalise.is_tracked_link(first.apply_url)  # stored for the person, never fetched
-        assert store.s.get(FitReportRow, first.id) is None and calls() == before
+        assert owned(store.s, FitReportRow, first.id) is None and calls() == before
 
     def test_a_scheme_an_excluded_word_or_a_level_above_is_never_a_preview(self, store):
         jobs = [
@@ -277,16 +277,16 @@ class TestShortlistingReadsFirst:
     def test_snoozing_a_preview_needs_no_read_and_it_wakes_a_preview(self, store, live):
         mock, scored = live
         lookup = serper_finds(mock, ORIGINAL)
-        row = store.s.get(JobRow, LARKSPUR)
+        row = owned(store.s, JobRow, LARKSPUR)
         job = store._job(row)
         job.status, job.snoozed_until = "snoozed", "2000-01-01T00:00:00.000Z"
         from wera_agent.services.store import save_job
 
         save_job(store.s, job)
         store.settle()
-        assert store.s.get(JobRow, LARKSPUR).status == "preview"
+        assert owned(store.s, JobRow, LARKSPUR).status == "preview"
         store.decide(LARKSPUR, DecisionIn(action="reject", reason_code="not_my_field"))
-        assert store.s.get(JobRow, LARKSPUR).status == "rejected"
+        assert owned(store.s, JobRow, LARKSPUR).status == "rejected"
         assert lookup.call_count == 0 and scored == []
 
 
@@ -432,7 +432,7 @@ class TestHuntedLinksArePreviews:
         assert api.code("POST", f"/jobs/{job.id}/read") == "PREVIEW_UNREADABLE"
         assert lookup.call_count == 0 and scored == []
         with transaction() as session:
-            assert session.get(JobRow, job.id).status == "preview"
+            assert owned(session, JobRow, job.id).status == "preview"
 
 
 class TestAShortSearchReadsItsPreviews:
@@ -523,7 +523,7 @@ class TestAShortSearchReadsItsPreviews:
                 assert job.status == "new" and job.description_status == "partial", job_id
                 assert job.fit.rough_only and job.fit.total <= scoring.ROUGH_CAP, job_id
             for job_id in (possible.id, "job-preview-saltire", "job-preview-brackenbury"):
-                assert session.get(JobRow, job_id).status == "preview", job_id
+                assert owned(session, JobRow, job_id).status == "preview", job_id
         assert out.previews_read == 3 and good <= out.new_ids
         assert any("short of 8: read 1 preview in full (1 had their original), 2 scored on their summary (no lookups left)" in n for n in notes), notes  # fmt: skip
 
@@ -563,7 +563,7 @@ class TestOutOfLookupsWithinItsSourcesFloor:
                 assert job.status == "new" and job.description_status == "partial", job_id
                 assert job.fit.rough_only, job_id
             # Adzuna's second Good lead is past its floor: it waits, unread and unscored.
-            assert session.get(JobRow, second.id).status == "preview"
+            assert owned(session, JobRow, second.id).status == "preview"
         assert out.previews_read == 3
         assert any("2 scored on their summary (no lookups left)" in n for n in notes), notes
 
@@ -793,7 +793,7 @@ class TestAReadPreviewIsFoundByItsSearch:
             for job_id in listed:
                 job = store.get_job(job_id)
                 assert job.status == "new" and job.found_by.run_id == "run-now" and job.seen_at is None, job_id
-            assert session.get(JobRow, low).status == "hidden"
+            assert owned(session, JobRow, low).status == "hidden"
         line = next(n for n in notes if "short of 8" in n)
         assert line == "4 added to your list, 1 under your bar · short of 8: read 5 previews in full (0 had their original)"
         assert any(n.startswith("4 added to your list, 1 under your bar · read 5 postings") for n in notes), notes

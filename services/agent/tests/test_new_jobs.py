@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from wera_agent.clock import iso, now_ms
 from wera_agent.db.models import ApplicationRow, IntakeRunRow, JobRow, LlmCallRow
-from wera_agent.db.session import transaction
+from wera_agent.db.session import owned, transaction
 from wera_agent.schemas.jobs import Ats, Job, JobSource, Location
 from wera_agent.services import store as store_module
 from wera_agent.services.store import Store
@@ -171,7 +171,7 @@ class TestAuditListings:
         store.s.flush()
         found = [f for f in store.audit_listings(apply=True) if f["id"] == "job-new"]
         assert found[0]["action"] == "flagged: has an application"
-        assert store.s.get(JobRow, "job-new").status == "new"
+        assert owned(store.s, JobRow, "job-new").status == "new"
 
 
 class TestRefilter:

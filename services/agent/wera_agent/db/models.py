@@ -6,11 +6,28 @@ Pydantic model round-trips through one `data` column without a migration per fie
 
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text, TypeDecorator, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Float,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    String,
+    Text,
+    TypeDecorator,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from ..clock import iso, parse_ms
+from ..tenancy import current_user
+
+
+# Who owns a row. Filled from the acting account on insert (`current_user`), so no caller passes it.
+def _owner() -> str:
+    return current_user()
 
 
 def _without_nul(value: Any) -> Any:
@@ -60,10 +77,21 @@ class Base(DeclarativeBase):
     type_annotation_map = {dict[str, Any]: Json, list[Any]: Json}
 
 
+class UserRow(Base):
+    """An account (Phase 3 M2). Self-hosted WERA has one, `local`, and it is the admin."""
+
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    email: Mapped[str | None] = mapped_column(String(320))
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[str] = mapped_column(Iso)
+
+
 class MasterCvRow(Base):
     """Every saved version is kept (CV-05), so packs can say which version they came from."""
 
     __tablename__ = "master_cv"
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     version: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     data: Mapped[dict[str, Any]]
     saved_at: Mapped[str] = mapped_column(Iso)
@@ -73,7 +101,7 @@ class ContactRow(Base):
     """CV-06: contact details live apart from the CV and are never sent to a model."""
 
     __tablename__ = "contact"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     email: Mapped[str] = mapped_column(String(320))
     phone: Mapped[str | None] = mapped_column(String(64))
     address: Mapped[str | None] = mapped_column(Text)
@@ -81,7 +109,7 @@ class ContactRow(Base):
 
 class ProfileRow(Base):
     __tablename__ = "search_profile"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     data: Mapped[dict[str, Any]]
 
 
@@ -89,14 +117,17 @@ class SettingsRow(Base):
     """Non-secret settings only. Keys live in the environment (SET-07)."""
 
     __tablename__ = "settings"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     data: Mapped[dict[str, Any]]
 
 
 class JobRow(Base):
     __tablename__ = "jobs"
+    # Per account (M2): two accounts can find the same posting, so a job is the account's own row.
+    __table_args__ = (UniqueConstraint("user_id", "dedupe_key"),)  # REL-02, per account
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    dedupe_key: Mapped[str] = mapped_column(String(512), unique=True)  # REL-02
+    dedupe_key: Mapped[str] = mapped_column(String(512))
     status: Mapped[str] = mapped_column(String(32), index=True)
     title: Mapped[str] = mapped_column(_Text)
     company: Mapped[str] = mapped_column(_Text)
@@ -111,7 +142,9 @@ class FitReportRow(Base):
     """Model output only (sub-scores and evidence). Totals are computed in code on read (MATCH-04)."""
 
     __tablename__ = "fit_reports"
-    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+    __table_args__ = (ForeignKeyConstraint(["user_id", "job_id"], ["jobs.user_id", "jobs.id"], ondelete="CASCADE"),)
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     evidence: Mapped[dict[str, Any]]
     model: Mapped[str] = mapped_column(String(128))
     cv_version: Mapped[int | None] = mapped_column(Integer)
@@ -127,8 +160,10 @@ class FitReportRow(Base):
 
 class ApplicationRow(Base):
     __tablename__ = "applications"
+    __table_args__ = (ForeignKeyConstraint(["user_id", "job_id"], ["jobs.user_id", "jobs.id"]),)
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
-    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(64), index=True, default=_owner)
+    job_id: Mapped[str] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(String(32), index=True)
     created_at: Mapped[str] = mapped_column(Iso)
     draft_started_at: Mapped[str | None] = mapped_column(Iso)
@@ -150,6 +185,7 @@ class DocumentRow(Base):
     __tablename__ = "documents"
     __table_args__ = (UniqueConstraint("application_id", "kind", "version"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(64), index=True, default=_owner)
     application_id: Mapped[str] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(16))  # cv · letter · ats · answers
     version: Mapped[int] = mapped_column(Integer)
@@ -162,6 +198,7 @@ class DecisionRow(Base):
 
     __tablename__ = "decisions"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(64), index=True, default=_owner)
     job_id: Mapped[str] = mapped_column(String(64), index=True)
     gate: Mapped[int] = mapped_column(Integer)
     decision: Mapped[str] = mapped_column(String(32))
@@ -180,6 +217,7 @@ class DecisionRow(Base):
 class IntakeRunRow(Base):
     __tablename__ = "intake_runs"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), index=True, default=_owner)
     channel: Mapped[str] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(16), index=True)
     started_at: Mapped[str] = mapped_column(Iso)
@@ -235,6 +273,7 @@ class LlmCallRow(Base):
 
     __tablename__ = "llm_calls"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(64), index=True, default=_owner)
     task: Mapped[str] = mapped_column(String(32), index=True)
     tier: Mapped[str] = mapped_column(String(16))
     model: Mapped[str] = mapped_column(String(128))
@@ -264,6 +303,7 @@ class KvRow(Base):
     """Small bits of app state: channel stats, id counter, the last run's new jobs."""
 
     __tablename__ = "kv"
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[Any] = mapped_column(Json)
 
@@ -326,6 +366,7 @@ class SkillNoteRow(Base):
     """
 
     __tablename__ = "skill_notes"
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     term: Mapped[str] = mapped_column(String(200), primary_key=True)
     cv_version: Mapped[int] = mapped_column(Integer, primary_key=True)
     kind: Mapped[str] = mapped_column(String(16))

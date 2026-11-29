@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from wera_agent.clock import iso
 from wera_agent.db.models import DecisionRow, FitReportRow, JobRow
+from wera_agent.db.session import owned
 from wera_agent.domain.cv_extract import _person
 from wera_agent.llm import prompts
 from wera_agent.nodes import fit
@@ -26,7 +27,7 @@ class TestTheScorerDoesNotJudgeTheHomeTown:
 
     def test_a_score_from_the_old_rubric_is_stale_and_rescored(self, store):
         row = store.s.scalars(select(FitReportRow)).first()
-        job = store._job(store.s.get(JobRow, row.job_id))
+        job = store._job(owned(store.s, JobRow, row.job_id))
         assert fit.cached_evidence(store.s, job, cv_version=row.cv_version, model=row.model) is not None
         row.evidence = {**row.evidence, "rubric": None}
         store.s.flush()
@@ -86,7 +87,7 @@ class TestTheListFollowsWhere:
         change = store.where_change
         # The seeded demo jobs move too; these three are the ones this test made.
         assert change is not None and change.shown >= 1 and change.hidden >= 1
-        status = {i: store.s.get(JobRow, i).status for i in ("job-ldn", "job-zrh", "job-kept")}
+        status = {i: owned(store.s, JobRow, i).status for i in ("job-ldn", "job-zrh", "job-kept")}
         assert status == {"job-ldn": "hidden", "job-zrh": "new", "job-kept": "new"}
 
     def test_a_save_that_doesnt_touch_where_doesnt_refilter(self, store):

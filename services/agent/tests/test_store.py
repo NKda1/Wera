@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from wera_agent import clock
+from wera_agent.db.session import owned
 from wera_agent.main import create_app
 
 from .conftest import TOKEN
@@ -242,7 +243,7 @@ class TestJobsWithNoFitReport:
         from wera_agent.db.models import FitReportRow
 
         job_id = store.list_jobs("new")[0].id
-        store.s.delete(store.s.get(FitReportRow, job_id))
+        store.s.delete(owned(store.s, FitReportRow, job_id))
         store.s.flush()
         return job_id
 
@@ -298,7 +299,7 @@ class TestJobsWithNoFitReport:
         hidden = store.list_unscored("hidden", limit=50)
         assert hidden, "the demo seed should still contain hidden jobs"
         assert all(j.hidden_reason for j in hidden)
-        assert all(store.s.get(FitReportRow, j.id) is None for j in hidden)
+        assert all(owned(store.s, FitReportRow, j.id) is None for j in hidden)
 
     def test_the_hidden_sample_is_capped(self, store):
         assert len(store.list_unscored("hidden", limit=2)) <= 2
@@ -341,7 +342,7 @@ class TestANewCvReJudgesTheShortlist:
         from wera_agent.db.models import FitReportRow
 
         job = store.list_jobs("new")[0]
-        row = store.s.get(FitReportRow, job.id)
+        row = owned(store.s, FitReportRow, job.id)
         row.cv_version, row.cv_hash, row.job_hash = None, None, None
         store.s.flush()
         self.save_a_new_cv(store)
@@ -357,7 +358,7 @@ class TestJobsPastTheDailyCapAreNotForgotten:
         from wera_agent.db.models import FitReportRow
 
         job_id = store.list_jobs("new")[0].id
-        store.s.delete(store.s.get(FitReportRow, job_id))
+        store.s.delete(owned(store.s, FitReportRow, job_id))
         store.s.flush()
         waiting = store.jobs_needing_score(cv_version=store.cv().version, model=store.scoring_model())
         assert job_id in {j.id for j in waiting}
@@ -434,11 +435,10 @@ class TestSavingACvWithoutASummary:
     Edited, it is the person's; removed, it isn't written again."""
 
     @pytest.fixture
-    def composing(self, monkeypatch, cv_upload_mode):
+    def composing(self, monkeypatch):
         from wera_agent.nodes import tailor
         from wera_agent.schemas.cv import Summary
 
-        cv_upload_mode("rescore")
         calls = []
 
         def compose(session, cv):
@@ -475,3 +475,35 @@ class TestSavingACvWithoutASummary:
         store.put_cv(store.cv().model_copy(update={"summary": None}), rescore=False)  # cleared on the CV screen
         store.put_cv(store.cv().model_copy(update={"summary": None}), rescore=False)
         assert store.cv().summary is None and len(composing) == 1
+
+
+class TestTheCvChoice:
+    """Phase 3 M1: a new CV keeps the jobs unless the person starts fresh, and starting fresh is
+    refused when clearing is off. The default is keep; no config flag can change it."""
+
+    def test_a_replacement_keeps_the_jobs_by_default(self, store):
+        from sqlalchemy import select
+
+        from wera_agent.db.models import ApplicationRow, JobRow
+
+        jobs = len(store.s.scalars(select(JobRow)).all())
+        apps = len(store.s.scalars(select(ApplicationRow)).all())
+        store.put_cv(store.cv(), replace=True, rescore=False)
+        assert len(store.s.scalars(select(JobRow)).all()) == jobs
+        assert len(store.s.scalars(select(ApplicationRow)).all()) == apps
+
+    def test_starting_fresh_is_refused_while_clearing_is_off(self, store):
+        from wera_agent.errors import ApiError
+
+        with pytest.raises(ApiError) as refused:
+            store.put_cv(store.cv(), replace=True, fresh=True, rescore=False)
+        assert refused.value.code == "CLEAR_JOBS_OFF"
+
+    def test_starting_fresh_clears_when_clearing_is_allowed(self, store, clearing_allowed):
+        from sqlalchemy import select
+
+        from wera_agent.db.models import JobRow
+
+        assert store.s.scalars(select(JobRow)).all()
+        store.put_cv(store.cv(), replace=True, fresh=True)
+        assert store.s.scalars(select(JobRow)).all() == []

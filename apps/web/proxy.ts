@@ -1,0 +1,49 @@
+import { createServerClient } from "@supabase/ssr";
+import { NextResponse, type NextRequest } from "next/server";
+
+import { hostedMode, supabaseConfig } from "./lib/server/env";
+
+// Hosted WERA only (Phase 3, M2). Every request refreshes the person's Supabase session, and a request
+// with no session is sent to sign in. Self-hosted, this does nothing: there is no sign-in.
+
+// The sign-in page and the link it emails are the only pages that need no session.
+const OPEN = ["/login", "/auth/callback"];
+
+export async function proxy(request: NextRequest) {
+  if (!hostedMode()) return NextResponse.next();
+
+  const { url, key } = supabaseConfig();
+  let response = NextResponse.next({ request });
+  const supabase = createServerClient(url, key, {
+    cookies: {
+      getAll: () => request.cookies.getAll(),
+      setAll: (toSet) => {
+        for (const { name, value } of toSet) request.cookies.set(name, value);
+        response = NextResponse.next({ request });
+        for (const { name, value, options } of toSet) response.cookies.set(name, value, options);
+      },
+    },
+  });
+
+  // `getClaims` checks the token's signature on each call, so a forged cookie is not a session.
+  const { data } = await supabase.auth.getClaims();
+  if (data?.claims) return response;
+
+  const { pathname } = request.nextUrl;
+  if (OPEN.some((path) => pathname === path || pathname.startsWith(`${path}/`))) return response;
+
+  if (pathname.startsWith("/api/")) {
+    return NextResponse.json({ error: { code: "SIGN_IN_REQUIRED", message: "Sign in to use WERA." } }, { status: 401 });
+  }
+  const login = request.nextUrl.clone();
+  login.pathname = "/login";
+  login.search = `?next=${encodeURIComponent(pathname)}`;
+  const redirect = NextResponse.redirect(login);
+  // Keep any session cookies the refresh just wrote, or the next request would sign the person out.
+  for (const cookie of response.cookies.getAll()) redirect.cookies.set(cookie);
+  return redirect;
+}
+
+export const config = {
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg).*)"],
+};

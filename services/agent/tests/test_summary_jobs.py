@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from wera_agent.api import routes
 from wera_agent.db.models import ApplicationRow, JobRow
-from wera_agent.db.session import transaction
+from wera_agent.db.session import owned, transaction
 from wera_agent.services.store import Store
 
 from .test_previews import LARKSPUR, ORIGINAL, evidence, live, serper_finds, tracked  # noqa: F401 — fixtures
@@ -84,7 +84,7 @@ class TestApprovingASummaryJob:
         assert body["error"]["fields"]["summary"] == lead["descriptionMd"][:800]
         assert lookup.call_count == 2 and no_drafting == [] and application(LARKSPUR) is None
         with transaction() as session:
-            assert session.get(JobRow, LARKSPUR).status == "new"
+            assert owned(session, JobRow, LARKSPUR).status == "new"
         # One lookup a day: asking again goes straight to the question.
         assert api.code("POST", f"/jobs/{LARKSPUR}/decision", {"action": "approve"}) == "FULL_AD_NEEDED"
         assert lookup.call_count == 2 and not tracked(mock)
@@ -96,7 +96,7 @@ class TestApprovingASummaryJob:
         assert api.code("POST", f"/jobs/{LARKSPUR}/decision", {"action": "approve"}) == "FULL_AD_NEEDED"
         assert lookup.call_count == 1 and scored == [LARKSPUR] and no_drafting == []
         with transaction() as session:
-            assert session.get(JobRow, LARKSPUR).status == "new"
+            assert owned(session, JobRow, LARKSPUR).status == "new"
         assert not tracked(mock)
 
     def test_a_tracked_link_is_never_requested(self, api, live, no_drafting):  # noqa: F811

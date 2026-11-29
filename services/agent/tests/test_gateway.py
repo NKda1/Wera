@@ -15,6 +15,7 @@ from sqlalchemy import select
 from wera_agent.clock import iso
 from wera_agent.config import wera
 from wera_agent.db.models import ContactRow, LlmCallRow
+from wera_agent.db.session import owned
 from wera_agent.domain.profile_diff import diff_lists, profile_diff
 from wera_agent.errors import ApiError
 from wera_agent.llm import gateway, prompts
@@ -386,7 +387,7 @@ class TestAModelCallHoldsNoLock:
             with transaction() as other:
                 other.add(KvRow(key="someone-else", value=1))  # commits on exit; failed after 15s
         with transaction() as session:
-            assert session.get(KvRow, "someone-else") is not None
+            assert owned(session, KvRow, "someone-else") is not None
             assert calls(Store(session)), "the call row is still written, at commit"
 
     def test_the_budget_counts_calls_not_yet_written(self, store):
@@ -580,7 +581,7 @@ class TestContactNeverLeaves:
     @respx.mock
     def test_no_prompt_contains_the_contact_details(self, store, live):
         """PRIV-01, and the CV acceptance check: email, phone and address never go out."""
-        row = store.s.get(ContactRow, 1)
+        row = owned(store.s, ContactRow)
         row.email, row.phone, row.address = "jordan@example.com", "+44 7700 900123", "12 Example Street, London"
         store.s.flush()
         respx.post(COMPLETIONS).mock(return_value=reply(GOOD))
@@ -606,7 +607,7 @@ class TestContactNeverLeaves:
     def test_a_placeholder_echoed_back_is_restored(self, store, live):
         """A model answers with the text it was given, so a masked value comes back masked. It
         must not reach the database as a placeholder — WERA would search for "[[ADDRESS]]"."""
-        row = store.s.get(ContactRow, 1)
+        row = owned(store.s, ContactRow)
         row.email, row.phone, row.address = "jordan@example.com", "+44 7700 900123", "London"
         store.s.flush()
         echo = {**GOOD, "locations": ["[[ADDRESS]]", "Berlin"]}
