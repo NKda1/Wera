@@ -30,3 +30,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+.agents/
+.claude/
+.skills-lock.json

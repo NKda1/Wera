@@ -31,233 +31,53 @@ watch_titles: []
 max_companies: 60
 discover_every_days: 7
 companies:
-- name: William Blair
+- name: Squarepoint Capital
   vendor: greenhouse
-  token: williamblair
-  discovered_on: '2026-11-20'
-  matched: Investment Banking Analyst
-- name: AQ Technology Partners
+  token: squarepointcapital
+  discovered_on: '2026-11-29'
+  matched: legal assistant
+- name: Octopus Legacy
   vendor: greenhouse
-  token: aqtechnologypartners
-  discovered_on: '2026-11-20'
-  matched: Investment Banking Analyst
-- name: Financial Technology Partners
+  token: octopuslegacy
+  discovered_on: '2026-11-29'
+  matched: legal assistant
+- name: The Brattle Group
   vendor: greenhouse
-  token: financialtechnologypartners
-  discovered_on: '2026-11-20'
-  matched: Investment Banking Analyst
-- name: Agentis Capital Advisors
+  token: thebrattlegroup
+  discovered_on: '2026-11-29'
+  matched: legal assistant
+- name: Gibson Dunn
+  vendor: greenhouse
+  token: gibsondunn
+  discovered_on: '2026-11-29'
+  matched: legal assistant
+- name: Axiom Talent Platform
+  vendor: greenhouse
+  token: axiomtalentplatform
+  discovered_on: '2026-11-29'
+  matched: law
+- name: Carta
+  vendor: greenhouse
+  token: carta
+  discovered_on: '2026-11-29'
+  matched: paralegal
+- name: CUBE
   vendor: ashby
-  token: Agentis-Capital-Advisors
-  discovered_on: '2026-11-20'
-  matched: Investment Banking Analyst
-- name: LionTree
+  token: CUBE
+  discovered_on: '2026-11-29'
+  matched: paralegal
+- name: Sodali & Co.
   vendor: greenhouse
-  token: liontree
-  discovered_on: '2026-11-20'
-  matched: Investment Banking Analyst
-- name: Maca
-  vendor: ashby
-  token: maca
-  discovered_on: '2026-11-20'
-  matched: Investment Banking Analyst
-- name: Julius
-  vendor: ashby
-  token: julius
-  discovered_on: '2026-11-20'
-  matched: Investment Banking Analyst
-- name: 10xteam
-  vendor: ashby
-  token: 10xteam
-  discovered_on: '2026-11-20'
-  matched: Investment Banking Analyst
-- name: Dadavidson
-  vendor: lever
-  token: dadavidson
-  discovered_on: '2026-11-20'
-  matched: Investment Banking Analyst
-- name: Super.Com
-  vendor: ashby
-  token: super.com
-  discovered_on: '2026-11-20'
-  matched: Corporate Finance Analyst
-- name: Cfsenergy
-  vendor: lever
-  token: cfsenergy
-  discovered_on: '2026-11-20'
-  matched: Corporate Finance Analyst
-- name: ComparaJá
+  token: sodali_co
+  discovered_on: '2026-11-29'
+  matched: paralegal
+- name: Qualtrics
   vendor: greenhouse
-  token: comparaja
-  discovered_on: '2026-11-20'
-  matched: Corporate Finance Analyst
-- name: GW&K Investment Management, LLC
+  token: qualtrics
+  discovered_on: '2026-11-29'
+  matched: paralegal
+- name: Rocket Lawyer
   vendor: greenhouse
-  token: gwkinvestmentmanagementllc
-  discovered_on: '2026-11-20'
-  matched: Equity Research Analyst
-- name: YipitData
-  vendor: greenhouse
-  token: yipitdata
-  discovered_on: '2026-11-20'
-  matched: Equity Research Analyst
-- name: DV Trading
-  vendor: greenhouse
-  token: dvtrading
-  discovered_on: '2026-11-20'
-  matched: Equity Research Analyst
-- name: CTC Lateral - Website & LinkedIn
-  vendor: greenhouse
-  token: chicagotrading
-  discovered_on: '2026-11-20'
-  matched: Equity Research Analyst
-- name: Wasatchglobal
-  vendor: lever
-  token: wasatchglobal
-  discovered_on: '2026-11-20'
-  matched: Equity Research Analyst
-- name: Point72
-  vendor: greenhouse
-  token: point72
-  discovered_on: '2026-11-20'
-  matched: Equity Research Analyst
-- name: Airwallex
-  vendor: ashby
-  token: airwallex
-  discovered_on: '2026-11-20'
-  matched: Financial Analyst
-- name: Pointfive
-  vendor: ashby
-  token: pointfive
-  discovered_on: '2026-11-20'
-  matched: Financial Analyst
-- name: Joyfulhealth
-  vendor: ashby
-  token: joyfulhealth
-  discovered_on: '2026-11-20'
-  matched: Financial Analyst
-- name: Integrate
-  vendor: ashby
-  token: integrate
-  discovered_on: '2026-11-20'
-  matched: Financial Analyst
-- name: VectorSolutions
-  vendor: ashby
-  token: VectorSolutions
-  discovered_on: '2026-11-20'
-  matched: Financial Analyst
-- name: Nox Metals
-  vendor: ashby
-  token: nox-metals
-  discovered_on: '2026-11-20'
-  matched: Financial Analyst
-- name: Sketchpro
-  vendor: ashby
-  token: sketchpro
-  discovered_on: '2026-11-20'
-  matched: Financial Analyst
-- name: Pushpress
-  vendor: lever
-  token: pushpress
-  discovered_on: '2026-11-20'
-  matched: Financial Analyst
-- name: WRITER
-  vendor: ashby
-  token: WRITER
-  discovered_on: '2026-11-20'
-  matched: Financial Analyst
-- name: EarnIn
-  vendor: greenhouse
-  token: earnin
-  discovered_on: '2026-11-20'
-  matched: M&A Analyst
-- name: Gyde
-  vendor: greenhouse
-  token: gyde
-  discovered_on: '2026-11-20'
-  matched: M&A Analyst
-- name: Banyan Software
-  vendor: greenhouse
-  token: banyansoftware
-  discovered_on: '2026-11-20'
-  matched: M&A Analyst
-- name: Banyan Canopy Group
-  vendor: greenhouse
-  token: banyancanopygroup
-  discovered_on: '2026-11-20'
-  matched: M&A Analyst
-- name: Crypto
-  vendor: lever
-  token: crypto
-  discovered_on: '2026-11-20'
-  matched: M&A Analyst
-- name: Basata
-  vendor: ashby
-  token: basata
-  discovered_on: '2026-11-20'
-  matched: Valuation Analyst
-- name: Peerspace
-  vendor: lever
-  token: peerspace
-  discovered_on: '2026-11-20'
-  matched: Valuation Analyst
-- name: Dave
-  vendor: ashby
-  token: dave
-  discovered_on: '2026-11-20'
-  matched: Valuation Analyst
-- name: Vaulted Deep
-  vendor: ashby
-  token: vaulted-deep
-  discovered_on: '2026-11-20'
-  matched: Valuation Analyst
-- name: Hims And Hers
-  vendor: ashby
-  token: hims-and-hers
-  discovered_on: '2026-11-20'
-  matched: Valuation Analyst
-- name: Centuro Global Careers
-  vendor: ashby
-  token: centuro-global-careers
-  discovered_on: '2026-11-20'
-  matched: Valuation Analyst
-- name: TPG Careers Page
-  vendor: greenhouse
-  token: tpgcareers
-  discovered_on: '2026-11-20'
-  matched: Asset Management Analyst
-- name: Prometheus Real Estate Group
-  vendor: greenhouse
-  token: prometheusrealestategroup
-  discovered_on: '2026-11-20'
-  matched: Asset Management Analyst
-- name: Atoms
-  vendor: greenhouse
-  token: atoms
-  discovered_on: '2026-11-20'
-  matched: Asset Management Analyst
-- name: Cipher Digital
-  vendor: greenhouse
-  token: cipherminingtechnologiesinc
-  discovered_on: '2026-11-20'
-  matched: Asset Management Analyst
-- name: Northmarq
-  vendor: greenhouse
-  token: northmarq
-  discovered_on: '2026-11-20'
-  matched: Asset Management Analyst
-- name: Deliveroo
-  vendor: greenhouse
-  token: deliveroo
-  discovered_on: '2026-11-13'
-  matched: Backend Engineer
-- name: Case in Point Consulting
-  vendor: greenhouse
-  token: caseinpointconsulting
-  discovered_on: '2026-11-20'
-  matched: Asset Management Analyst
-- name: Solarlandscape
-  vendor: lever
-  token: solarlandscape
-  discovered_on: '2026-11-20'
-  matched: Asset Management Analyst
+  token: rocketlawyer
+  discovered_on: '2026-11-29'
+  matched: paralegal
