@@ -24,6 +24,7 @@ spent rather than partway through it.
 
 import hashlib
 import json
+import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -80,18 +81,30 @@ def url_key(url: str) -> str:
     return hashlib.sha256((canonical_url(url) or url).encode()).hexdigest()[:24]
 
 
+# One client per Redis URL for the process (Phase 1, 30 Nov): every search and every guard call used to open
+# its own connection, and Upstash bills per command, with a handshake on each new connection. Only a client
+# that answered is kept, so a Redis that was down is checked again on the next call.
+_CLIENTS: dict[str, Any] = {}
+_CLIENTS_LOCK = threading.Lock()
+
+
 def connect() -> Any:
     """A Redis client, checked. Raises `REDIS_DOWN` before anything is spent if it won't answer."""
     if get_settings().wera_demo_mode:
         raise ApiError(409, "DEMO_MODE", "Demo mode makes no outbound requests, Redis included.")
     import redis
 
-    client = redis.Redis.from_url(get_settings().redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=5)
-    try:
-        client.ping()
-    except redis.RedisError:
-        raise ApiError(503, "REDIS_DOWN", "Start Redis to search: `brew services start redis` (or set REDIS_URL).") from None
-    return client
+    url = get_settings().redis_url
+    with _CLIENTS_LOCK:
+        if url in _CLIENTS:
+            return _CLIENTS[url]
+        client = redis.Redis.from_url(url, decode_responses=True, socket_connect_timeout=2, socket_timeout=5)
+        try:
+            client.ping()
+        except redis.RedisError:
+            raise ApiError(503, "REDIS_DOWN", "Start Redis to search: `brew services start redis` (or set REDIS_URL).") from None
+        _CLIENTS[url] = client
+        return client
 
 
 def source_of(target: Target) -> str:

@@ -39,7 +39,8 @@ INBOX_HOURS = "7-22/3"
 
 # SRCH-13: the lifecycle sweep, after the watchlist rather than before it — the watchlist's fresh
 # feed answers confirm a chunk of the estate for free, which is that many fewer HTTP checks.
-RECHECK_HOUR, RECHECK_MINUTE = 7, 0
+# 07:20, not 07:00: the inbox check runs at 07:00 too, and the two were scheduled on the same minute.
+RECHECK_HOUR, RECHECK_MINUTE = 7, 20
 
 # REL-05: the nightly database backup, before the morning's jobs start writing.
 BACKUP_HOUR, BACKUP_MINUTE = 3, 0

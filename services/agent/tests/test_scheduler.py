@@ -46,7 +46,7 @@ class TestSchedule:
         # SRCH-13: after the watchlist, not before — its fresh feed answers confirm part of the
         # estate for free, which is that many fewer HTTP checks.
         sweep = str(jobs["daily-recheck"].trigger)
-        assert "hour='7'" in sweep and "minute='0'" in sweep
+        assert "hour='7'" in sweep and "minute='20'" in sweep
         assert list(jobs["daily-recheck"].args) == []
 
         morning = str(jobs["morning-watchlist"].trigger)

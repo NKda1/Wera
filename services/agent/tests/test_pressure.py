@@ -59,3 +59,49 @@ class TestOneClientForEveryRequest:
     def test_the_pool_has_a_ceiling(self):
         limits = http._client()._transport._pool._max_connections  # noqa: SLF001 — the ceiling is the point
         assert limits == http.MAX_CONNECTIONS
+
+
+class TestJobApiRetries:
+    def test_a_transport_error_is_retried_and_then_answered(self, redis, monkeypatch):
+        import httpx
+
+        calls = []
+
+        def flaky(method, url, **kwargs):
+            calls.append(url)
+            if len(calls) == 1:
+                raise httpx.ConnectError("blip")
+            return httpx.Response(200, json={"results": []}, request=httpx.Request(method, url))
+
+        monkeypatch.setattr(feeds, "request", flaky)
+        g = Guard(redis, "adzuna", config=CONFIG, sleep=lambda _s: None)
+        value, how = feeds.call(g, "adzuna", URL, params={"what": "retry"})
+        assert value == {"results": []} and len(calls) == 2
+
+    def test_a_429_is_never_retried(self, redis, monkeypatch):
+        import httpx
+
+        calls = []
+
+        def limited(method, url, **kwargs):
+            calls.append(url)
+            return httpx.Response(429, request=httpx.Request(method, url))
+
+        monkeypatch.setattr(feeds, "request", limited)
+        g = Guard(redis, "adzuna", config=CONFIG, sleep=lambda _s: None)
+        assert feeds.call(g, "adzuna", URL, params={"what": "limited"})[0] is None
+        assert len(calls) == 1 and g.open_for() > 0
+
+    def test_a_5xx_is_retried_at_most_the_retry_count(self, redis, monkeypatch):
+        import httpx
+
+        calls = []
+
+        def broken(method, url, **kwargs):
+            calls.append(url)
+            return httpx.Response(503, request=httpx.Request(method, url))
+
+        monkeypatch.setattr(feeds, "request", broken)
+        g = Guard(redis, "adzuna", config=CONFIG, sleep=lambda _s: None)
+        feeds.call(g, "adzuna", URL, params={"what": "down"})
+        assert len(calls) == feeds.JOB_API_RETRIES + 1

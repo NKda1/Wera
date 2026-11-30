@@ -32,6 +32,7 @@ protects a provider mustn't reset because someone started their job hunt over.
 
 import hashlib
 import json
+import random
 import secrets
 import time
 from collections.abc import Callable
@@ -47,6 +48,8 @@ ANSWERS = "wera:answer:"
 LOCKS = "wera:lock:"
 METER = "wera-meter:"
 POLL_SECONDS = 0.1
+# A waiter backs off from POLL_SECONDS to this, with jitter, so many waiters don't poll Redis in step.
+POLL_MAX_SECONDS = 1.0
 # A day's count is kept a little past its day, so yesterday's can still be read in the morning.
 METER_TTL_SECONDS = 3 * 24 * 60 * 60
 # The providers a guard exists for, in the order `wera providers status` shows them.
@@ -108,12 +111,16 @@ class Guard:
         """The answer another caller is fetching, once it lands. None if it lets go without one
         (its call failed) or holds on past `lock_seconds` — then the waiter asks for itself."""
         deadline = self.clock() + self.config.lock_seconds
+        delay = POLL_SECONDS
         while self.clock() < deadline:
             if (found := self.answer(key)) is not None:
                 return found
             if not self._call("exists", f"{LOCKS}{key}"):
                 return self.answer(key)
-            self.sleep(POLL_SECONDS)
+            # Never sleep past the deadline: the lock's wait is what the waiter agreed to, and a longer one would
+            # let a search overrun it.
+            self.sleep(min(delay * random.uniform(0.8, 1.2), max(deadline - self.clock(), 0)))
+            delay = min(delay * 1.5, POLL_MAX_SECONDS)
         return None
 
     def shared(self, key: str, fetch: Callable[[], Any | None]) -> tuple[Any | None, str]:

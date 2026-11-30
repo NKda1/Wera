@@ -82,3 +82,9 @@ def configure(app: FastAPI | None = None) -> None:
         # runs; a span tree for each was most of what the exporter thread was encoding when the
         # request loop froze (14 Nov). A run's own spans say everything a poll would.
         logfire.instrument_fastapi(app, request_attributes_mapper=_route_only, excluded_urls=POLLED_URLS)
+        # Phase 4 (30 Nov): every outbound HTTP call is a span, so a slow or failing provider shows up in
+        # Logfire next to the run that made it. The provider's own span (`provider {feed}`) names it.
+        try:
+            logfire.instrument_httpx(capture_headers=False)
+        except Exception:  # noqa: BLE001 — telemetry must never stop the agent from starting
+            logfire.warn("Outbound HTTP spans are off: httpx couldn't be instrumented")

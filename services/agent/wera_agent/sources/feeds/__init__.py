@@ -44,6 +44,9 @@ if TYPE_CHECKING:
 # Real-time callers wait this long for an API at most (the blueprint's "~1.2 s" is for a search a
 # person is watching; WERA's searches stream, so a slower API delays its own postings only).
 TIMEOUT = httpx.Timeout(8.0, connect=3.0)
+# Phase 5: how many times a job-API call is retried after a transport error or a 5xx, and the waits between.
+JOB_API_RETRIES = 2
+JOB_API_BACKOFF_SECONDS = (1.0, 3.0)
 # Level words a job title carries, kept apart from the role so an API can be asked for both the
 # way it searches best ("graduate" in the title, "software engineer" anywhere).
 LEVEL_WORDS = ("graduate", "junior", "entry level", "entry-level", "trainee", "intern", "internship", "apprentice", "placement")
@@ -243,12 +246,24 @@ def call(
         return None, "daily budget reached"
 
     def fetch() -> Any | None:
-        try:
-            response = request(method, url, params=params, timeout=TIMEOUT, **kwargs)
-        except httpx.HTTPError as exc:
-            guard.failed(type(exc).__name__)
-            return None
-        guard.count()
+        # Phase 5: a transport error or a 5xx is retried twice, with backoff, before it counts as a failure
+        # (one failure per call that finally gave up, so the breaker isn't tripped by a single blip). A 429
+        # is never retried: it opens the breaker for everyone.
+        for attempt in range(JOB_API_RETRIES + 1):
+            try:
+                response = request(method, url, params=params, timeout=TIMEOUT, **kwargs)
+            except httpx.HTTPError as exc:
+                guard.count()
+                if attempt < JOB_API_RETRIES:
+                    guard.sleep(JOB_API_BACKOFF_SECONDS[attempt])
+                    continue
+                guard.failed(type(exc).__name__)
+                return None
+            guard.count()
+            if response.status_code >= 500 and attempt < JOB_API_RETRIES:
+                guard.sleep(JOB_API_BACKOFF_SECONDS[attempt])
+                continue
+            break
         if response.status_code == 429:
             guard.trip("HTTP 429")
             return None
@@ -263,7 +278,10 @@ def call(
         except json.JSONDecodeError:
             return None
 
-    return guard.shared(key, fetch)
+    with logfire.span("provider {feed}", feed=feed_id) as span:
+        value, how = guard.shared(key, fetch)
+        span.set_attribute("how", how)
+        return value, how
 
 
 def remember_person(redis: Any, run_id: str, person: Person) -> None:
