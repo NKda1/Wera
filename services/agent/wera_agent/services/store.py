@@ -410,6 +410,20 @@ class Store:
     def _weights(self) -> FitWeights:
         return FitWeights.model_validate(self._settings()["weights"])
 
+    def _cv_version_or_zero(self) -> int:
+        """The newest CV's version, or 0 for an account that has not imported one yet (onboarding, 30 Nov)."""
+        try:
+            return self.cv().version
+        except ApiError as exc:
+            if exc.code == "NOT_SEEDED":
+                return 0
+            raise
+
+    def _profile_or_none(self) -> SearchProfile | None:
+        """The saved profile, or None for an account that hasn't built one yet (onboarding, 30 Nov)."""
+        row = owned(self.s, ProfileRow)
+        return None if row is None else SearchProfile.model_validate(row.data)
+
     def _profile_row(self) -> ProfileRow:
         """The one profile row. `seed()` creates it for real and demo databases alike, so its
         absence means an un-seeded or hand-edited database — which is worth saying out loud
@@ -3546,7 +3560,7 @@ class Store:
         if blank:
             raise validation_error([{"loc": tuple(path.split(".")), "msg": msg} for path, msg in blank.items()])
         self._settle_summary(cv)
-        cv.version = self.cv().version + 1
+        cv.version = self._cv_version_or_zero() + 1
         self.s.add(MasterCvRow(version=cv.version, data=cv.model_dump(mode="json"), saved_at=iso(self.now)))
         self.s.flush()
         self._cv_cache = cv
@@ -3665,12 +3679,13 @@ class Store:
     def put_profile(self, profile: SearchProfile) -> SearchProfile:
         """Save the profile. When "where" changed, the jobs already found follow it at once
         (`refilter_where`), and `where_change` says how many moved."""
-        before = self._profile()
+        before = self._profile_or_none()
         # SRCH-11 (17 Nov): a country outside the markets WERA searches for now can stay where it
         # was saved, but can't be added — no search would go there.
         from ..domain.places import country_name, market_countries
 
-        added = [c for c in profile.countries if c not in before.countries and c not in market_countries()]
+        previous_countries = before.countries if before is not None else []
+        added = [c for c in profile.countries if c not in previous_countries and c not in market_countries()]
         if added:
             names = ", ".join(country_name(c) for c in added)
             raise ApiError(
@@ -3680,8 +3695,13 @@ class Store:
                 {"countries": f"{names} isn't searched for now: WERA covers Europe, the US and Canada."},
             )
         profile.updated_at = iso(self.now)
-        self._profile_row().data = profile.model_dump(mode="json")
-        moved = any(getattr(before, f) != getattr(profile, f) for f in self.WHERE_FIELDS)
+        row = owned(self.s, ProfileRow)
+        if row is None:
+            # The first save for an account: its one profile row is created here (onboarding, 30 Nov).
+            self.s.add(ProfileRow(data=profile.model_dump(mode="json")))
+        else:
+            row.data = profile.model_dump(mode="json")
+        moved = before is not None and any(getattr(before, f) != getattr(profile, f) for f in self.WHERE_FIELDS)
         self.where_change = self.refilter_where() if moved else None
         return profile
 
