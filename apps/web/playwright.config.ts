@@ -31,7 +31,7 @@ export default defineConfig({
       url: `http://127.0.0.1:${AGENT_PORT}/healthz`,
       reuseExistingServer: false,
       timeout: 120_000,
-      env: { ...AGENT_ENV, WERA_DEMO_MODE: "true", DATABASE_URL: `sqlite:///${E2E_DB}`, LLM_API_KEY: "", FIRECRAWL_API_KEY: "", ALERTS_IMAP_APP_PASSWORD: "" },
+      env: { ...AGENT_ENV, WERA_DEMO_MODE: "true", WERA_HOSTED: "false",DATABASE_URL: `sqlite:///${E2E_DB}`, LLM_API_KEY: "", FIRECRAWL_API_KEY: "", ALERTS_IMAP_APP_PASSWORD: "" },
     },
     {
       command: `next dev -p ${PORT}`,
