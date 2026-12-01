@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # what WERA tells OpenRouter — though its calls land in a scratch database that is wiped.
     wera_run_label: str | None = None
     database_url: str | None = None
+    # The Logfire archive and its status command (services/telemetry_archive.py). Separate so that
+    # telemetry never lands in the app's database; unset, it follows DATABASE_URL.
+    telemetry_database_url: str | None = None
     # Demo mode's own database. Separate so that a DATABASE_URL in .env.local — which points at
     # the real data — can never be what a demo writes its sample jobs into.
     demo_database_url: str | None = None
@@ -114,6 +117,10 @@ class Settings(BaseSettings):
         if self.database_url:
             return self.database_url
         return f"postgresql://localhost/{'wera_demo' if self.wera_demo_mode else 'wera'}"
+
+    @property
+    def telemetry_db_url(self) -> str:
+        return self.telemetry_database_url or self.db_url
 
     def secret_status(self) -> dict[str, SecretStatus]:
         def status(v: SecretStr | None) -> SecretStatus:

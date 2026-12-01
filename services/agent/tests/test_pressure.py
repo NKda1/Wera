@@ -105,3 +105,38 @@ class TestJobApiRetries:
         g = Guard(redis, "adzuna", config=CONFIG, sleep=lambda _s: None)
         feeds.call(g, "adzuna", URL, params={"what": "down"})
         assert len(calls) == feeds.JOB_API_RETRIES + 1
+
+
+class TestFairShare:
+    """30 Nov: one account can't use a provider's whole day. The day's share is split between the accounts
+    calling it today, with a floor, so the others keep their part."""
+
+    def test_two_accounts_split_the_day_and_one_cannot_use_the_others_part(self, redis):
+        ana = Guard(redis, "adzuna", config=CONFIG, sleep=lambda _s: None, account="ana")
+        ben = Guard(redis, "adzuna", config=CONFIG, sleep=lambda _s: None, account="ben")
+        ben.count(1)  # ben is calling today, so the share is split two ways: 160 / 2 = 80 each
+        assert ana.account_share() == 80
+        ana.count(80)
+        assert ana.account_spent() is True
+        assert ben.account_spent() is False
+
+    def test_the_floor_keeps_an_account_going_however_many_are_calling(self, redis):
+        many = GuardConfig(**{**CONFIG.model_dump(), "daily": {"adzuna": 10}})
+        g = Guard(redis, "adzuna", config=many, sleep=lambda _s: None, account="ana")
+        for name in ("a", "b", "c", "d", "e", "f"):
+            Guard(redis, "adzuna", config=many, sleep=lambda _s: None, account=name).count(1)
+        assert g.account_share() == feeds_floor()
+
+    def test_a_remembered_answer_is_still_served_past_an_accounts_share(self, redis, monkeypatch):
+        ana = Guard(redis, "adzuna", config=CONFIG, sleep=lambda _s: None, account="ana")
+        params = {"what": "analyst"}
+        ana.remember(answer_key("adzuna", URL, sorted(params.items()), None), {"results": []})
+        ana.count(90)
+        monkeypatch.setattr(feeds, "request", lambda *a, **k: pytest.fail("a remembered answer was refetched"))
+        assert feeds.call(ana, "adzuna", URL, params=params)[1] == "cached"
+
+
+def feeds_floor() -> int:
+    from wera_agent.sources.provider_guard import ACCOUNT_FLOOR
+
+    return ACCOUNT_FLOOR

@@ -242,11 +242,14 @@ CREATE INDEX IF NOT EXISTS ix_documents_user_id ON documents (user_id);
 -- different job, exactly as it is for the fit cache (COST-04).
 
 create table if not exists job_embeddings (
-    job_id      varchar(64) primary key references jobs (id) on delete cascade,
+    user_id     varchar(64) not null,
+    job_id      varchar(64) not null,
     embedding   vector(384) not null,
     model       varchar(128) not null,
     job_hash    varchar(32),
-    created_at  varchar(32) not null
+    created_at  varchar(32) not null,
+    primary key (user_id, job_id),
+    foreign key (user_id, job_id) references jobs (user_id, id) on delete cascade
 );
 
 -- Cosine distance, which is what `prefilter.cosine` computes in Python today. `lists` suits a

@@ -54,7 +54,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..db.models import _without_nul
-from ..db.session import engine
+from ..db.session import telemetry_engine
 from ..settings import get_settings
 
 PAGE = 10_000  # rows per query; a window that returns this many is split
@@ -181,8 +181,8 @@ def refusal() -> str | None:
             "No LOGFIRE_READ_TOKEN in .env.local. Make one in Logfire: the wera-flow project → "
             "Settings → Read tokens → Create read token."
         )
-    if engine().dialect.name != "postgresql":
-        return "The archive is kept in Postgres; DATABASE_URL isn't one."
+    if telemetry_engine().dialect.name != "postgresql":
+        return "The archive is kept in Postgres; TELEMETRY_DATABASE_URL isn't one."
     return None
 
 
@@ -220,7 +220,7 @@ def archive(source: Query | None = None, *, since: timedelta | None = None, now:
         raise ArchiveRefused(reason)
     now = now or datetime.now(UTC)
     until = now - SETTLE
-    with engine().connect() as conn:
+    with telemetry_engine().connect() as conn:
         state = conn.execute(select(STATE).where(STATE.c.id == 1)).mappings().first()
     if since is not None:
         start = now - since
@@ -240,10 +240,10 @@ def _archive(source: Query, report: ArchiveReport, now: datetime) -> ArchiveRepo
     with logfire.span("telemetry archive", since=report.since.isoformat(), until=report.until.isoformat()):
         for lo, hi in _windows(report.since, report.until):
             rows = list(_fetch(source, lo, hi, report))
-            with engine().begin() as conn:
+            with telemetry_engine().begin() as conn:
                 report.added += _write(conn, rows)
                 _move_watermark(conn, hi, now, report.added)
-        with engine().begin() as conn:  # also when there was nothing to read: the run still happened
+        with telemetry_engine().begin() as conn:  # also when there was nothing to read: the run still happened
             _move_watermark(conn, report.until, now, report.added)
         logfire.info(
             "Archived {added} new record(s) of {fetched} read, in {queries} quer(ies)",
@@ -259,14 +259,14 @@ def due(now: datetime | None = None) -> bool:
     if refusal():
         return False
     now = now or datetime.now(UTC)
-    with engine().connect() as conn:
+    with telemetry_engine().connect() as conn:
         last = conn.scalar(select(STATE.c.last_run_at).where(STATE.c.id == 1))
     return last is None or now - last > timedelta(days=1)
 
 
 def status() -> ArchiveStatus:
     """What the archive holds. Postgres only, like the archive itself."""
-    with engine().connect() as conn:
+    with telemetry_engine().connect() as conn:
         records, first, last = conn.execute(
             select(func.count(), func.min(RECORDS.c.start_timestamp), func.max(RECORDS.c.start_timestamp))
         ).one()

@@ -52,6 +52,8 @@ POLL_SECONDS = 0.1
 POLL_MAX_SECONDS = 1.0
 # A day's count is kept a little past its day, so yesterday's can still be read in the morning.
 METER_TTL_SECONDS = 3 * 24 * 60 * 60
+# The smallest share an account gets of a provider's day, however many accounts are calling it.
+ACCOUNT_FLOOR = 5
 # The providers a guard exists for, in the order `wera providers status` shows them.
 PROVIDERS = ("serper", "reed", "usajobs", "reliefweb", "himalayas", "arbeitnow", "themuse", "adzuna", "careerjet", "jooble")
 
@@ -77,6 +79,8 @@ class Guard:
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
     today: Callable[[], str] = _today
+    # The account this guard counts for. None means the one in context (30 Nov, fair share).
+    account: str | None = None
 
     # -- answers, and the caller fetching one ---------------------------------------------------
 
@@ -182,6 +186,47 @@ class Guard:
         key = f"{METER}used:{self.provider}:{self.today()}"
         self._call("incrby", key, n)
         self._call("expire", key, METER_TTL_SECONDS)
+        # Fair share (30 Nov): the same call counted for the account that made it, and the account noted as
+        # active today, which is what splits the day's share between accounts.
+        mine = self._account_meter(self.account)
+        self._call("incrby", mine, n)
+        self._call("expire", mine, METER_TTL_SECONDS)
+        active = self._active_set()
+        self._call("sadd", active, self._owner())
+        self._call("expire", active, METER_TTL_SECONDS)
+
+    def _owner(self) -> str:
+        from ..tenancy import current_user
+
+        return self.account or current_user()
+
+    def _account_meter(self, account: str | None = None) -> str:
+        return f"{METER}account:{self.provider}:{self.today()}:{account or self._owner()}"
+
+    def _active_set(self) -> str:
+        return f"{METER}active:{self.provider}:{self.today()}"
+
+    def account_share(self) -> int | None:
+        """This account's part of the day's share: the provider's `stop_at` share, split between the
+        accounts that have called it today, never below `ACCOUNT_FLOOR`. None when the provider has no daily
+        limit."""
+        if self.daily is None:
+            return None
+        # The account asking is active too, even before its first call: a share is split with it in mind.
+        callers = set(self._call("smembers", self._active_set()) or ())
+        callers.add(self._owner())
+        return max(ACCOUNT_FLOOR, int(self.daily * self.config.stop_at / len(callers)))
+
+    def account_spent(self, account: str | None = None) -> bool:
+        """Whether this account has used its share of the day for this provider."""
+        share = self.account_share()
+        if share is None:
+            return False
+        raw = self._call("get", self._account_meter(account))
+        try:
+            return int(raw or 0) >= share
+        except ValueError:
+            return False
 
     def used_today(self) -> int:
         raw = self._call("get", f"{METER}used:{self.provider}:{self.today()}")

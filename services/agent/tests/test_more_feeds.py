@@ -319,7 +319,14 @@ class TestTheMuse:
         get_settings.cache_clear()
         _leads, how = themuse.search(US_NYC, Guard(redis, "themuse"), interns=False, remote="any")
         assert how == "cached" and route.call_count == 1  # the same question, whoever's key asked it
-        assert not any("muse-secret" in (redis.get(k) or "") or "muse-secret" in k for k in redis.keys("*"))
+        def stored(key):
+            # Each key read as what it is: a string, or a set (the fair-share counters are sets).
+            kind = redis.type(key)
+            if kind == "set":
+                return " ".join(redis.smembers(key))
+            return redis.get(key) or ""
+
+        assert not any("muse-secret" in stored(k) or "muse-secret" in k for k in redis.keys("*"))
 
     def test_the_card(self):
         card = themuse.card_of(muse("Junior Data Analyst", n=3, where=("New York, NY", "Flexible / Remote")))

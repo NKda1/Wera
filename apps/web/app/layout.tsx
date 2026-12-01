@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
 import { Instrument_Sans, JetBrains_Mono } from "next/font/google";
-import { AppShell } from "@/lib/ui/AppShell";
 import { THEME_SCRIPT } from "@/lib/ui/ThemeToggle";
 import { ToastProvider } from "@/lib/ui/Toast";
 import "./globals.css";
@@ -39,7 +38,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body>
         <ToastProvider>
-          <AppShell>{children}</AppShell>
+          {children}
         </ToastProvider>
       </body>
     </html>

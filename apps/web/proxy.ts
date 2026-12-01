@@ -7,7 +7,7 @@ import { hostedMode, supabaseConfig } from "./lib/server/env";
 // with no session is sent to sign in. Self-hosted, this does nothing: there is no sign-in.
 
 // The sign-in page and the link it emails are the only pages that need no session.
-const OPEN = ["/login", "/auth/callback", "/auth/password"];
+const OPEN = ["/login", "/auth/callback", "/auth/password", "/auth/reset"];
 
 export async function proxy(request: NextRequest) {
   if (!hostedMode()) return NextResponse.next();

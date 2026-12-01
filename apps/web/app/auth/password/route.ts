@@ -39,7 +39,12 @@ export async function POST(request: NextRequest) {
   });
 
   if (intent === "create") {
-    const { data, error } = await supabase.auth.signUp({ email, password });
+    // The confirmation link must come back through /auth/callback, which exchanges its code for a session.
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: { emailRedirectTo: `${publicUrl()}/auth/callback?next=${encodeURIComponent(next)}` },
+    });
     if (error) return back("create");
     // With email confirmation on in the project, there is no session until the address is confirmed.
     if (!data.session) return back("confirm");

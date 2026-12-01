@@ -1003,8 +1003,8 @@ def _usd(amount: float) -> str:
 def _telemetry_status() -> int:
     from .services import telemetry_archive
 
-    if telemetry_archive.engine().dialect.name != "postgresql":
-        print("The archive is kept in Postgres; DATABASE_URL isn't one.", file=sys.stderr)
+    if telemetry_archive.telemetry_engine().dialect.name != "postgresql":
+        print("The archive is kept in Postgres; TELEMETRY_DATABASE_URL isn't one.", file=sys.stderr)
         return 1
     st = telemetry_archive.status()
     if not st.records:

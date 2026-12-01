@@ -104,6 +104,11 @@ def engine() -> Engine:
 
 
 @lru_cache
+def telemetry_engine() -> Engine:
+    return make_engine(get_settings().telemetry_db_url)
+
+
+@lru_cache
 def _factory() -> sessionmaker[Session]:
     return sessionmaker(engine(), expire_on_commit=False)
 
@@ -151,4 +156,5 @@ def reset_caches() -> None:
     if engine.cache_info().currsize:
         engine().dispose()
     engine.cache_clear()
+    telemetry_engine.cache_clear()
     _factory.cache_clear()

@@ -244,6 +244,10 @@ def call(
     # served (it costs nothing and is never counted), so only a question that would need a call is refused.
     if guard.spent() and guard.answer(key) is None:
         return None, "daily budget reached"
+    # Fair share (30 Nov): one account can't use the whole day's share; its own part is refused and the
+    # search goes on with what the other sources and the shared answers give.
+    if guard.account_spent() and guard.answer(key) is None:
+        return None, "your share of the day is used"
 
     def fetch() -> Any | None:
         # Phase 5: a transport error or a 5xx is retried twice, with backoff, before it counts as a failure
