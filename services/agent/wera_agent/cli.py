@@ -3,7 +3,9 @@
 import argparse
 import json
 import os
+import subprocess
 import sys
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -49,7 +51,21 @@ def main(argv: list[str] | None = None) -> int:
     disc.add_argument(
         "--title", action="append", metavar="TITLE", help="search for this title; repeatable (default: your search profile's)"
     )
-    disc.add_argument("--dry-run", action="store_true", help="show what would change without writing companies.yaml")
+    disc.add_argument("--dry-run", action="store_true", help="show what would change without writing to the watchlist")
+    comp = sub.add_parser("companies", help="the shared company watchlist (ATS-05)")
+    comp_sub = comp.add_subparsers(dest="companies_cmd", required=True)
+    comp_imp = comp_sub.add_parser(
+        "import", help="restore the boards WERA knew before the shared table, each confirmed by a live fetch (A4)"
+    )
+    comp_imp.add_argument("--dry-run", action="store_true", help="count each source and fetch; write nothing")
+    comp_imp.add_argument(
+        "--git-ref", default=None, metavar="REF", help="also read the companies.yaml of a git commit (off by default; discovery finds boards by search)"
+    )
+    comp_imp.add_argument("--no-git", action="store_true", help="don't read the git commit")
+    comp_imp.add_argument(
+        "--scratch-url", metavar="URL", help="a scratch database a dump was restored into (never the live one)"
+    )
+    comp_imp.add_argument("--sqlite", type=Path, metavar="PATH", help="an SQLite backup, copied before it is read")
     jobs = sub.add_parser("jobs", help="look after the saved jobs")
     jobs_sub = jobs.add_subparsers(dest="jobs_cmd", required=True)
     clear = jobs_sub.add_parser("clear", help="delete every job, application and pack (SRCH-27, testing only)")
@@ -212,6 +228,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "discover":
         return _discover(args.title, args.dry_run)
+    if args.cmd == "companies":
+        return _companies_import(args)
     if args.cmd == "targets":
         return _targets(
             args.targets_cmd,
@@ -725,16 +743,65 @@ def _audit_listings(apply: bool) -> int:
     return 0
 
 
+DIDNT_ANSWER = "didn't answer"
+
+
+def _companies_import(args: argparse.Namespace) -> int:
+    """A4: restore the boards WERA knew before the shared table. A dry run fetches and writes nothing."""
+    from .clock import now_ms
+    from .services import companies as watchlist
+    from .services import company_import
+    from .settings import get_settings
+    from .sources import ats_feeds
+
+    if get_settings().wera_demo_mode:
+        print("Demo mode makes no outbound requests (DEMO-02). Set WERA_DEMO_MODE=false to import.", file=sys.stderr)
+        return 1
+    try:
+        report = company_import.run(
+            dry_run=args.dry_run,
+            git_ref=None if args.no_git else args.git_ref,
+            scratch_url=args.scratch_url,
+            sqlite_path=args.sqlite,
+            today=watchlist.today_of(now_ms()),
+            redis=ats_feeds.shared_redis(),
+        )
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        print(f"Couldn't import: {exc}", file=sys.stderr)
+        return 1
+
+    print("Sources:")
+    for count in report.sources:
+        print(f"  {count.label:52} {count.entries:5} read, {count.boards:5} usable board(s)")
+    print(f"Distinct boards: {report.distinct} ({report.demo_left_out} demo board(s) left out)")
+    states = Counter(o.state for o in report.outcomes)
+    fetched = sum(states[k] for k in ("answered", "no jobs", "didn't answer", "paused"))
+    print(f"  in service already, not fetched: {states['in service']}")
+    print(
+        f"  fetched live: {fetched} · answered with open jobs: {states['answered']} · answered with none: {states['no jobs']} · "
+        f"didn't answer: {states[DIDNT_ANSWER]} · paused by a vendor breaker: {states['paused']}"
+    )
+    first_hits = Counter(o.candidate.sources[0] for o in report.outcomes if o.state == "answered" and o.candidate.sources)
+    if first_hits:
+        print("  answered, by the first source that named the board:")
+        for label, n in first_hits.most_common():
+            print(f"    {label:52} {n:5}")
+    if report.dry_run:
+        print(f"\nDry run: nothing was written. A real run would enable {states['answered']} board(s).")
+    else:
+        print(f"\nEnabled {report.written} board(s). Boards already in service were not touched.")
+    return 0
+
+
 def _discover(titles: list[str] | None, dry_run: bool) -> int:
     """ATS-05 on demand. The scheduled pass runs weekly; this is for setting up, and for
     seeing what a change to your titles would actually find before committing to it."""
-    from datetime import UTC, datetime
-
     from .clock import iso, now_ms
-    from .config import companies_file, wera, write_companies
+    from .config import companies_file, wera
     from .db.session import transaction
     from .errors import ApiError
     from .graphs.intake import watch_titles
+    from .services import companies as watchlist
     from .settings import get_settings
     from .sources import ats_discovery, firecrawl_search
 
@@ -747,12 +814,14 @@ def _discover(titles: list[str] | None, dry_run: bool) -> int:
         return 1
 
     now = now_ms()
+    today = watchlist.today_of(now)
     file = companies_file()
     try:
         with transaction() as session:
             from .services.store import Store
 
             profile = Store(session, now).get_profile()
+            known = watchlist.enabled_boards(session)
     except ApiError as exc:
         print(f"Couldn't read your search profile: {exc.message}", file=sys.stderr)
         return 1
@@ -763,42 +832,43 @@ def _discover(titles: list[str] | None, dry_run: bool) -> int:
         return 1
 
     print(f"Searching Greenhouse, Lever and Ashby for: {', '.join(wanted)}")
-    merged, outcome = ats_discovery.discover(
+    found, outcome = ats_discovery.discover(
         wanted,
         profile.locations,
-        file.companies,
+        known,
         max_queries=wera().discovery_max_queries,
-        max_companies=file.max_companies,
         credits_per_search=firecrawl_search.SEARCH_CREDITS,
-        today=datetime.fromtimestamp(now / 1000, tz=UTC).date(),
+        today=today,
     )
 
-    before = {c.board for c in file.companies}
-    added = [c for c in merged if c.board not in before]
-    dropped = [c for c in file.companies if c.board not in {c.board for c in merged}]
-    for company in added:
+    for company in found:
         print(f"  + {company.vendor:10} {company.token:28} {company.name}  (matched {company.matched!r})")
-    for company in dropped:
-        print(f"  - {company.vendor:10} {company.token:28} {company.name}  (feed no longer answers)")
-    if not added and not dropped:
-        print("  nothing changed")
+    if not found:
+        print("  nothing new")
 
     print(
         f"\n{outcome.queries} search(es) · {outcome.credits_used} Firecrawl credits · "
         f"{outcome.checked} board(s) checked, {outcome.rejected} rejected"
     )
-    print(f"Watchlist: {len(file.companies)} → {len(merged)} company/companies")
+    print(f"Watchlist: {len(known)} → {len(known) + len(found)} board(s) in service")
     for message in outcome.errors:
         print(f"  ! {message}", file=sys.stderr)
 
     if dry_run:
-        print("\nDry run: config/companies.yaml was not written.")
+        print("\nDry run: the watchlist was not written.")
         return 0
-    print(f"wrote {write_companies(file.model_copy(update={'companies': merged}))}")
     with transaction() as session:
         from .services.store import Store
 
+        watchlist.upsert_found(session, found, titles=wanted, countries=profile.countries, today=today)
+        watchlist.add_watches(session, found, cap=file.max_companies, source=watchlist.SOURCE_DISCOVERY, today=today)
         Store(session, now).set_ats_discovered_at(iso(now))
+    print(f"wrote {len(found)} board(s) to the shared watchlist")
+    try:
+        with transaction() as session:
+            watchlist.classify_pending(session)
+    except Exception:  # noqa: BLE001 — the boards are kept even when the tags aren't
+        print("  ! Couldn't tag companies by industry", file=sys.stderr)
     return 0
 
 

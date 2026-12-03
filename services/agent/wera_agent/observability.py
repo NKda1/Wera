@@ -71,6 +71,9 @@ def configure(app: FastAPI | None = None) -> None:
             # inspection itself failed on calls inside the gateway's retry loop, printing
             # "Failed to introspect calling code" beside every warning that mattered.
             inspect_arguments=False,
+            # The only caller sending trace context is our own web app, so join its traces rather
+            # than warn "Found propagated trace context" on every request (~30 an hour, 1 Dec).
+            distributed_tracing=True,
         )
         _configured = True
         if s.logfire_enabled:

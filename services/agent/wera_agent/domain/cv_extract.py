@@ -38,9 +38,18 @@ HEADINGS: dict[str, tuple[str, ...]] = {
     ),
     "education": ("education", "academic", "qualifications", "academic background"),
     "projects": ("projects", "personal projects", "portfolio", "side projects", "selected projects"),
-    "skills": ("skills", "technical skills", "technologies", "competencies", "core skills", "tools"),
+    "skills": (
+        "skills", "technical skills", "technologies", "competencies", "core skills", "tools",
+        "competences", "core competencies", "key competencies", "it skills", "computer skills",
+    ),
     "summary": ("summary", "profile", "objective", "about me", "about", "personal statement"),
     "languages": ("languages", "spoken languages"),
+    # (1 Dec) A UK CV's catch-all at the bottom: "Skills: …", "IT: …", "Languages: …", "Interests: …"
+    # rows under one heading. Unrecognised, its rows fell into the section above and were lost with
+    # it. Only its labelled rows are read (`_read_skills(labelled_only=True)`).
+    "additional": (
+        "additional information", "other information", "further information", "additional details",
+    ),
     "links": ("links", "contact", "details", "personal details"),
     "interests": (
         "interests", "hobbies", "references", "awards", "certifications", "publications",
@@ -48,6 +57,26 @@ HEADINGS: dict[str, tuple[str, ...]] = {
         "volunteering", "positions responsibility",
     ),
 }  # fmt: skip
+
+# Headings that only count as the whole line. "Software" and "IT" name a skills section on plenty of
+# CVs, but as a phrase they also open a job title ("Software Engineer", "IT Support Technician"), and
+# the start-of-line rules below would turn that title into a heading.
+_EXACT_HEADINGS: dict[str, str] = {
+    "software": "skills", "it": "skills", "ict": "skills", "it literacy": "skills",
+    "computer literacy": "skills",
+}  # fmt: skip
+
+# Words that make a heading a skills heading whatever else it names (1 Dec): "Interests & Skills"
+# and "Languages and Skills" matched their first word's section, and Interests is thrown away whole.
+_SKILL_HEADING_WORDS = frozenset({"skills", "competencies", "competences"})
+# ...unless it also names a section that carries entries: "Experience & Skills" is still Experience.
+_ENTRY_HEADING_WORDS = frozenset({"experience", "employment", "education", "projects", "qualifications"})
+
+# A line that is page furniture rather than content (1 Dec). "References available upon request
+# Page 1 of 2" is a PDF footer, and it starts with "references", so it was read as the References
+# heading: everything after it on page 2 — a whole job, on the law CV — fell into Interests and
+# was dropped. On the same CV in its 16 Nov reading, the skills went with it.
+_NOISE = re.compile(r"(?i)^\s*(?:references?\s+(?:are\s+)?(?:available\s+)?(?:up)?on\s+request\b|page\s+\d+(?:\s+of\s+\d+)?\s*$)")
 
 # Words that join two heading words without changing the heading: "Honours & Awards",
 # "Education and Qualifications", "Areas of Interest".
@@ -130,6 +159,11 @@ def _heading(line: str) -> str | None:
         return None
     lowered = re.sub(r"[^a-z\s]", " ", text.lower()).strip()
     lowered = re.sub(r"\s+", " ", lowered)
+    if lowered in _EXACT_HEADINGS:
+        return _EXACT_HEADINGS[lowered]
+    named = {w for w in lowered.split() if w not in _JOINERS}
+    if named & _SKILL_HEADING_WORDS and not named & _ENTRY_HEADING_WORDS and len(named) <= MAX_HEADING_WORDS:
+        return "skills"
     for section, names in HEADINGS.items():
         if any(lowered == name or lowered.startswith(name + " ") for name in names):
             return section
@@ -166,6 +200,8 @@ def _sections(lines: list[str]) -> tuple[list[str], dict[str, list[str]]]:
     found: dict[str, list[str]] = {}
     current: str | None = None
     for line in lines:
+        if _NOISE.match(line):
+            continue
         section = _heading(line)
         if section:
             current = section
@@ -453,42 +489,359 @@ def _education(lines: list[str], ambiguous: list[str]) -> list[ParsedEducation]:
     return out
 
 
-def _terms(lines: list[str]) -> list[str]:
-    """Skills, from however the CV lists them: one per line, comma-separated, or both.
+# ---- skills and spoken languages -------------------------------------------------------------
 
-    A line with a leading label keeps only what follows it ("Languages: Python, Go"), because
-    the label is a category of the CV's own invention and not a skill anyone searches for.
+# A skill is short; anything longer is a sentence about the person. Measured without a bracketed
+# qualifier (1 Dec): "Legal Research (Lexis+, Westlaw UK, Practical Law)" is a short skill with a
+# detail, not a 49-character sentence. 40, not 30 (1 Dec): "Document Drafting & Proofreading" (32)
+# is a skill a law CV lists, and was being dropped.
+MAX_SKILL_CHARS = 40
+MAX_SKILL_WORDS = 4
+# The whole term, qualifier included, still has a ceiling: a bracket holding a paragraph is prose.
+MAX_TERM_CHARS = 80
+MAX_SKILLS = 40  # ParsedCv caps at 40
+
+_OPEN_BRACKETS, _CLOSE_BRACKETS = "([{", ")]}"
+_ITEM_SEPARATORS = ",;|•·"
+_BRACKETED = re.compile(r"\s*[(\[{][^)\]}]*[)\]}]")
+
+# Spoken languages, as a closed list (1 Dec). "Languages: Python, Go" is a row of programming
+# languages and stays in skills; "English (Native)" is not a skill at all. Only a name on this list,
+# or one carrying a level like "(Native)", is moved to `languages`.
+NATURAL_LANGUAGES = frozenset({
+    "afrikaans", "akan", "albanian", "amharic", "arabic", "armenian", "azerbaijani", "basque",
+    "belarusian", "bengali", "bosnian", "british sign language", "bsl", "bulgarian", "burmese",
+    "cantonese", "catalan", "chinese", "croatian", "czech", "danish", "dutch", "english",
+    "estonian", "farsi", "filipino", "finnish", "flemish", "french", "gaelic", "galician",
+    "georgian", "german", "greek", "gujarati", "hausa", "hebrew", "hindi", "hungarian",
+    "icelandic", "igbo", "indonesian", "irish", "italian", "japanese", "kannada", "kazakh",
+    "khmer", "kinyarwanda", "korean", "kurdish", "lao", "latin", "latvian", "lingala",
+    "lithuanian", "luganda", "luxembourgish", "macedonian", "malay", "malayalam", "maltese",
+    "mandarin", "mandarin chinese", "marathi", "mongolian", "nepali", "norwegian", "pashto",
+    "persian", "polish", "portuguese", "punjabi", "romanian", "russian", "scottish gaelic",
+    "serbian", "shona", "sign language", "sinhala", "slovak", "slovenian", "somali", "spanish",
+    "swahili", "swedish", "tagalog", "tamil", "telugu", "thai", "tigrinya", "turkish", "twi",
+    "ukrainian", "urdu", "uzbek", "vietnamese", "welsh", "wolof", "xhosa", "yoruba", "zulu",
+})  # fmt: skip
+_LANGUAGE_NAME = "|".join(sorted((re.escape(x) for x in NATURAL_LANGUAGES), key=len, reverse=True))
+# How CVs state a spoken language's level. A bracket holding one of these after any name is a
+# spoken language even when the name is not on the list above ("Luganda (Native)").
+SPOKEN_LEVEL = re.compile(
+    r"(?i)^(?:native|native speaker|mother tongue|first language|bilingual|fluent|fluency|"
+    r"proficient|professional|professional working(?: proficiency)?|full professional(?: proficiency)?|"
+    r"working(?: proficiency| knowledge)?|limited working(?: proficiency)?|business(?: level)?|"
+    r"conversational|intermediate|upper[- ]intermediate|lower[- ]intermediate|advanced|basic|"
+    r"beginner|elementary|good|[abc][12](?:\s*level)?|gcse|a[- ]level)$"
+)
+# The levels that only ever describe a spoken language. "Excel (Advanced)" and "Python (Proficient)"
+# are skills with a level; "Luganda (Native)" can only be a language, list or no list.
+SPOKEN_ONLY_LEVEL = re.compile(
+    r"(?i)^(?:native|native speaker|mother tongue|first language|bilingual|fluent|conversational|"
+    r"[abc][12](?:\s*level)?)$"
+)
+_LANGUAGE_FIRST = re.compile(
+    rf"(?i)^(?P<name>{_LANGUAGE_NAME})\b\s*(?:[(\[]\s*(?P<a>[^)\]]+?)\s*[)\]]|[-–—:]\s*(?P<b>.+)|\s+(?P<c>.+))?$"
+)
+_LEVEL_FIRST = re.compile(rf"(?i)^(?P<level>.+?)\s+(?:in\s+)?(?P<name>{_LANGUAGE_NAME})$")
+_ANY_WITH_LEVEL = re.compile(r"^(?P<name>[A-Za-z][A-Za-z ]{1,24}?)\s*[(\[]\s*(?P<level>[^)\]]+?)\s*[)\]]$")
+
+# What a row's label says the row is. A label naming spoken languages routes each item by the list
+# above; one naming interests or a licence is not skills at all, however it is punctuated — under
+# "Skills, Activities & Interests", "Interests: running, chess" was two skills.
+_LANGUAGE_LABEL = frozenset({"language", "languages", "spoken"})
+_OTHER_LABEL = frozenset({
+    "interests", "interest", "hobbies", "hobby", "activities", "achievements", "awards",
+    "volunteering", "volunteer", "references", "referees", "publications", "sports", "sport",
+    "memberships", "membership", "driving", "licence", "license", "nationality", "visa",
+    "availability", "notice", "birth", "dob", "extracurricular",
+})  # fmt: skip
+_SKILL_LABEL = frozenset({
+    "skill", "skills", "it", "ict", "software", "technical", "technology", "technologies", "tech",
+    "tools", "tooling", "computer", "computing", "programming", "digital", "systems",
+    "frameworks", "platforms", "applications", "packages", "competencies", "competences",
+    "expertise", "proficiencies",
+})  # fmt: skip
+
+
+def _depth(text: str) -> int:
+    """How many brackets are still open at the end of the text."""
+    depth = 0
+    for ch in text:
+        if ch in _OPEN_BRACKETS:
+            depth += 1
+        elif ch in _CLOSE_BRACKETS:
+            depth = max(0, depth - 1)
+    return depth
+
+
+def _compound_slash(text: str, at: int) -> bool:
+    """Whether the slash at `at` joins one term rather than separating two.
+
+    "C/C++", "CI/CD", "TCP/IP", "A/B testing", "UI/UX", "PL/SQL": a slash between two short tokens
+    with no space around it is part of the name. "HTML/CSS" and "Word / Excel" are two skills.
     """
-    out: list[str] = []
-    seen: set[str] = set()
-    for line in lines:
-        text = BULLET.sub("", line).strip()
-        if not text:
+    left = re.search(r"[^\s,;|/()\[\]{}]*$", text[:at]).group(0)
+    right = re.match(r"[^\s,;|/()\[\]{}]*", text[at + 1 :]).group(0)
+    return 1 <= len(left) <= 3 and 1 <= len(right) <= 3
+
+
+def _split_items(text: str) -> list[str]:
+    """A list row split into its items, never inside a bracket (1 Dec).
+
+    The split used to ignore brackets, so "Legal Research (Lexis+, Westlaw UK, Practical Law)" came
+    out as "Legal Research (Lexis+", "Westlaw UK" and "Practical Law)" — three broken skills on the
+    law CV's v13. Separators only count at bracket depth 0.
+    """
+    items: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for at, ch in enumerate(text):
+        if ch in _OPEN_BRACKETS:
+            depth += 1
+        elif ch in _CLOSE_BRACKETS:
+            depth = max(0, depth - 1)
+        elif depth == 0 and (
+            ch in _ITEM_SEPARATORS
+            or (ch == "/" and not _compound_slash(text, at))
+            or (ch == " " and text[at + 1 : at + 2] == " ")  # a run of spaces: a column gap
+        ):
+            items.append("".join(buf))
+            buf = []
             continue
-        if ":" in text:
-            text = text.split(":", 1)[1]
-        for term in re.split(r"[,;|•·/]|\s{2,}", text):
-            clean = term.strip(" .")
-            # A sentence is a claim about the person, not a skill. Skills are short.
-            if clean and len(clean) <= 30 and len(clean.split()) <= 4 and clean.casefold() not in seen:
-                seen.add(clean.casefold())
-                out.append(clean)
-    return out[:40]  # ParsedCv caps at 40
+        buf.append(ch)
+    items.append("".join(buf))
+    return [item.strip() for item in items if item.strip()]
+
+
+def _label(text: str) -> tuple[str | None, str]:
+    """`("Software & Languages", "Microsoft Office …")` from a labelled row; `(None, text)` otherwise.
+
+    The colon has to be outside any bracket and near the start: "Excel (pivot tables: advanced)"
+    has no label.
+    """
+    depth = 0
+    for at, ch in enumerate(text[:41]):
+        if ch in _OPEN_BRACKETS:
+            depth += 1
+        elif ch in _CLOSE_BRACKETS:
+            depth = max(0, depth - 1)
+        elif ch == ":" and depth == 0:
+            label = text[:at].strip()
+            if label and len(label.split()) <= 5:
+                return label, text[at + 1 :].strip()
+            break
+    return None, text
+
+
+def _label_kind(label: str | None) -> str | None:
+    """What a row's label says the row is: languages, other, skills, or None (a skill, or unknown)."""
+    if not label:
+        return None
+    words = set(re.findall(r"[a-z]+", label.lower()))
+    if words & _LANGUAGE_LABEL:
+        return "languages"
+    if words & _OTHER_LABEL:
+        return "other"
+    if words & _SKILL_LABEL:
+        return "skills"
+    return None
+
+
+def _has_separator(text: str) -> bool:
+    return len(_split_items(text)) > 1
+
+
+def _logical_lines(lines: list[str]) -> list[str]:
+    """Rows, with the PDF's line wrapping undone (1 Dec).
+
+    A PDF wraps a long skills row onto the next line, and the break lands anywhere: "Companies House
+    / Filings" became two skills, and "Legal Research (Lexis+, Westlaw UK, / Practical Law)" split a
+    bracket across lines. A line continues the row above when a bracket is still open, when the row
+    ended on a separator, or when the row is labelled and this line is not (a CV that labels its
+    rows labels all of them). A bullet or a blank line always starts a new row, and a one-per-line
+    list — no separators — is never joined.
+    """
+    rows: list[str] = []
+    above = ""  # the physical line above, empty after a blank line
+    for line in lines:
+        if not line.strip() or _NOISE.match(line):
+            above = ""
+            continue
+        bulleted = bool(BULLET.match(line))
+        text = BULLET.sub("", line).strip()
+        if rows and above and not bulleted and _continues(rows[-1], above, text):
+            rows[-1] = f"{rows[-1]} {text}"
+        else:
+            rows.append(text)
+        above = line.strip()
+    return rows
+
+
+def _continues(row: str, physical_above: str, text: str) -> bool:
+    """Whether `text` is the wrapped tail of `row` (see `_logical_lines`)."""
+    if _depth(row):
+        return True
+    label, _ = _label(text)
+    if label:
+        return False
+    if row.rstrip().endswith((",", ";", "&", "/", " and", " or")):
+        return True
+    if row.rstrip().endswith("."):
+        return False
+    row_label, body = _label(row)
+    if row_label and (not body or _has_separator(body)) and (_has_separator(text) or len(text.split()) <= 3):
+        return True
+    # An unlabelled row wraps too, but "Python, Go / Docker, Kubernetes" is just as often two rows.
+    # Only a line long enough to have hit the page edge is read as wrapped.
+    return len(physical_above) >= 75 and _has_separator(row)
+
+
+def _tidy(item: str) -> str:
+    """An item without its trailing full stop, a leading "and", or a bracket its pair was cut from."""
+    clean = item.strip(" .:;*")
+    clean = re.sub(r"(?i)^(?:and|&)\s+", "", clean)
+    opens = sum(clean.count(ch) for ch in _OPEN_BRACKETS)
+    closes = sum(clean.count(ch) for ch in _CLOSE_BRACKETS)
+    if opens > closes:
+        # "Virtual Data Rooms (HighQ" with its closing half lost: keep the skill, drop the stub.
+        clean = re.split(r"\s*[(\[{]", clean, maxsplit=1)[0]
+    elif closes > opens:
+        clean = clean.strip(_CLOSE_BRACKETS)  # "Practical Law)", the other half of the same cut
+    return clean.strip(" .:;")
+
+
+def _short(term: str) -> bool:
+    """A skill, not a sentence: short once its bracketed qualifier is set aside."""
+    base = _BRACKETED.sub("", term).strip()
+    return bool(base) and len(base) <= MAX_SKILL_CHARS and len(base.split()) <= MAX_SKILL_WORDS and len(term) <= MAX_TERM_CHARS
+
+
+def _spoken(item: str, *, labelled: bool) -> ParsedLanguage | None:
+    """The spoken language an item names, if it names one.
+
+    `labelled` is a row whose label says languages: there a bare "French" is a language. Anywhere
+    else it takes a stated level ("English (Native)", "Fluent in Spanish") to move an item out of
+    skills — a skills row that happens to say "Latin" is left alone.
+    """
+    if found := _LANGUAGE_FIRST.match(item):
+        level = (found.group("a") or found.group("b") or found.group("c") or "").strip()
+        if (level and SPOKEN_LEVEL.match(level)) or (labelled and len(level.split()) <= 3):
+            return ParsedLanguage(name=found.group("name"), level=level)
+        return None
+    if (found := _LEVEL_FIRST.match(item)) and SPOKEN_LEVEL.match(found.group("level").strip()):
+        return ParsedLanguage(name=found.group("name"), level=found.group("level").strip())
+    if (found := _ANY_WITH_LEVEL.match(item)) and SPOKEN_ONLY_LEVEL.match(found.group("level")):
+        return ParsedLanguage(name=found.group("name").strip(), level=found.group("level"))
+    return None
+
+
+def _read_skills(lines: list[str], *, labelled_only: bool = False) -> tuple[list[str], list[ParsedLanguage]]:
+    """Skills and spoken languages, from however a section lists them.
+
+    One per line, comma-separated, labelled rows, or a mix. A row's label is the CV's own category
+    ("Legal & Technical:") and not a skill — except when what follows it is a sentence, where the
+    label is the only skill on the row: "Communication: Confident explaining options to customers"
+    is the skill Communication (1 Dec — a CV written that way came back with no skills at all).
+
+    `labelled_only` is for a catch-all section ("Additional Information"), where an unlabelled line
+    is a sentence about the person and only a "Skills:" / "IT:" / "Languages:" row is a list.
+    """
+    skills: list[str] = []
+    spoken: list[ParsedLanguage] = []
+    for row in _logical_lines(lines):
+        label, body = _label(row)
+        kind = _label_kind(label)
+        if kind == "other" or (labelled_only and kind not in ("skills", "languages")):
+            continue
+        kept: list[str] = []
+        prose = False
+        for item in _split_items(body):
+            clean = _tidy(item)
+            if not clean:
+                continue
+            if language := _spoken(clean, labelled=kind == "languages"):
+                spoken.append(language)
+            elif _short(clean):
+                kept.append(clean)
+            else:
+                prose = True
+        if not kept and prose and label and kind is None and _short(label):
+            kept.append(label)
+        skills.extend(kept)
+    return skills, spoken
+
+
+def _unique(terms: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for term in terms:
+        if term.casefold() not in seen:
+            seen.add(term.casefold())
+            out.append(term)
+    return out
 
 
 def _languages(lines: list[str]) -> list[ParsedLanguage]:
-    """Spoken languages. "German (fluent)" and "German — fluent" both arrive here."""
+    """Spoken languages. "German (fluent)", "German — fluent" and "English (Native), French (B2)"
+    all arrive here."""
     out: list[ParsedLanguage] = []
-    for line in lines:
-        text = BULLET.sub("", line).strip(" .")
-        if not text:
-            continue
-        found = re.match(r"(?i)^([a-z\s]+?)\s*[(—–:-]\s*([a-z\s\d()]+?)\)?\s*$", text)
-        if found:
-            out.append(ParsedLanguage(name=found.group(1).strip(), level=found.group(2).strip()))
-        elif len(text.split()) == 1:
-            out.append(ParsedLanguage(name=text, level=""))
+    for row in _logical_lines(lines):
+        _, body = _label(row)
+        for item in _split_items(body):
+            text = _tidy(item)
+            if not text:
+                continue
+            if language := _spoken(text, labelled=True):
+                out.append(language)
+                continue
+            # A language this module has no list entry for is still a language under this heading.
+            found = re.match(r"(?i)^([a-z\s]+?)\s*[(—–:-]\s*([a-z\s\d()]+?)\)?\s*$", text)
+            if found:
+                out.append(ParsedLanguage(name=found.group(1).strip(), level=found.group(2).strip()))
+            elif len(text.split()) == 1:
+                out.append(ParsedLanguage(name=text, level=""))
     return out
+
+
+def _languages_section(lines: list[str]) -> tuple[list[str], list[ParsedLanguage]]:
+    """A "Languages" section, which a CS CV uses for programming languages (1 Dec).
+
+    A row naming no spoken language and no level ("Python, Java, Go") is skills; anything else is
+    read as spoken languages, so an unlisted language ("Luganda") under this heading is still kept.
+    """
+    skills: list[str] = []
+    spoken: list[ParsedLanguage] = []
+    for row in _logical_lines(lines):
+        _, body = _label(row)
+        items = [_tidy(item) for item in _split_items(body)]
+        items = [item for item in items if item]
+        spoken_like = any(_LANGUAGE_FIRST.match(item) or _spoken(item, labelled=False) for item in items)
+        if len(items) > 1 and not spoken_like:
+            skills.extend(item for item in items if _short(item))
+            continue
+        spoken.extend(_languages([row]))
+    return skills, spoken
+
+
+def _unique_languages(languages: list[ParsedLanguage]) -> list[ParsedLanguage]:
+    seen: set[str] = set()
+    out: list[ParsedLanguage] = []
+    for language in languages:
+        if language.name.casefold() not in seen:
+            seen.add(language.name.casefold())
+            out.append(language)
+    return out
+
+
+def _mentions_skills(lines: list[str]) -> bool:
+    """Whether the CV has a skills heading or a "Skills:" row anywhere — i.e. lists skills."""
+    for line in lines:
+        if BULLET.match(line) is None and _heading(line) == "skills":
+            return True
+        label, body = _label(BULLET.sub("", line).strip())
+        if label and body and _label_kind(label) == "skills":
+            return True
+    return False
 
 
 def extract(text: str) -> Extraction:
@@ -532,6 +885,14 @@ def extract(text: str) -> Extraction:
     if not name:
         return Extraction(decline="no name found above the first heading")
 
+    skills, languages = _skills_and_languages(lines, preamble, sections)
+    # (1 Dec) A CV that lists skills and came back with none is the confident-and-wrong case: the
+    # local account's v10–v12 imported with zero skills, nothing flagged it, and the onboarding
+    # profile step failed on it for days. Skills under a heading this didn't recognise, or written
+    # as sentences it can't cut into terms, go to the model rather than silently to nothing.
+    if not skills and _mentions_skills(lines):
+        return Extraction(decline="the CV lists skills but none could be read")
+
     summary = " ".join(line.strip() for line in sections.get("summary", []) if line.strip())
     return Extraction(
         cv=ParsedCv(
@@ -543,8 +904,33 @@ def extract(text: str) -> Extraction:
             experience=experience,
             projects=projects,
             education=education,
-            skills=_terms(sections.get("skills", [])),
-            languages=_languages(sections.get("languages", [])),
+            skills=skills,
+            languages=languages,
         ),
         ambiguous=ambiguous,
     )
+
+
+def _skills_and_languages(
+    lines: list[str], preamble: list[str], sections: dict[str, list[str]]
+) -> tuple[list[str], list[ParsedLanguage]]:
+    """Every skill and spoken language the CV lists, wherever it lists them (1 Dec).
+
+    The Skills section first; then labelled rows in the catch-all sections ("Additional
+    Information", "Interests") — "IT: Word, Excel" sits there on many UK CVs; and only when all of
+    that found nothing, a "Skills:" row anywhere at all, since a skills heading this module missed
+    leaves its rows in whichever section came before it.
+    """
+    skills, spoken = _read_skills(sections.get("skills", []))
+    listed_skills, listed_spoken = _languages_section(sections.get("languages", []))
+    skills += listed_skills
+    for name in ("additional", "interests"):
+        found, found_spoken = _read_skills(sections.get(name, []), labelled_only=True)
+        skills += found
+        spoken += found_spoken
+    if not skills:
+        everywhere = [preamble, *(body for name, body in sections.items() if name not in ("additional", "interests"))]
+        for body in everywhere:
+            rows = [row for row in _logical_lines(body) if _label_kind(_label(row)[0]) == "skills"]
+            skills += _read_skills(rows, labelled_only=True)[0]
+    return _unique(skills)[:MAX_SKILLS], _unique_languages([*listed_spoken, *spoken])

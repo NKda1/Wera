@@ -12,12 +12,14 @@ from sqlalchemy.orm import ORMExecuteState, Session, sessionmaker, with_loader_c
 from ..settings import get_settings
 from ..tenancy import current_user
 from .models import (
+    AccountWatchRow,
     ApplicationRow,
     ContactRow,
     DecisionRow,
     DocumentRow,
     FitReportRow,
     IntakeRunRow,
+    JobPreferencesRow,
     JobRow,
     LlmCallRow,
     MasterCvRow,
@@ -47,7 +49,16 @@ def make_engine(url: str) -> Engine:
         return engine
     if parsed.drivername == "postgresql":
         url = parsed.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
-    return create_engine(url, pool_pre_ping=True)
+    settings = get_settings()
+    # A database that can't be reached fails in 10 s rather than hanging start-up (1 Dec: a VPN
+    # swallowed the Supabase handshake and `pnpm dev` sat there with no error).
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        connect_args={"connect_timeout": 10},
+    )
 
 
 # Every table whose rows belong to one account. Each of them has a `user_id`, and the listener
@@ -67,6 +78,8 @@ ACCOUNT_OWNED = (
     IntakeRunRow,
     LlmCallRow,
     SkillNoteRow,
+    AccountWatchRow,
+    JobPreferencesRow,
 )
 
 

@@ -221,19 +221,26 @@ Pipeline per email:
 | Ashby | `GET https://api.ashbyhq.com/posting-api/job-board/{org}?includeCompensation=true` | Free, no auth |
 | Lever | `GET https://api.lever.co/v0/postings/{company}?mode=json` | Free, no auth |
 
-**`companies.yaml` maintains itself** (ATS-05). Nobody has to know which employers to watch, and
+**The watchlist maintains itself** (ATS-05). Nobody has to know which employers to watch, and
 — more importantly — nobody has to keep knowing: a watchlist that stopped being updated looks
 exactly like a working one. Once a week, one Firecrawl search per target title, restricted to
 the vendors' own board domains, turns "AI Engineer" into a set of board tokens. Each is
-confirmed by fetching its feed before being written to the file, so a token that was indexed
-once but no longer answers never gets in. Entries you added by hand are never touched.
+confirmed by fetching its feed before it is written, so a token that was indexed once but no
+longer answers never gets in. The boards live in one shared table (`companies`, migration 0021),
+so a board is fetched once however many accounts watch it, and each account has its own watches
+(`account_watches`). The discovery clock is platform-wide: one pass serves everyone. A board
+that stops answering is switched off after three failed fetches in a row; a board you pinned
+or added by hand is never switched off, and `companies.yaml` only seeds those hand-pinned boards.
 
 ```
 your target titles ──► 1 Firecrawl search per title, on the ATS domains  (weekly · 2 credits each)
                            │
                            ├─► board tokens parsed from the result URLs
                            ├─► each confirmed against its live feed      (free)
-                           └─► companies.yaml  ──► polled every morning  (free)
+                           ├─► companies (shared) + account_watches      (per account)
+                           └─► one batched model call tags new boards by industry (NACE section)
+                                                  │
+                                    polled every morning, once per board (free)
 ```
 
 The split is what makes it affordable: **discovery is paid and occasional, watching is free and
@@ -520,7 +527,7 @@ Goal: WERA finds and ranks jobs for you every morning.
 - [x] LangGraph graph with a Postgres checkpointer (SQLite under the unit tests); Gate 1 and Gate 2 as `interrupt()`
 - [x] PDF and DOCX export, and a database that survives a restart (the two Phase 1 gaps)
 - [x] LLM gateway: LangChain → OpenRouter → Pydantic, with per-tier fallbacks, a weekly budget and `llm_calls` accounting
-- [x] Scheduled intake: board search and `companies.yaml` watchlist daily, inbox every three hours
+- [x] Scheduled intake: board search and the employer watchlist daily, inbox every three hours
 - [x] Pre-filter (hard rules + local embeddings), fit scoring on the scoring tier, weighted ranking in code
 - [x] Answer packs, with sensitive questions never drafted
 - [x] Golden eval set (20 ads) and a model-swap regression check: `uv run wera eval --model <id>`

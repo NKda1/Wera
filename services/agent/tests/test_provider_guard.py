@@ -92,10 +92,10 @@ class TestTheGuard:
 
     def test_the_day_is_metered_and_a_search_stops_at_its_share(self, redis):
         g = guard(redis, config=CONFIG.model_copy(update={"daily": {"serper": 10}}), today=lambda: "2026-11-13")
-        g.count(7)
-        assert g.used_today() == 7 and not g.spent()
+        g.count(5)
+        assert g.used_today() == 5 and not g.spent()
         g.count()
-        assert g.spent()  # 8 of 10 is the 80% searches may use
+        assert g.spent()  # 6 of 10: 80% searches may use, less the 20% kept back for scheduled runs
         assert guard(redis, today=lambda: "2026-11-14").used_today() == 0
 
     def test_clear_jobs_clears_answers_but_not_breakers_or_meters(self, redis):
@@ -196,39 +196,40 @@ class TestSerperBehindTheGuard:
     def test_a_spent_day_stops_the_search_before_it_asks(self, key, redis):
         route = respx.post(serper.ENDPOINT).mock(return_value=httpx.Response(200, json=ORGANIC))
         g = guard(redis, config=CONFIG.model_copy(update={"daily": {"serper": 10}}))
-        g.count(7)
+        g.count(5)
         c = client(redis, guard=g)
-        assert c.search("a", gl="gb", hl="en")  # the eighth
+        assert c.search("a", gl="gb", hl="en")  # the sixth
         assert c.search("b", gl="gb", hl="en") is None and c.stopped == "daily_budget"
-        assert route.call_count == 1 and g.used_today() == 8
+        assert route.call_count == 1 and g.used_today() == 6
 
     @respx.mock
-    def test_searches_stop_at_200_of_250_and_lookups_go_on_to_250(self, key, redis):
+    def test_searches_stop_short_of_200_and_lookups_go_on_to_250(self, key, redis):
         """23 Nov, the user: "increase the searches to 200 then retain some left over for look
-        ups". One meter: a search's client stops at `stop_at` of the day, a lookup client (a lead's
-        original, a copy, a preview read) goes on into the 50 kept for it."""
+        ups". 31 Nov: an interactive search keeps 20% of its share back for scheduled runs, so it stops at
+        160 of 250; a lookup client (a lead's original, a copy, a preview read) goes on into the 50 kept
+        for it, and a scheduled run may use the 200."""
         route = respx.post(serper.ENDPOINT).mock(return_value=httpx.Response(200, json=ORGANIC))
         g = guard(redis, config=CONFIG.model_copy(update={"daily": {"serper": 250}, "stop_at": 0.8}))
-        g.count(199)
-        assert g.left_today() == (1, 200) and g.lookups_left_today() == (50, 50)
+        g.count(159)
+        assert g.left_today() == (1, 160) and g.lookups_left_today() == (50, 50)
         searching = client(redis, guard=g)
-        assert searching.search("a", gl="gb", hl="en")  # the 200th
+        assert searching.search("a", gl="gb", hl="en")  # the 160th
         assert searching.search("b", gl="gb", hl="en") is None and searching.stopped == "daily_budget"
         assert g.spent() and not g.spent(lookups=True)
         looking = client(redis, guard=g, lookups=True, max_queries=100)
-        for i in range(50):
+        for i in range(90):
             assert looking.search(f"lookup {i}", gl="gb", hl="en"), i
         assert looking.search("one more", gl="gb", hl="en") is None and looking.stopped == "daily_budget"
-        assert g.used_today() == 250 and route.call_count == 51
-        assert g.left_today() == (0, 200) and g.lookups_left_today() == (0, 50)
+        assert g.used_today() == 250 and route.call_count == 91
+        assert g.left_today() == (0, 160) and g.lookups_left_today() == (0, 50)
 
     def test_the_lookups_reserve_is_the_least_left_for_them(self, redis):
         """Lookups made while searches still could draw on the shared day: what is left of the day
-        past 200 is the lookups', whatever drew the rest."""
+        past the searches' share is the lookups', whatever drew the rest."""
         g = guard(redis, config=CONFIG.model_copy(update={"daily": {"serper": 250}, "stop_at": 0.8}))
         assert g.lookups_left_today() == (50, 50)
         g.count(220)
-        assert g.left_today() == (0, 200) and g.lookups_left_today() == (30, 50)
+        assert g.left_today() == (0, 160) and g.lookups_left_today() == (30, 50)
         assert (
             guard(redis, config=CONFIG.model_copy(update={"daily": {"serper": 10}, "stop_at": 1.0})).lookups_left_today() is None
         )
@@ -243,3 +244,34 @@ class TestSerperBehindTheGuard:
 
 
 ORGANIC_ROW = {"url": "https://builtinlondon.uk/job/grad-swe/1", "title": "Graduate Software Engineer", "snippet": "London", "date": None, "position": 1}  # fmt: skip
+
+
+class TestSerperSharesAndChargesOnce:
+    """31 Nov: Serper follows the job APIs' fair share, takes its count atomically, and charges only for an answer."""
+
+    @respx.mock
+    def test_an_account_past_its_share_is_stopped_with_that_reason(self, key, redis):
+        route = respx.post(serper.ENDPOINT).mock(return_value=httpx.Response(200, json=ORGANIC))
+        config = CONFIG.model_copy(update={"daily": {"serper": 250}, "stop_at": 0.8})
+        ana = Guard(redis, "serper", config=config, sleep=lambda _s: None, account="ana")
+        Guard(redis, "serper", config=config, sleep=lambda _s: None, account="ben").count(1)
+        # two callers: the interactive ceiling is 160 (250 * 0.8 less the 20% kept back), split two ways: 80 each
+        ana.count(80)
+        c = client(redis, guard=ana)
+        assert c.search("a", gl="gb", hl="en") is None
+        assert c.stopped == "account_share" and route.call_count == 0
+
+    @respx.mock
+    def test_a_query_that_is_not_answered_is_given_back(self, key, redis):
+        respx.post(serper.ENDPOINT).mock(return_value=httpx.Response(401, json={"message": "bad key"}))
+        g = guard(redis)
+        c = client(redis, guard=g)
+        assert c.search("a", gl="gb", hl="en") is None
+        assert c.stopped == "SERPER_AUTH" and g.used_today() == 0
+
+    @respx.mock
+    def test_an_answered_query_is_charged_once(self, key, redis):
+        respx.post(serper.ENDPOINT).mock(return_value=httpx.Response(200, json=ORGANIC))
+        g = guard(redis)
+        assert client(redis, guard=g).search("a", gl="gb", hl="en")
+        assert g.used_today() == 1

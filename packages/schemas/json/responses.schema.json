@@ -1774,6 +1774,16 @@
       "title": "EducationDemand",
       "type": "object"
     },
+    "EmploymentType": {
+      "enum": [
+        "permanent",
+        "contract",
+        "graduate",
+        "internship",
+        "part_time"
+      ],
+      "type": "string"
+    },
     "ErrorDetail": {
       "properties": {
         "code": {
@@ -1826,6 +1836,22 @@
         "demo"
       ],
       "title": "Estimate",
+      "type": "object"
+    },
+    "FamilyOption": {
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/RoleFamily"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ],
+      "title": "FamilyOption",
       "type": "object"
     },
     "FamilyShare": {
@@ -2284,6 +2310,22 @@
       "title": "InboxSettings",
       "type": "object"
     },
+    "IndustryOption": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "label"
+      ],
+      "title": "IndustryOption",
+      "type": "object"
+    },
     "IntakeChannel": {
       "enum": [
         "board_search",
@@ -2370,6 +2412,13 @@
           "default": 0,
           "type": "integer"
         },
+        "refusals": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "results": {
           "type": "integer"
         },
@@ -2415,6 +2464,7 @@
         "queued",
         "batchSize",
         "errors",
+        "refusals",
         "stageProgress",
         "log"
       ],
@@ -2701,6 +2751,104 @@
         "possiblyClosed"
       ],
       "title": "JobList",
+      "type": "object"
+    },
+    "JobPreferences": {
+      "description": "What kind of job the person wants (PRF-07). `answered_at` is set when it is saved.",
+      "properties": {
+        "answeredAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "countries": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dealBreakers": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "employmentTypes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EmploymentType"
+          },
+          "type": "array"
+        },
+        "family": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoleFamily"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "industries": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "relocate": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remote": {
+          "anyOf": [
+            {
+              "enum": [
+                "any",
+                "remote_only",
+                "no_remote"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seniority": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Seniority"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "family",
+        "employmentTypes",
+        "seniority",
+        "remote",
+        "industries",
+        "dealBreakers",
+        "countries",
+        "relocate",
+        "answeredAt"
+      ],
+      "title": "JobPreferences",
       "type": "object"
     },
     "JobSource": {
@@ -3632,6 +3780,29 @@
       "title": "Person",
       "type": "object"
     },
+    "PersonaOptions": {
+      "description": "What the Job Type QA offers: the role families and the industries, with their labels. Read\nfrom the agent so the form can't drift from what it validates against.",
+      "properties": {
+        "families": {
+          "items": {
+            "$ref": "#/$defs/FamilyOption"
+          },
+          "type": "array"
+        },
+        "industries": {
+          "items": {
+            "$ref": "#/$defs/IndustryOption"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "families",
+        "industries"
+      ],
+      "title": "PersonaOptions",
+      "type": "object"
+    },
     "PlaceOption": {
       "description": "SRCH-11: a country the profile can target, and what would search it there.\n\nOffered whether or not a reviewed board covers it \u2014 the open web search reaches every one,\nand the job APIs most \u2014 so the picker is no longer limited to where the boards happen to be.",
       "properties": {
@@ -4006,6 +4177,23 @@
       ],
       "title": "Role",
       "type": "object"
+    },
+    "RoleFamily": {
+      "enum": [
+        "quantitative",
+        "data",
+        "software",
+        "finance",
+        "consulting",
+        "legal",
+        "marketing",
+        "sales",
+        "operations",
+        "engineering",
+        "health",
+        "other"
+      ],
+      "type": "string"
     },
     "RoleHistory": {
       "properties": {

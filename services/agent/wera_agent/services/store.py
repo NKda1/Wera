@@ -45,7 +45,7 @@ from ..domain import cv_build, cv_extract, dedupe, description, filters
 from ..domain.applications import ALLOWED
 from ..domain.cv_profile import build_profile
 from ..domain.places import COUNTRIES
-from ..domain.profile_diff import profile_diff
+from ..domain.profile_diff import diff_lists, profile_diff
 from ..domain.scoring import (
     PREVIEW_GOOD,
     PREVIEW_STRONG,
@@ -103,7 +103,7 @@ from ..schemas.pack import (
     Pack,
     TailoredCV,
 )
-from ..schemas.profile import SearchProfile, WhereChange
+from ..schemas.profile import ProfileChannels, SearchProfile, WhereChange
 from ..schemas.runs import ChannelSummary, Estimate, IntakeRun, PreviewReadTally, RunError, RunIds, RunStep
 from ..schemas.settings import DEFAULT_SEARCH_CRON, SecretsStatus, SettingsPatch, SettingsResponse
 from ..schemas.strategy import PlannedQuery, TargetMatrix
@@ -171,15 +171,18 @@ FULL_AD_LOOKUP_KEY = "full_ad_lookup:"
 FROM_SUMMARY_KEY = "from_summary:"
 
 
-
 async def _as_account(account: str, make: Callable[[], Any]) -> Any:
     """Run a deferred coroutine as the account that queued it (see `Store.defer`)."""
     with acting_for(account):
         return await make()
 
+
 # The id counter is shared by every account: application ids are built from it, and two accounts
 # drafting the same job must not get the same id. So it lives under the platform's own owner.
-PLATFORM_KEYS = frozenset({"counter"})
+# `atsDiscoveredAt` (30 Nov) is the same kind of thing: the boards table is shared, so one
+# discovery pass serves every account, and its clock must be shared too. Otherwise each account
+# would search again on its own first run and overwrite the others' boards.
+PLATFORM_KEYS = frozenset({"counter", "atsDiscoveredAt"})
 
 
 def _kv_owner(session: Session, key: str) -> str:
@@ -2983,6 +2986,7 @@ class Store:
             # code rather than the row, because it is how scoring is handed out *now*.
             batch_size=BATCH,
             errors=[RunError.model_validate(e) for e in run.errors],
+            refusals=list(run.refusals or []),
             stage_progress=run.stage_progress or 0,
             log=[RunStep.model_validate(step) for step in run.log or []],
             previews=self._preview_tally(run),
@@ -3964,14 +3968,28 @@ class Store:
         """PRF-01/PRF-04: propose a profile from the master CV and show what would change.
 
         Saves nothing — the person reviews the diff field by field and then PUTs what they want.
+
+        PRF-07 (1 Dec): the Job Type QA's answers, when saved, lean it. The family and level go to
+        the model as context for the titles; seniority, work mode, countries and deal-breakers are
+        applied in code (`persona.apply`), because they are the person's word, not a guess.
         """
+        from . import persona
+
         cv = self.cv()
-        current = self._profile()
+        saved = self._profile_or_none()
+        # A new account has no profile until onboarding saves this proposal (1 Dec): it used to
+        # answer NOT_SEEDED here, so "Build my profile" could never work for anyone but `local`.
+        current = saved if saved is not None else self._starting_profile()
+        prefs = persona.load(self.s)
         proposal = structured(
             self.s,
             "profile.generate",
             ProfileProposal,
-            {"cv": cv_text(cv), "current": profile_text(current)},
+            {
+                "cv": cv_text(cv),
+                "current": profile_text(saved) if saved is not None else "none",
+                "persona": persona.prompt_text(prefs),
+            },
             context={"cv": cv},
         )
         # The model is told to use the CV's spellings and the schema enforces it; this keeps the
@@ -3982,8 +4000,9 @@ class Store:
         # someone can do, not where they want to do it. Proposing them meant every regenerate
         # defaulted to "Use new" on a location the model guessed from the CV's address line (14
         # Nov), so the place someone had picked was replaced by the one they lived in. The CV's
-        # place is offered only to a profile that names nowhere at all.
-        anywhere = not current.locations and not current.countries
+        # place is offered only to a profile that names nowhere at all — and the QA's countries
+        # name somewhere (1 Dec), so the CV's city isn't offered against the country they chose.
+        anywhere = not current.locations and not current.countries and not (prefs and prefs.countries)
         proposed = SearchProfile(
             titles=proposal.titles,
             skills=skills,
@@ -4004,7 +4023,40 @@ class Store:
             generated_from_cv_version=cv.version,
             updated_at=iso(self.now),
         )
-        return ProfileProposalResult(proposed=proposed, diff=profile_diff(current, proposed), cv_version=cv.version)
+        proposed = persona.apply(proposed, prefs)
+        diff = profile_diff(current, proposed)
+        # Where and how remote are carried, so `profile_diff` never lists them; when the answers
+        # move them, the diff says so, or a regenerate would change them silently (PRF-04).
+        if saved is not None and proposed.countries != current.countries:
+            change = diff_lists(current.countries, proposed.countries)
+            if change["added"] or change["removed"]:
+                diff["countries"] = change
+        if saved is not None and proposed.remote != current.remote:
+            diff["remote"] = {"from": current.remote, "to": proposed.remote}
+        return ProfileProposalResult(proposed=proposed, diff=diff, cv_version=cv.version)
+
+    def _starting_profile(self) -> SearchProfile:
+        """What a new account's first proposal is compared with and carries (onboarding, 1 Dec).
+
+        Never saved or validated as it stands: it has no titles. Every reviewed board, any work
+        mode, three weeks' recency, and board search and the watchlist on; the alert inbox is off,
+        because the mailbox is the install's and not a new account's.
+        """
+        return SearchProfile.model_construct(
+            titles=[],
+            skills=[],
+            locations=[],
+            countries=[],
+            city_scope="first",
+            remote="any",
+            seniority=[],
+            exclude=[],
+            sites=[s.domain for s in sites() if s.reviewed],
+            recency="21d",
+            channels=ProfileChannels(board_search=True, inbox=False, watchlist=True),
+            generated_from_cv_version=0,
+            updated_at=iso(self.now),
+        )
 
     # ---- Settings (SET-01…07) ----
 

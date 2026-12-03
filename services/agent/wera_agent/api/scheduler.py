@@ -56,6 +56,10 @@ CATCH_UP_DELAY_SECONDS = 60
 # A missed run is still worth doing when the machine comes back.
 GRACE_SECONDS = 60 * 60
 
+# Phase 6: the day's provider meters, written to `provider_calls_daily` just after midnight UTC.
+ROLLUP_HOUR, ROLLUP_MINUTE = 0, 5
+ROLLUP_JOB = "provider-rollup"
+
 _scheduler: AsyncIOScheduler | None = None
 
 
@@ -69,6 +73,7 @@ async def _run_channels(channels: list[str], *, key: str = "scheduledIntake", ac
     from ..graphs import intake
     from ..services.accounts import account_ids, scheduled_for
     from ..services.store import Store
+    from ..sources.provider_guard import scheduled_run
     from ..tenancy import acting_for
 
     for one in [account] if account else account_ids():
@@ -79,7 +84,9 @@ async def _run_channels(channels: list[str], *, key: str = "scheduledIntake", ac
                 with transaction() as session:
                     store = Store(session)
                     ids = store.start_runs(channels, scheduled=True)
-                await asyncio.to_thread(intake.run, channels, ids)
+                # 31 Nov: a scheduled run's guards keep the share the interactive searches leave back for it.
+                with scheduled_run():
+                    await asyncio.to_thread(intake.run, channels, ids)
             except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
                 logfire.exception("Scheduled intake for {channels} failed for an account", channels=channels)
 
@@ -108,6 +115,14 @@ def build(*, intake: bool = False) -> AsyncIOScheduler:
         _archive,
         CronTrigger(hour=ARCHIVE_HOUR, minute=ARCHIVE_MINUTE),
         id=ARCHIVE_JOB,
+        replace_existing=True,
+    )
+    # Phase 6 (31 Nov): the provider meters are UTC days, so the snapshot is at 00:05 UTC, a few minutes past
+    # the day's end, when the day's counts are settled.
+    scheduler.add_job(
+        _snapshot_provider_day,
+        CronTrigger(hour=ROLLUP_HOUR, minute=ROLLUP_MINUTE, timezone="UTC"),
+        id=ROLLUP_JOB,
         replace_existing=True,
     )
     return scheduler
@@ -252,6 +267,21 @@ async def _backup() -> None:
         await asyncio.to_thread(backup)
     except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
         logfire.exception("Nightly database backup failed")
+
+
+async def _snapshot_provider_day() -> None:
+    """Phase 6: yesterday's Redis meters, written as the day's totals. Without Redis there is nothing to read,
+    and the account rows written at each call already hold the day."""
+    import asyncio
+
+    from ..services import provider_rollups
+    from ..sources import targets
+
+    try:
+        redis = await asyncio.to_thread(targets.connect)
+        await asyncio.to_thread(provider_rollups.snapshot, redis, provider_rollups.yesterday_utc())
+    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
+        logfire.exception("Provider rollup snapshot failed")
 
 
 async def _archive() -> None:

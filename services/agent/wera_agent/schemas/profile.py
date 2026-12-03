@@ -14,10 +14,28 @@ type Seniority = Literal["intern", "graduate", "junior", "entry", "mid", "senior
 # been filled or is about to be, and the search spent credits finding it. A profile saved with the
 # old "30d" reads as "21d" (`SearchProfile._recency`), so no stored row needs rewriting.
 type Recency = Literal["24h", "7d", "21d"]
+# Whether a job may be remote. A plain alias (1 Dec) so the job preferences (`persona.py`) ask with
+# the same values the profile saves, without changing how the profile's contract reads.
+RemotePreference = Literal["any", "remote_only", "no_remote"]
 Term = Annotated[str, required("This can't be empty")]
 
 # ISO 3166-1 alpha-2. Upper-cased on the way in so "gb" and "GB" are the same country.
 Country = Annotated[str, required("Pick a country")]
+MAX_COUNTRIES = 8
+# The profile's countries and the job preferences' (1 Dec) are one type, with one limit.
+Countries = Annotated[
+    list[Country], count(0, MAX_COUNTRIES, "Pick a country or leave it empty", f"Use at most {MAX_COUNTRIES} countries")
+]
+
+
+def upper_countries(v: list[str]) -> list[str]:
+    """Country codes upper-cased and de-duplicated, in the order given."""
+    seen: list[str] = []
+    for code in v:
+        code = code.strip().upper()
+        if code and code not in seen:
+            seen.append(code)
+    return seen
 
 
 class ProfileChannels(Model):
@@ -44,13 +62,13 @@ class SearchProfile(Model):
     # Empty means "no country restriction", which is what every profile written before this
     # field existed means. That keeps old rows readable with no migration, and it fails open: a
     # profile with no countries searches every reviewed board, rather than none.
-    countries: Annotated[list[Country], count(0, 8, "Pick a country or leave it empty", "Use at most 8 countries")] = []
+    countries: Countries = []
     # What a city in `locations` does to its country (16 Nov), picked before each search. `first`
     # searches the cities first and the rest of the country after, and hides nothing in that
     # country; `only` keeps the country to the cities named in it. A profile saved before the
     # choice existed reads as `first`, the wider of the two.
     city_scope: Literal["first", "only"] = "first"
-    remote: Literal["any", "remote_only", "no_remote"]
+    remote: RemotePreference
     seniority: list[Seniority]
     exclude: list[Term]  # title terms
     sites: list[Term]  # domains enabled in config/sites.yaml
@@ -68,12 +86,7 @@ class SearchProfile(Model):
     @classmethod
     def _upper(cls, v: list[str]) -> list[str]:
         """Stored upper-case so a country can be compared without everyone remembering to."""
-        seen: list[str] = []
-        for code in v:
-            code = code.strip().upper()
-            if code and code not in seen:
-                seen.append(code)
-        return seen
+        return upper_countries(v)
 
     @field_validator("channels")
     @classmethod

@@ -851,11 +851,18 @@ class TestTheRunLog:
         assert log[-1].ms == intake.LOG_LIMIT + 2 and log[-1].phase == "searching"
 
     def test_the_watchlist_logs_its_employer_feeds(self, client, runs, monkeypatch):
-        from wera_agent.config import Company
+        from datetime import date
 
-        monkeypatch.setattr(intake, "companies", lambda: [Company(name="Acme", vendor="greenhouse", token="acme")])
+        from wera_agent.config import Company
+        from wera_agent.services import companies as watchlist
+
+        # One board on the local account's watchlist, in the shared table (30 Nov).
+        with transaction() as session:
+            acme = Company(name="Acme", vendor="greenhouse", token="acme")
+            watchlist.upsert_found(session, [acme], titles=[], countries=[], today=date(2026, 11, 30))
+            watchlist.add_watches(session, [acme], cap=60, source=watchlist.SOURCE_MANUAL, today=date(2026, 11, 30))
         monkeypatch.setattr(intake, "organisations", list)
-        monkeypatch.setattr(intake.ats_feeds, "fetch_company", lambda c: ([], None))
+        monkeypatch.setattr(intake.ats_feeds, "fetch_one", lambda c, **_kw: intake.ats_feeds.Fetched([]))
         ids = runs(["watchlist"])
         intake.run(["watchlist"], ids)
         with transaction() as session:

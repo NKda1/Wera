@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 
-import { LoginForm } from "./LoginForm";
+import { currentAccount } from "@/lib/server/account";
+import { localPath } from "@/lib/server/env";
+
+import { LoginForm, ResendForm } from "./LoginForm";
 
 export const metadata: Metadata = { title: "Sign in" };
 
@@ -13,6 +17,15 @@ const MESSAGES: Record<string, string> = {
   reset: "Couldn't send the reset link. Try again in a few minutes.",
   sent: "If an account exists for that email, a reset link is on its way. Check your inbox.",
   link: "That sign-in link has expired or was already used. Ask for a new one.",
+  // Supabase's own reasons, passed on (1 Dec).
+  mailer: "WERA can't send email to that address yet. The beta's email isn't fully set up.",
+  ratelimit: "Too many emails were sent just now. Try again in a few minutes.",
+  busy: "Too many sign-in attempts just now. Try again in a few minutes.",
+  weak: "That password is too easy to guess. Try a longer one with a mix of letters, numbers and symbols.",
+  exists: "That email already has an account. Sign in, or reset the password if you've forgotten it.",
+  unconfirmed: "Confirm your email first. We can send the link again.",
+  resend: "Couldn't send the link. Try again in a few minutes.",
+  "sent-confirm": "If that email is waiting to be confirmed, a new link is on its way. Check your inbox.",
 };
 
 export default async function LoginPage({
@@ -21,7 +34,9 @@ export default async function LoginPage({
   searchParams: Promise<{ next?: string; error?: string; mode?: string }>;
 }) {
   const { next, error, mode } = await searchParams;
-  const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : "/jobs";
+  const safeNext = localPath(next, "/jobs");
+  // Someone already signed in has nothing to do here (1 Dec). Self-hosted there is no account.
+  if (await currentAccount()) redirect(safeNext);
   const creating = mode === "create";
   const resetting = mode === "reset";
   const heading = creating ? "Create your WERA account" : resetting ? "Reset your password" : "Sign in to WERA";
@@ -33,6 +48,7 @@ export default async function LoginPage({
           {MESSAGES[error]}
         </p>
       ) : null}
+      {error === "unconfirmed" || error === "confirm" ? <ResendForm /> : null}
       <LoginForm next={safeNext} mode={creating ? "create" : resetting ? "reset" : "signin"} />
       <p className="text-small text-ink-2">
         {creating ? (

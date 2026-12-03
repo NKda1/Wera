@@ -24,6 +24,20 @@ export type PageSize = "a4" | "us-letter";
 export type LineIssue = "weak_verb" | "no_verb" | "no_number" | "too_short" | "too_long";
 export type SectionKind = "intro" | "role" | "requirements" | "nice" | "benefits" | "company" | "process" | "legal" | "other";
 export type YearMonth = string;
+export type EmploymentType = "permanent" | "contract" | "graduate" | "internship" | "part_time";
+export type RoleFamily =
+  | "quantitative"
+  | "data"
+  | "software"
+  | "finance"
+  | "consulting"
+  | "legal"
+  | "marketing"
+  | "sales"
+  | "operations"
+  | "engineering"
+  | "health"
+  | "other";
 export type IntakeChannel = "board_search" | "email_alert" | "watchlist" | "rescore" | "score_more" | "read_previews";
 export type RunPhase =
   | "queued"
@@ -793,6 +807,10 @@ export interface Estimate {
   queries: number;
   usd: number;
 }
+export interface FamilyOption {
+  key: RoleFamily;
+  label: string;
+}
 /**
  * How many jobs of one role family (UPSK-07, 21 Nov): "Quantitative roles", 6.
  */
@@ -892,6 +910,10 @@ export interface InboxSettings {
   lastCheckedAt: string | null;
   senders: string[];
 }
+export interface IndustryOption {
+  code: string;
+  label: string;
+}
 export interface IntakeRun {
   batchSize: number;
   channel: IntakeChannel;
@@ -911,6 +933,7 @@ export interface IntakeRun {
   progress: number;
   queries: number;
   queued: number;
+  refusals: string[];
   results: number;
   stageProgress: number;
   startedAt: string;
@@ -1095,6 +1118,20 @@ export interface ScoredJob {
 export interface LearnedRank {
   adjustment: number;
   reason: string;
+}
+/**
+ * What kind of job the person wants (PRF-07). `answered_at` is set when it is saved.
+ */
+export interface JobPreferences {
+  answeredAt: string | null;
+  countries: string[];
+  dealBreakers: string[];
+  employmentTypes: EmploymentType[];
+  family: RoleFamily | null;
+  industries: string[];
+  relocate: boolean | null;
+  remote: ("any" | "remote_only" | "no_remote") | null;
+  seniority: Seniority[];
 }
 /**
  * SRCH-27: what "Clear jobs" removed — or, before it runs, what it would remove.
@@ -1318,6 +1355,14 @@ export interface QuickWin {
   nearMisses: number;
   share: number;
   term: string;
+}
+/**
+ * What the Job Type QA offers: the role families and the industries, with their labels. Read
+ * from the agent so the form can't drift from what it validates against.
+ */
+export interface PersonaOptions {
+  families: FamilyOption[];
+  industries: IndustryOption[];
 }
 /**
  * SRCH-11: a country the profile can target, and what would search it there.

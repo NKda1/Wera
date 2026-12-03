@@ -19,6 +19,7 @@ class FakeResponse:
     def __init__(self, text: str = "", json_body=None):
         self.text = text
         self._json = json_body
+        self.status_code = 200  # what a real response carries: the feed layer reads it before parsing
 
     def raise_for_status(self):
         return None

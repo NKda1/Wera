@@ -52,6 +52,7 @@ from ..sources.postings import classify
 from ..sources.robots import Robots
 from ..sources.serper import Serper
 from ..sources.targets import Ranker, Target, TargetQueue, floors_first, url_key
+from ..tenancy import carried
 
 # What postings in a market are written in, for when the reply leaves `languages` empty. Only the
 # countries WERA's boards cover; anywhere else falls back to English, which is a weak default
@@ -1434,7 +1435,7 @@ def discover_feeds(
         if to_look:
             with ThreadPoolExecutor(max_workers=min(LOOKUPS_AT_ONCE, len(to_look))) as pool:
                 futures = {
-                    pool.submit(finding.original, lead, serper=resource, sites=sites, gl=gl, hl="en", exclude=exclude): i  # type: ignore[arg-type]
+                    pool.submit(carried(finding.original), lead, serper=resource, sites=sites, gl=gl, hl="en", exclude=exclude): i  # type: ignore[arg-type]
                     for i, (lead, gl, _name) in enumerate(to_look)
                 }
                 for future in as_completed(futures):

@@ -144,25 +144,25 @@ class TestOneFetchPerBoard:
         store(*acme)
         fetched: list[str] = []
 
-        def spy(company):
+        def spy(company, **_kw):
             fetched.append(f"{company.vendor}:{company.token}")
-            return [], None
+            return ats_feeds.Fetched([])
 
-        monkeypatch.setattr(ats_feeds, "fetch_company", spy)
+        monkeypatch.setattr(ats_feeds, "fetch_one", spy)
         ats_feeds.fetch_boards(["greenhouse:acme" for _ in range(30)], limit=40)
         assert fetched == ["greenhouse:acme"]
 
     def test_the_board_limit_bounds_employers_not_jobs(self, monkeypatch):
         from wera_agent.sources import ats_feeds
 
-        monkeypatch.setattr(ats_feeds, "fetch_company", lambda c: ([], None))
+        monkeypatch.setattr(ats_feeds, "fetch_one", lambda c, **_kw: ats_feeds.Fetched([]))
         boards = [f"greenhouse:co{i}" for i in range(10)]
         assert len(ats_feeds.fetch_boards(boards, limit=3).answered) == 3
 
     def test_an_unparseable_board_is_skipped_not_fetched(self, monkeypatch):
         from wera_agent.sources import ats_feeds
 
-        monkeypatch.setattr(ats_feeds, "fetch_company", lambda c: ([], None))
+        monkeypatch.setattr(ats_feeds, "fetch_one", lambda c, **_kw: ats_feeds.Fetched([]))
         assert ats_feeds.fetch_boards(["nonsense", "unknownvendor:x", ""], limit=5).answered == set()
 
 

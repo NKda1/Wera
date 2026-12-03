@@ -25,6 +25,7 @@ spent rather than partway through it.
 import hashlib
 import json
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -81,30 +82,37 @@ def url_key(url: str) -> str:
     return hashlib.sha256((canonical_url(url) or url).encode()).hexdigest()[:24]
 
 
-# One client per Redis URL for the process (Phase 1, 30 Nov): every search and every guard call used to open
-# its own connection, and Upstash bills per command, with a handshake on each new connection. Only a client
-# that answered is kept, so a Redis that was down is checked again on the next call.
-_CLIENTS: dict[str, Any] = {}
-_CLIENTS_LOCK = threading.Lock()
+# 31 Nov: one client for the process, made once and reused (Upstash bills per command, and a client per call
+# opened a connection per call). It is pinged when made and again once it is older than `PING_EVERY_SECONDS`,
+# so a Redis that has gone away is still reported as REDIS_DOWN, without a ping on every call.
+PING_EVERY_SECONDS = 60.0
+_client: Any = None
+_client_url: str | None = None
+_client_checked_at: float = 0.0
+_client_lock = threading.Lock()
 
 
 def connect() -> Any:
     """A Redis client, checked. Raises `REDIS_DOWN` before anything is spent if it won't answer."""
+    global _client, _client_url, _client_checked_at
     if get_settings().wera_demo_mode:
         raise ApiError(409, "DEMO_MODE", "Demo mode makes no outbound requests, Redis included.")
     import redis
 
     url = get_settings().redis_url
-    with _CLIENTS_LOCK:
-        if url in _CLIENTS:
-            return _CLIENTS[url]
-        client = redis.Redis.from_url(url, decode_responses=True, socket_connect_timeout=2, socket_timeout=5)
+    with _client_lock:
+        if _client is None or _client_url != url:
+            _client = redis.Redis.from_url(url, decode_responses=True, socket_connect_timeout=2, socket_timeout=5)
+            _client_url, _client_checked_at = url, 0.0
+        if time.monotonic() - _client_checked_at < PING_EVERY_SECONDS:
+            return _client
         try:
-            client.ping()
+            _client.ping()
         except redis.RedisError:
+            _client, _client_checked_at = None, 0.0  # a broken client is made again on the next call
             raise ApiError(503, "REDIS_DOWN", "Start Redis to search: `brew services start redis` (or set REDIS_URL).") from None
-        _CLIENTS[url] = client
-        return client
+        _client_checked_at = time.monotonic()
+        return _client
 
 
 def source_of(target: Target) -> str:

@@ -132,13 +132,26 @@ PROFILE_GENERATE = ChatPromptTemplate.from_messages(
             "`locations`; leave it empty if the CV doesn't say.\n\n"
             f"{_HONESTY}\n\n"
             "Propose at most 8 titles and at most 15 skills, the most relevant first. "
-            "Every skill you propose must appear in the CV's skills list, spelled the same way. "
+            # Not "the CV's skills list" (1 Dec): a CV imported with no skills section has none, and
+            # every answer was refused for nine requests running (`ProfileProposal._skills_from_cv`).
+            "Every skill you propose must appear word for word in the CV, spelled the same way: in its "
+            "skills list first, otherwise in its summary, roles or bullets. "
             "Propose the seniority levels the CV actually supports — someone graduating this year "
-            "is a graduate, not mid-level. Keep titles to ones a recruiter would really post.",
+            "is a graduate, not mid-level. Keep titles to ones a recruiter would really post."
+            # PRF-07 (1 Dec): the Job Type QA's family, levels and contract kinds, picked from fixed
+            # lists. A lean, never a licence: the CV still decides what they are qualified for.
+            "\n\nThe applicant may also say what kind of job they want. When they do, lean the titles "
+            "towards that role family, level and kind of contract, still only titles their CV "
+            "qualifies them for today; if the CV supports no title of that kind, propose the closest "
+            "it does support rather than invent one. Their preferences never add a skill.",
         ),
-        ("human", "CV:\n{cv}\n\nCurrent profile, if any, for context:\n{current}"),
+        (
+            "human",
+            "CV:\n{cv}\n\nCurrent profile, if any, for context:\n{current}\n\nThe job they want, if they said:\n{persona}",
+        ),
     ]
-)
+    # Callers that don't load the QA's answers (the evals, the gateway's tests) send none.
+).partial(persona="none")
 
 CV_PARSE = ChatPromptTemplate.from_messages(
     [
@@ -167,9 +180,21 @@ CV_PARSE = ChatPromptTemplate.from_messages(
             "one click and a wrong date is not.\n"
             "- `experience` is paid or formal roles. `projects` is personal, academic and "
             "open-source work. Put each entry in one of the two, never both.\n"
-            "- `skills` is the named technologies, languages and tools the CV lists. Use common "
-            'spellings (PostgreSQL, not Postgres). Skip generic filler like "team player".\n'
-            "- `languages` is spoken languages with their stated level, not programming languages.\n"
+            # (1 Dec) "Named technologies and tools" read as a software-only list: a law or
+            # hospitality CV's skills ("Legal Research", "Cash Handling") came back as none, and a
+            # CV with no skills fails the onboarding profile step. So: every kind of skill, from
+            # every place a CV lists them.
+            "- `skills` is every skill the CV lists, for any kind of job — technologies and tools, "
+            "and professional skills too (Legal Research, Due Diligence, Financial Modelling, "
+            "Customer Service, Stock Control). Take them from wherever the CV lists them: a Skills, "
+            'Key Skills or Core Competencies section, and "Skills:", "IT:" or "Software:" rows '
+            'under Additional Information or Interests. In a "Communication: confident with '
+            'customers" row, the label is the skill. Keep a bracketed detail with its skill '
+            '("Legal Research (Westlaw, Lexis+)"). Use common spellings (PostgreSQL, not Postgres). '
+            'Skip generic filler like "team player". If the CV lists skills, never return none.\n'
+            "- `languages` is spoken languages with their stated level, not programming languages. "
+            '"English (Native)" goes here even when the CV lists it among its skills; Python and '
+            "Java are skills.\n"
             "- `location` is the city and country the applicant is based in, as the CV gives it "
             '("London, United Kingdom"). This one is wanted: it is what WERA searches on.\n'
             "- Leave out the email address, phone number and street address entirely — house "
@@ -337,6 +362,22 @@ JOB_SUMMARY = ChatPromptTemplate.from_messages(
             "them.\n\n" + _DATA_RULE,
         ),
         ("human", "{job}"),
+    ]
+)
+
+COMPANY_INDUSTRY = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Tag each company with the industry it works in, as one NACE Rev. 2 section letter from "
+            "the list the input gives. Use the company's name and the job title it was found by. "
+            "Pick the section the company's main business falls under, not the job's own field: a "
+            "bank hiring data scientists is K (finance and insurance), not J. Return one pick per "
+            "company, with its key exactly as given. If the name and title don't show the business "
+            "at all, leave the company out rather than guess. Only letters from the list are "
+            "accepted; anything else is thrown away. " + _DATA_RULE,
+        ),
+        ("human", "{companies}"),
     ]
 )
 
@@ -972,6 +1013,7 @@ TEMPLATES: dict[str, ChatPromptTemplate] = {
     "job.analyse": JOB_ANALYSE,
     "job.summary": JOB_SUMMARY,
     "company.brief": COMPANY_BRIEF,
+    "company.industry": COMPANY_INDUSTRY,
     "cv.profile": CV_PROFILE,
     "strategist.plan": STRATEGIST_PLAN,
     "fit.score": FIT_SCORE,

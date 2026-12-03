@@ -49,9 +49,9 @@ describe("the proxy", () => {
     expect(await response.json()).toMatchObject({ error: { code: "SIGN_IN_REQUIRED" } });
   });
 
-  it("leaves the sign-in page and its callback open", async () => {
+  it("leaves the sign-in page, its form routes and the emailed links open", async () => {
     Object.assign(process.env, HOSTED);
-    for (const path of ["/login", "/auth/callback"]) {
+    for (const path of ["/login", "/auth/confirm", "/auth/callback", "/auth/password", "/auth/reset", "/auth/resend"]) {
       const response = await proxy(request(path));
       expect(response.headers.get("location")).toBeNull();
     }

@@ -355,10 +355,9 @@ class TestTheGate:
 
 
 class TestOnTheWatchlist:
-    def test_the_watchlist_reads_reviewed_organisations_into_jobs(self, lists, monkeypatch):
+    def test_the_watchlist_reads_reviewed_organisations_into_jobs(self, lists, migrated, monkeypatch):
         from wera_agent.graphs import intake
 
-        monkeypatch.setattr(intake, "companies", lambda: [])
         monkeypatch.setattr(intake, "organisations", lambda: [UN])
         monkeypatch.setattr(organisations, "Robots", Allow)
         wants = profile(titles=["Data Scientist"], countries=["AT"])

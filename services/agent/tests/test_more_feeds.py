@@ -319,6 +319,7 @@ class TestTheMuse:
         get_settings.cache_clear()
         _leads, how = themuse.search(US_NYC, Guard(redis, "themuse"), interns=False, remote="any")
         assert how == "cached" and route.call_count == 1  # the same question, whoever's key asked it
+
         def stored(key):
             # Each key read as what it is: a string, or a set (the fair-share counters are sets).
             kind = redis.type(key)

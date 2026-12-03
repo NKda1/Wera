@@ -8,12 +8,11 @@
 #   https://job-boards.greenhouse.io/<token>      https://jobs.lever.co/<token>
 #   https://jobs.ashbyhq.com/<token>
 #
-# WERA MAINTAINS THIS LIST (ATS-05). Every `discover_every_days`, it searches the ATS vendors
-# for boards hiring for `watch_titles` and rewrites the entries below, keeping the newest and
-# dropping boards that stopped answering. Entries it found carry `discovered_on`.
-#
-# Your own entries are safe. An entry with no `discovered_on`, or one marked `pinned: true`, is
-# never removed or reordered by discovery — add companies by hand whenever you like.
+# THE WATCHLIST IS IN THE DATABASE (ATS-05, migration 0021). Discovery writes the `companies`
+# table and each account's `account_watches`; it never rewrites this file. Entries below are an
+# optional seed: an entry with no `discovered_on`, or with `pinned: true`, is imported for the
+# account as a manual entry, and a manual entry is never retired. Entries that carry
+# `discovered_on` are not imported from this file.
 #
 # `watch_titles` empty means "use the target titles from my search profile", which is usually
 # what you want: then changing your CV changes what WERA watches.

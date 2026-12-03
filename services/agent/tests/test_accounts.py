@@ -125,7 +125,11 @@ class TestAccountsHaveTheirOwnSettingsAndSpend:
     def test_spend_is_counted_per_account(self, client):
         with transaction() as session:
             ensure_account(session, "ana")
-            session.add(LlmCallRow(user_id=LOCAL, task="fit.score", tier="scoring", model="m", cost_usd=4.5, called_at=iso(now_ms()), ok=True))
+            session.add(
+                LlmCallRow(
+                    user_id=LOCAL, task="fit.score", tier="scoring", model="m", cost_usd=4.5, called_at=iso(now_ms()), ok=True
+                )
+            )
         with transaction("ana") as session:
             assert spent_this_week_usd(session, now_ms()) == 0
         with transaction(LOCAL) as session:
@@ -192,9 +196,8 @@ class TestTheAdminClaim:
         try:
             self.request_as(client, "ana", "owner@example.com")
             with transaction(LOCAL) as session:
-                row = session.get(UserRow, LOCAL)
+                row = session.get(UserRow, "ana")  # the admin's own account, not the local one (1 Dec)
                 assert (row.is_admin, row.email) == (True, "owner@example.com")
-                assert session.get(UserRow, "ana") is None  # the admin's sign-in is the local account
         finally:
             get_settings.cache_clear()
 
@@ -209,14 +212,89 @@ class TestTheAdminClaim:
             get_settings.cache_clear()
 
 
-class TestAnAdminSignInIsTheLocalAccount:
-    def test_the_admin_sees_the_data_already_in_the_local_account(self, client, monkeypatch):
+class TestAnAdminSignInIsTheLocalAccountOnlyWhenAsked:
+    HEADERS = {"Authorization": f"Bearer {TOKEN}", "x-wera-user": "supabase-uuid-123", "x-wera-email": "owner@example.com"}
+
+    def test_with_the_switch_the_admin_sees_the_data_already_in_the_local_account(self, client, monkeypatch):
+        monkeypatch.setenv("ADMIN_EMAILS", "owner@example.com")
+        monkeypatch.setenv("WERA_ADMIN_LOCAL_ACCOUNT", "true")
+        get_settings.cache_clear()
+        try:
+            response = client.get("/jobs?status=new", headers=self.HEADERS)
+            assert response.status_code == 200
+            assert [item["id"] for item in response.json()["items"]] == job_ids(client, LOCAL)
+        finally:
+            get_settings.cache_clear()
+
+    def test_without_it_the_admin_is_their_own_account(self, client, monkeypatch):
         monkeypatch.setenv("ADMIN_EMAILS", "owner@example.com")
         get_settings.cache_clear()
         try:
-            headers = {"Authorization": f"Bearer {TOKEN}", "x-wera-user": "supabase-uuid-123", "x-wera-email": "owner@example.com"}
-            response = client.get("/jobs?status=new", headers=headers)
-            assert response.status_code == 200
-            assert [item["id"] for item in response.json()["items"]] == job_ids(client, LOCAL)
+            assert client.get("/settings", headers=self.HEADERS).status_code == 200  # a new account has no jobs screen yet
+            with transaction(LOCAL) as session:
+                assert session.get(UserRow, "supabase-uuid-123").is_admin is True
+        finally:
+            get_settings.cache_clear()
+
+
+class TestWorkOnAnotherThreadKeepsItsAccount:
+    """2 Dec: a search's scores ran on a `ThreadPoolExecutor`, whose threads start as `local`, so on
+    Supabase they were written for the wrong account and failed their foreign key."""
+
+    def test_a_pool_thread_acts_for_the_account_that_handed_the_work_over(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from wera_agent.tenancy import acting_for, carried, current_user
+
+        with acting_for("ana"), ThreadPoolExecutor(max_workers=2) as pool:
+            assert pool.submit(current_user).result() == LOCAL  # the trap: a bare pool forgets
+            assert [f.result() for f in [pool.submit(carried(current_user)) for _ in range(4)]] == ["ana"] * 4
+            assert list(pool.map(carried(current_user), [])) == []
+
+    def test_a_score_written_on_a_pool_thread_belongs_to_the_account(self, client):  # noqa: ARG002 — the database
+        from concurrent.futures import ThreadPoolExecutor
+
+        from wera_agent.tenancy import acting_for, carried
+
+        give_a_cv_and_profile("ana")
+
+        def write() -> None:
+            with transaction() as session:
+                session.add(
+                    LlmCallRow(
+                        task="fit.score", tier="scoring", model="pool-thread", cost_usd=0.0, called_at=iso(now_ms()), ok=True
+                    )
+                )
+
+        with acting_for("ana"), ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(carried(write)).result()
+        with transaction(LOCAL) as session:
+            owners = session.scalars(
+                select(LlmCallRow.user_id).where(LlmCallRow.model == "pool-thread").execution_options(all_accounts=True)
+            ).all()
+        assert owners == ["ana"]
+
+
+class TestARunLeftRunningIsSettledOnStart:
+    def test_every_accounts_orphaned_run_is_failed_with_a_reason(self, client, monkeypatch):  # noqa: ARG002 — the database
+        # 2 Dec: a search whose task crashed stayed "running" for ever and blocked the next one.
+        from wera_agent.db.models import IntakeRunRow
+        from wera_agent.main import settle_orphaned_runs
+
+        monkeypatch.setenv("WERA_DEMO_MODE", "false")
+        get_settings.cache_clear()
+        try:
+            give_a_cv_and_profile("ana")
+            started = iso(now_ms() - 60_000)
+            with transaction("ana") as session:
+                session.add(IntakeRunRow(id="run-orphan", channel="board_search", status="running", started_at=started))
+                session.add(
+                    IntakeRunRow(id="run-over", channel="watchlist", status="succeeded", started_at=started, finished_at=started)
+                )
+            assert settle_orphaned_runs() == 1
+            with transaction("ana") as session:
+                orphan, over = session.get(IntakeRunRow, "run-orphan"), session.get(IntakeRunRow, "run-over")
+                assert (orphan.status, orphan.errors[-1]["code"], orphan.settled) == ("failed", "INTERRUPTED", True)
+                assert orphan.finished_at is not None and over.status == "succeeded"
         finally:
             get_settings.cache_clear()

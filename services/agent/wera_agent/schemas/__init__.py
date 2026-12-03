@@ -35,6 +35,7 @@ from .cv_profile import CvProfile
 from .jobs import FitEvidence, FitReport, FitWeights, Job, ScoredJob
 from .learning import SuggestionList
 from .pack import AnswerItem, AtsCompare, AtsReport, CoverLetter, JobAnalysis, Pack, TailoredCV, WritingReport
+from .persona import JobPreferences, PersonaOptions
 from .profile import SavedProfile, SearchProfile
 from .runs import ChannelSummary, Estimate, IntakeRun, PreviewReadTally, RunIds
 from .settings import Settings, SettingsPatch, SettingsResponse
@@ -55,6 +56,8 @@ RESPONSES = [
     SearchProfile,
     SavedProfile,
     ProfileProposalResult,
+    JobPreferences,
+    PersonaOptions,
     Job,
     ScoredJob,
     FitEvidence,

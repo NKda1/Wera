@@ -82,6 +82,10 @@ tasks:
   # The company brief, on click (18 Nov): a few items, each carrying the quote it came from,
   # checked against the post or the page in code (`llm_outputs.CompanyBriefOutput`).
   company.brief: { tier: fast, max_tokens: 900, reasoning: "off" }
+  # The company industry tag (ATS-05, 30 Nov): once per discovery pass, for the companies it has
+  # not tagged yet, in one batch. One NACE section letter each; the answer is checked against
+  # config/industries.yaml in code, and anything else leaves the company untagged.
+  company.industry: { tier: fast, max_tokens: 1500, reasoning: "off" }
   # The CV rubric's judgement half, once per CV version (`Store.cv_profile`).
   cv.profile: { tier: fast, max_tokens: 900, reasoning: "off" }
   # The Strategist (`nodes.strategist`): which boards serve each target country for this field,

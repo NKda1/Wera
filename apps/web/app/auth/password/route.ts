@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { publicUrl, supabaseConfig } from "@/lib/server/env";
+import { localPath, publicUrl, supabaseConfig } from "@/lib/server/env";
 
 // Password sign-in and account creation (30 Nov). The sign-in form posts here, and so does the test
 // script (`scripts/sign-in.mjs`): the same route, the same cookies. The session cookies are written onto
@@ -9,8 +9,27 @@ import { publicUrl, supabaseConfig } from "@/lib/server/env";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function safeNext(value: string): string {
-  return value.startsWith("/") && !value.startsWith("//") ? value : "/jobs";
+// Supabase's error code, as the message the sign-in page shows (1 Dec). A blanket "couldn't create the
+// account" hid real causes, such as the built-in mailer refusing addresses outside the project's team.
+function reason(code: string | undefined, intent: "create" | "signin"): string {
+  switch (code) {
+    case "email_address_not_authorized":
+      return "mailer";
+    case "over_email_send_rate_limit":
+      return "ratelimit";
+    case "over_request_rate_limit":
+      // Signing in sends no email, so too many tries there is its own message.
+      return intent === "create" ? "ratelimit" : "busy";
+    case "weak_password":
+      return "weak";
+    case "email_not_confirmed":
+      return "unconfirmed";
+    case "user_already_exists":
+    case "email_exists":
+      return "exists";
+    default:
+      return intent;
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -18,7 +37,7 @@ export async function POST(request: NextRequest) {
   const email = String(form.get("email") ?? "").trim().toLowerCase();
   const password = String(form.get("password") ?? "");
   const intent = form.get("intent") === "create" ? "create" : "signin";
-  const next = safeNext(String(form.get("next") ?? "/jobs"));
+  const next = localPath(String(form.get("next") ?? ""), "/jobs");
 
   const back = (error: string) =>
     NextResponse.redirect(
@@ -39,19 +58,23 @@ export async function POST(request: NextRequest) {
   });
 
   if (intent === "create") {
-    // The confirmation link must come back through /auth/callback, which exchanges its code for a session.
+    // The confirmation link comes back through /auth/confirm, which checks its token hash on any device
+    // (1 Dec), and a new account goes on to set itself up.
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
-      options: { emailRedirectTo: `${publicUrl()}/auth/callback?next=${encodeURIComponent(next)}` },
+      options: { emailRedirectTo: `${publicUrl()}/auth/confirm?next=${encodeURIComponent("/onboarding")}` },
     });
-    if (error) return back("create");
+    if (error) return back(reason(error.code, intent));
+    // With confirmation on, Supabase answers an address that already has an account with a stand-in
+    // user that has no identities, and sends no email. Say so, rather than "check your email".
+    if (data.user && data.user.identities?.length === 0) return back("exists");
     // With email confirmation on in the project, there is no session until the address is confirmed.
     if (!data.session) return back("confirm");
     return response;
   }
 
   const { error } = await supabase.auth.signInWithPassword({ email, password });
-  if (error) return back("signin");
+  if (error) return back(reason(error.code, intent));
   return response;
 }

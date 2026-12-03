@@ -1,0 +1,31 @@
+# The industry each company is tagged with (ATS-05): NACE Rev. 2 sections, the standard coarse
+# classification used across the UK, EU and Switzerland. A company's section is a label for
+# grouping and matching. It is never a reason to leave a company out.
+#
+# The LLM classifier (`services.companies.classify_pending`) may answer only with a letter from
+# this list. Any other answer is dropped, and the company stays untagged until a later pass.
+#
+# Source: Eurostat, NACE Rev. 2 (2008), section level.
+
+sections:
+  - { code: A, label: Agriculture, forestry and fishing }
+  - { code: B, label: Mining and quarrying }
+  - { code: C, label: Manufacturing }
+  - { code: D, label: Energy supply }
+  - { code: E, label: Water, waste and remediation }
+  - { code: F, label: Construction }
+  - { code: G, label: Retail and wholesale trade }
+  - { code: H, label: Transport and storage }
+  - { code: I, label: Hospitality and food service }
+  - { code: J, label: Information and communication }
+  - { code: K, label: Finance and insurance }
+  - { code: L, label: Real estate }
+  - { code: M, label: Professional and scientific services }
+  - { code: N, label: Administrative and support services }
+  - { code: O, label: Public administration and defence }
+  - { code: P, label: Education }
+  - { code: Q, label: Health and social care }
+  - { code: R, label: Arts, entertainment and recreation }
+  - { code: S, label: Other services }
+  - { code: T, label: Households as employers }
+  - { code: U, label: Extraterritorial organisations }

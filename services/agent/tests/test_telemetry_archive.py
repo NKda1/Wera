@@ -140,6 +140,14 @@ class TestWhenItRefuses:
         get_settings.cache_clear()
         assert "Postgres" in ta.refusal()
 
+    def test_hosted_without_its_own_database_never_falls_back_to_the_apps(self, monkeypatch):
+        monkeypatch.setenv("WERA_DEMO_MODE", "false")
+        monkeypatch.setenv("WERA_HOSTED", "true")
+        monkeypatch.setenv("LOGFIRE_READ_TOKEN", "pylf_v1_eu_x")
+        monkeypatch.delenv("TELEMETRY_DATABASE_URL", raising=False)
+        get_settings.cache_clear()
+        assert "TELEMETRY_DATABASE_URL" in ta.refusal()
+
     def test_the_scheduled_run_says_why_and_doesnt_raise(self, monkeypatch):
         monkeypatch.setenv("WERA_DEMO_MODE", "false")
         get_settings.cache_clear()

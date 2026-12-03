@@ -11,8 +11,10 @@ import type {
   CvFile,
   CvLine,
   JobList,
+  JobPreferences,
   MasterCV,
   NavCounts,
+  PersonaOptions,
   PlaceOption,
   ScoredJob,
   SearchProfile,
@@ -153,6 +155,14 @@ export const agent = {
   cvLines: () => json<Record<string, CvLine>>("/cv/lines"),
   getContact: () => json<Contact>("/cv/contact"),
   getProfile: () => json<SearchProfile>("/profile"),
+  /** PRF-07 (1 Dec): the Job Type QA's answers, or null when the account hasn't saved any. */
+  persona: () =>
+    json<JobPreferences>("/persona").catch((err: unknown) => {
+      if (err instanceof ApiError && err.code === "NOT_ANSWERED") return null;
+      throw err;
+    }),
+  /** The role families and industries the QA offers, labelled. */
+  personaOptions: () => json<PersonaOptions>("/persona/options"),
   getSettings: () => json<SettingsResponse>("/settings"),
   upskills: (days = 60, family: string | null = null) =>
     json<UpskillsReport>(`/upskills?days=${days}${family ? `&family=${encodeURIComponent(family)}` : ""}`),

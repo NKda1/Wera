@@ -29,12 +29,19 @@ class TestDemoMode:
 class TestSchedule:
     def test_by_default_only_backups_and_the_archive_run(self):
         """SCH-05 (14 Nov): nothing goes out to the internet on its own until the person says so."""
-        assert {job.id for job in scheduler.build().get_jobs()} == {"nightly-backup", "telemetry-archive"}
+        assert {job.id for job in scheduler.build().get_jobs()} == {"nightly-backup", "telemetry-archive", "provider-rollup"}
 
     def test_the_watchlist_runs_each_morning_and_the_inbox_through_the_day(self):
         """SCH-01, once the daily intake is turned on (SCH-05)."""
         jobs = {job.id: job for job in scheduler.build(intake=True).get_jobs()}
-        assert set(jobs) == {"morning-watchlist", "inbox-check", "daily-recheck", "nightly-backup", "telemetry-archive"}
+        assert set(jobs) == {
+            "morning-watchlist",
+            "inbox-check",
+            "daily-recheck",
+            "nightly-backup",
+            "telemetry-archive",
+            "provider-rollup",
+        }
 
         # REL-05: the backup runs in the small hours, before anything scheduled starts writing.
         backup = str(jobs["nightly-backup"].trigger)

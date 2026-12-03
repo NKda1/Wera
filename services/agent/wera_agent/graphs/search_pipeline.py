@@ -54,6 +54,7 @@ from ..sources import feeds, harvest, hunt, rotation, targets
 from ..sources.firecrawl_search import FirecrawlSearch, SearchCaps, SearchOutcome
 from ..sources.provider_guard import Guard
 from ..sources.serper import Serper
+from ..tenancy import carried
 from . import intake
 
 if TYPE_CHECKING:
@@ -159,7 +160,7 @@ class Bar:
                 self.at(stage, min(0.95, waited / max(expected_s, 1.0)), f"{detail} · {round(waited)} s{usually}")
 
         self.at(stage, 0.0, detail)
-        pacer = threading.Thread(target=beat, name="search-pace", daemon=True)
+        pacer = threading.Thread(target=carried(beat), name="search-pace", daemon=True)
         pacer.start()
         try:
             yield
@@ -389,7 +390,11 @@ def _run(
     def searcher() -> "Serper | FirecrawlSearch | None":
         if not serper.stopped:
             return serper
-        if serper.stopped in ("daily_budget", "breaker") and not stand_in.stopped and get_settings().firecrawl_api_key:
+        if (
+            serper.stopped in ("daily_budget", "account_share", "breaker")
+            and not stand_in.stopped
+            and get_settings().firecrawl_api_key
+        ):
             return stand_in
         return None
 
@@ -1169,6 +1174,8 @@ def _why_short(serper: Serper, pending: list[int], spend: SearchOutcome) -> str:
         return "Serper was rate-limiting or failing, so WERA is leaving it alone for a minute — try again shortly"
     if serper.stopped == "daily_budget":
         return "today's Google searches are spent — the rest of the day is kept for lookups"
+    if serper.stopped == "account_share":
+        return "your share of today's Google searches is used — the rest is kept for scheduled searches and lookups"
     if serper.stopped:
         return "Serper refused the key"
     if spend.capped:

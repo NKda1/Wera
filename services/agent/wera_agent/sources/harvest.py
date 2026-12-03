@@ -47,6 +47,7 @@ from ..config import Site
 from ..domain.filters import DAY_MS, RECENCY_MS
 from ..http import host_of, is_denied
 from ..schemas.jobs import InternationalPost, Job, Salary
+from ..tenancy import carried
 from . import normalise
 from .firecrawl_search import CARD_SCHEMA, SearchCaps, SearchOutcome, scrape_card
 from .postings import classify, is_closed_page
@@ -142,7 +143,7 @@ def harvest(
         answers = [read(t) for t in targets]
     else:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="harvest") as pool:
-            answers = list(pool.map(read, targets))
+            answers = list(pool.map(carried(read), targets))
 
     for target, (reason, card, how) in zip(targets, answers, strict=True):
         if reason is None:

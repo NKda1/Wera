@@ -869,6 +869,36 @@ class TestAnOverlongProfileCostsTheExtrasNotTheReply:
             ProfileProposal.model_validate(INVENTED, context={"cv": store.cv()})
 
 
+class TestAProfileSkillIsOneTheCvStatesAnywhere:
+    """1 Dec: every `profile.generate` from 25 to 29 Nov was refused on both attempts, because the
+    CVs imported then had an empty skills list and only that list counted. A term the CV says word
+    for word, in its summary, a title or a bullet, is the person's own; an invented one still goes."""
+
+    def test_a_cv_with_no_skills_list(self, store):
+        """The 25–29 Nov shape: skills from the bullets and summary, plus one the CV never says."""
+        cv = store.cv().model_copy(update={"skills": []})
+        proposal = {**GOOD, "skills": ["Azure AI Foundry", "supabase", "Presidio", "Kubernetes"]}
+        out = ProfileProposal.model_validate(proposal, context={"cv": cv})
+        assert out.skills == ["Azure AI Foundry", "supabase", "Presidio"]
+
+    def test_a_level_copied_from_the_prompt_and_another_casing(self, store):
+        """`cv_text` writes "Python (proficient)", and a model copies it (18 Nov)."""
+        proposal = {**GOOD, "skills": ["python (proficient)", "FASTAPI", "LangChain (familiar)"]}
+        out = ProfileProposal.model_validate(proposal, context={"cv": store.cv()})
+        assert out.skills == ["python", "FASTAPI", "LangChain"]
+
+    def test_whole_words_only(self, store):
+        """A word inside another ("Script" in "TypeScript") isn't one the CV says; "C#" still is."""
+        cv = store.cv().model_copy(update={"skills": []})
+        out = ProfileProposal.model_validate({**GOOD, "skills": ["Script", "C#", "Postgres"]}, context={"cv": cv})
+        assert out.skills == ["C#", "Postgres"]
+
+    def test_nothing_from_the_cv_is_still_refused(self, store):
+        cv = store.cv().model_copy(update={"skills": []})
+        with pytest.raises(Exception, match="None of the proposed skills"):
+            ProfileProposal.model_validate(INVENTED, context={"cv": cv})
+
+
 class TestAWrongIdCostsTheIdNotTheReply:
     """14 Nov: one invalid id no longer rejects a whole `cv.tailor` or `answers.draft` reply (6 of
     14 such calls on 13 Nov were paid for twice). What's invalid is left out; nothing invalid is used."""

@@ -5,5 +5,7 @@ import { SettingsScreen } from "./SettingsScreen";
 export const metadata: Metadata = { title: "Settings" };
 
 export default async function SettingsPage() {
-  return <SettingsScreen initial={await agent.getSettings()} />;
+  // The Job Type QA's answers and what it offers (PRF-07, 1 Dec), for the "The job you want" card.
+  const [initial, persona, personaOptions, sites] = await Promise.all([agent.getSettings(), agent.persona(), agent.personaOptions(), agent.sites()]);
+  return <SettingsScreen initial={initial} persona={persona} personaOptions={personaOptions} sites={sites} />;
 }

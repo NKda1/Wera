@@ -18,6 +18,7 @@ to wait for a model call they no longer want.
 import contextvars
 import threading
 import time
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -28,13 +29,11 @@ import logfire
 from ..clock import iso, now_ms, parse_ms
 from ..config import (
     Organisation,
-    companies,
     companies_file,
     organisations,
     organisations_file,
     senders,
     wera,
-    write_companies,
 )
 from ..db.session import engine, transaction
 from ..domain import dedupe, filters
@@ -44,6 +43,7 @@ from ..nodes import fit, prefilter
 from ..schemas.jobs import Job
 from ..schemas.llm_outputs import JobCardList
 from ..schemas.profile import SearchProfile
+from ..services import companies as watchlist
 from ..settings import get_settings
 from ..sources import (
     ats_discovery,
@@ -56,6 +56,7 @@ from ..sources import (
 )
 from ..sources.extract import NOT_A_JOB
 from ..sources.firecrawl_search import SearchCaps
+from ..tenancy import carried
 
 CHANNELS = ("board_search", "email_alert", "watchlist")
 
@@ -156,26 +157,39 @@ def discovery_due(last_run: str | None, now: int) -> bool:
 
 
 def run_discovery(profile: SearchProfile, now: int) -> tuple[ats_discovery.DiscoveryOutcome, int]:
-    """Searches for boards hiring for the watch titles and rewrites companies.yaml (ATS-05)."""
+    """Searches for boards hiring for the watch titles, and adds what it confirms to the shared
+    watchlist (ATS-05). The search is paid once for every account, since its clock is the platform's.
+
+    The pass also adds this account's own watch on each board it found, and tags the untagged
+    companies with an industry in one batch. A tagging failure costs the tags, never the boards.
+    """
     cfg, file = wera(), companies_file()
     titles = watch_titles(profile)
     if not titles:
-        return ats_discovery.DiscoveryOutcome(), len(file.companies)
+        return ats_discovery.DiscoveryOutcome(), 0
+    today = watchlist.today_of(now)
 
-    merged, outcome = ats_discovery.discover(
+    with transaction() as session:
+        known = watchlist.enabled_boards(session)
+    found, outcome = ats_discovery.discover(
         titles,
         profile.locations,
-        file.companies,
+        known,
         max_queries=cfg.discovery_max_queries,
-        max_companies=file.max_companies,
         credits_per_search=firecrawl_search.SEARCH_CREDITS,
-        today=datetime.fromtimestamp(now / 1000, tz=UTC).date(),
+        today=today,
     )
-    # Only rewrite when something actually changed: an unchanged file keeps its mtime, which
-    # keeps `git status` quiet on the mornings discovery found nothing new.
-    if [c.model_dump() for c in merged] != [c.model_dump() for c in file.companies]:
-        write_companies(file.model_copy(update={"companies": merged}))
-    return outcome, len(merged)
+    with transaction() as session:
+        watchlist.upsert_found(session, found, titles=titles, countries=profile.countries, today=today)
+        watchlist.add_watches(session, found, cap=file.max_companies, source=watchlist.SOURCE_DISCOVERY, today=today)
+    # Its own transaction: the model call is slow, and must not hold the boards' write open.
+    try:
+        with transaction() as session:
+            watchlist.classify_pending(session)
+    except Exception as exc:  # noqa: BLE001 — the boards are kept even when the tags aren't
+        logfire.exception("Industry tagging failed")
+        outcome.errors.append(f"Couldn't tag companies by industry ({type(exc).__name__}).")
+    return outcome, len(found)
 
 
 def from_watchlist(profile: SearchProfile, now: int, *, discover: bool = False, tick: Progress | None = None) -> ChannelOutcome:
@@ -188,13 +202,20 @@ def from_watchlist(profile: SearchProfile, now: int, *, discover: bool = False, 
             found, _total = run_discovery(profile, now)
             out.queries = found.queries
             out.credits_used = found.credits_used
-            out.discovered = len([c for c in found.found if c.discovered_on])
+            out.discovered = len(found.found)
             out.errors += [("BOARD_DISCOVERY", message) for message in found.errors]
         except Exception as exc:  # noqa: BLE001 — discovery failing must not cost the watchlist
             logfire.exception("Board discovery failed")
             out.errors.append(("BOARD_DISCOVERY", f"Couldn't search for new boards ({type(exc).__name__})."))
 
-    watched = companies()
+    # This account's watches: its hand-pinned boards from companies.yaml, and the discovered boards
+    # that fit its titles. Both are idempotent, so this runs on every pass.
+    file = companies_file()
+    with transaction() as session:
+        today = watchlist.today_of(now)
+        watchlist.import_seed(session, file.companies, today=today)
+        watchlist.adopt(session, watch_titles(profile), cap=file.max_companies, today=today)
+        watched = watchlist.watched(session)
     orgs = organisations()
     if not watched and not orgs:
         return out
@@ -216,6 +237,19 @@ def from_watchlist(profile: SearchProfile, now: int, *, discover: bool = False, 
             tick(0.3 + 0.3 * done / max(total, 1), phase="feeds", detail=said, done=done, total=total, results=0)
 
     result = ats_feeds.fetch_all(watched, on_read=employer)
+    # ATS-05: each board's health, from this fetch. A board that didn't answer is retired only after
+    # `retire_after_failures` of them in a row, and a hand-made board never is.
+    with transaction() as session:
+        watchlist.record_feed(
+            session,
+            watched,
+            answered=result.answered,
+            job_counts=Counter(f"{job.ats.vendor}:{job.ats.board_token}" for job in result.jobs),
+            skipped=result.skipped,
+        )
+        retired = watchlist.retire_after(session, file.retire_after_failures)
+    if retired:
+        logfire.info("Retired {count} board(s) after repeated failures: {boards}", count=len(retired), boards=", ".join(retired))
     if tick is not None and watched:
         missed = len(watched) - len(result.answered)
         tick(
@@ -735,7 +769,8 @@ def judge(
                 total=len(chosen),
                 stage=done / max(len(chosen), 1),
             )
-            pending[pool.submit(score_one, job)] = job
+            # `carried`: a pool thread starts as `local`, and a score is the account's row (2 Dec).
+            pending[pool.submit(carried(score_one), job)] = job
 
         # One first, then the rest: a refused key or a spent budget is the same for every job, so
         # the run learns it from one call rather than from as many as there are workers.
@@ -906,6 +941,50 @@ async def run_intake(channels: list[str], run_ids: dict[str, str]) -> dict[str, 
         flush_unrecorded()
 
 
+def _refusals_now() -> dict[str, int]:
+    """This account's provider refusals today (`Guard.refusals_today`). Empty without Redis: nothing to say."""
+    from ..sources import targets
+    from ..sources.provider_guard import Guard
+
+    try:
+        return Guard(targets.connect(), "serper").refusals_today()
+    except Exception:  # noqa: BLE001 — a summary without its refusals is still a summary
+        return {}
+
+
+def refusal_texts(delta: dict[str, int]) -> list[str]:
+    """A run's refusals in the words its summary shows: "serper: your share of the day is used (12 not sent)"."""
+    from ..sources.provider_guard import REFUSAL_WORDS
+
+    totals: dict[tuple[str, str], int] = {}
+    for key, count in delta.items():
+        provider, reason = key.split("|", 1)
+        totals[(provider, reason)] = totals.get((provider, reason), 0) + count
+    texts = []
+    for (provider, reason), count in sorted(totals.items()):
+        asks = "search" if count == 1 else "searches"
+        texts.append(f"{provider}: {REFUSAL_WORDS.get(reason, reason)} ({count} {asks} not sent)")
+    return texts
+
+
+def _record_refusals(run_ids: dict[str, str], before: dict[str, int]) -> None:
+    """Write this pass's refusals onto each of its runs' rows. A row that can't be found is skipped."""
+    from ..db.models import IntakeRunRow
+
+    delta = {k: v - before.get(k, 0) for k, v in _refusals_now().items() if v - before.get(k, 0) > 0}
+    if not delta:
+        return
+    texts = refusal_texts(delta)
+    try:
+        with transaction() as session:
+            for run_id in run_ids.values():
+                row = session.get(IntakeRunRow, run_id)
+                if row is not None:
+                    row.refusals = texts
+    except Exception:  # noqa: BLE001 — the run is finished already; its summary just lacks the reasons
+        logfire.exception("Couldn't write the refusals onto the run")
+
+
 def run(channels: list[str], run_ids: dict[str, str]) -> dict[str, Any]:
     """One intake pass over the given channels. Each channel's row is finished when its own work
     ends: the board search's as its pipeline returns, the others' after their shared judging."""
@@ -920,6 +999,9 @@ def run(channels: list[str], run_ids: dict[str, str]) -> dict[str, Any]:
         max_serper_queries=cfg.max_serper_queries,
     )
     summary: dict[str, Any] = {"new_jobs": 0, "scored": 0, "credits_saved": 0, "errors": []}
+    # 31 Nov: what the provider guards refuse this account, before the run; the run's own refusals are
+    # the difference after it, and they go into the summary the person sees (`_record_refusals`).
+    refused_before = _refusals_now()
 
     with transaction() as session:
         store = Store(session, now)
@@ -1020,6 +1102,7 @@ def run(channels: list[str], run_ids: dict[str, str]) -> dict[str, Any]:
         # A board search alone that left its jobs to the shared pass (the tests' stand-ins do).
         summary = _merge(summary, _judge_and_finish(held, run_ids=run_ids, now=now, find_sites=find_sites))
     summary = _merge(summary, side_summary)
+    _record_refusals(run_ids, refused_before)
 
     logfire.info(
         "Intake finished: {new} new job(s), {scored} scored",

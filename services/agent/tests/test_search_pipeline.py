@@ -580,10 +580,11 @@ class TestASecondSearchAsksSomethingNew:
         notes = [kw["note"] for kw in seen if kw.get("note")]
         assert "in other words" in notes[0], notes[0]
         allowance = next(n for n in notes if n.startswith("Google searches left today: "))
-        share = int(wera().guard.daily["serper"] * wera().guard.stop_at)
+        # 31 Nov: an interactive search keeps `scheduled_reserve` of its share back for scheduled runs
+        share = int(wera().guard.daily["serper"] * wera().guard.stop_at * (1 - wera().guard.scheduled_reserve))
         assert f"of {share}" in allowance and f"Firecrawl credits left this week: {wera().max_credits_per_week} of" in allowance
         # 23 Nov: and the lookups' reserve, the part of the Serper day the searches leave.
-        reserve = wera().guard.daily["serper"] - share
+        reserve = wera().guard.daily["serper"] - int(wera().guard.daily["serper"] * wera().guard.stop_at)
         assert " · lookups left: " in allowance and f" of {reserve} · " in allowance, allowance
         assert any(n.startswith("Google, tier 1: ") and n.endswith(" Google searches left today") for n in notes)
         assert all(len(n) <= intake.DETAIL_LIMIT for n in notes)

@@ -226,7 +226,8 @@ class TestWhatIsLeft:
     def test_the_share_a_search_may_use_and_what_is_left_of_it(self):
         redis = fakeredis.FakeRedis(decode_responses=True)
         guard = Guard(redis, "serper")
-        share = int(guard.daily * guard.config.stop_at)
+        # 31 Nov: an interactive search keeps `scheduled_reserve` of its share back
+        share = int(guard.daily * guard.config.stop_at * (1 - guard.config.scheduled_reserve))
         assert guard.left_today() == (share, share)
         guard.count(7)
         assert guard.left_today() == (share - 7, share)

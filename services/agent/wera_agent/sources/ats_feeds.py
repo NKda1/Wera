@@ -21,14 +21,16 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, NamedTuple
 
+import httpx
 import logfire
 
 from ..clock import iso
 from ..config import Company
-from ..http import request
+from ..http import host_of, request
 from ..schemas.jobs import Ats, InternationalPost, Location
+from .provider_guard import Guard
 
 GREENHOUSE = "https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
 LEVER = "https://api.lever.co/v0/postings/{token}?mode=json"
@@ -78,6 +80,9 @@ class FeedResult:
     # organisation's list is read whole but only the postings that pass the profile come back as
     # `jobs` (SRCH-34), so a job missing from `jobs` alone is not a job that closed.
     listed: set[str] = field(default_factory=set)
+    # Boards a vendor's breaker held back this run (A5). They are not failures: nothing is counted against
+    # them, and nothing is closed for them.
+    skipped: set[str] = field(default_factory=set)
 
 
 def html_to_text(raw: str | None) -> str:
@@ -460,7 +465,7 @@ PARSERS = {
 }
 
 
-def _with_details(company: Company, body: Any) -> Any:
+def _with_details(company: Company, body: Any, guard: Guard | None = None) -> Any:
     """For a vendor whose list lacks descriptions, fetch each posting's detail (up to DETAIL_LIMIT) into
     `body["details"]`. A posting whose detail doesn't answer keeps its place with an empty description."""
     if company.vendor not in DETAIL_VENDORS or not isinstance(body, dict):
@@ -474,6 +479,8 @@ def _with_details(company: Company, body: Any) -> Any:
     details: dict[str, Any] = {}
     for job_id in ids:
         try:
+            if guard is not None:
+                guard.pace(host_of(url))
             response = request("GET", url.format(token=company.token, id=job_id))
             response.raise_for_status()
             details[job_id] = response.json()
@@ -482,38 +489,107 @@ def _with_details(company: Company, body: Any) -> Any:
     return {**body, "details": details}
 
 
-def fetch_company(company: Company) -> tuple[list[FeedJob], str | None]:
-    """One company's open jobs, or a short reason why not."""
-    url = URLS[company.vendor].format(token=company.token)
+class Fetched(NamedTuple):
+    """One board's read: its jobs, or why it gave none; `paused` when the vendor's breaker held it back."""
+
+    jobs: list[FeedJob]
+    error: str | None = None
+    paused: bool = False
+
+
+def shared_redis() -> Any | None:
+    """The Redis every process shares, for the board cache, host pace and breakers. None without one (tests,
+    demo mode, a Redis that is down): then every board is fetched, as before, with nothing shared."""
     try:
+        from .targets import connect
+
+        return connect()
+    except Exception:  # noqa: BLE001 — without Redis a board is simply fetched again
+        return None
+
+
+def _answer(company: Company, guard: Guard) -> tuple[Any | None, str | None, bool]:
+    """A board's raw answer: from the shared cache when an account fetched it within a day, else one request.
+
+    The vendor's breaker (`guard.open_for`) holds the board back while it is open, and a 429 or a
+    5xx counts against the vendor; a board that is simply gone (a 404) is that board's own failure and
+    counts against nothing else. Only an answer is cached (A5)."""
+    cached = guard.board_answer(company.vendor, company.token)
+    if cached is not None:
+        return cached, None, False
+    if seconds := guard.open_for():
+        return None, f"{company.name}: its {company.vendor} board is paused for {seconds}s after repeated failures", True
+    url = URLS[company.vendor].format(token=company.token)
+    didnt = f"{company.name}: its {company.vendor} board didn't answer"
+    try:
+        guard.pace(host_of(url))
         response = request("GET", url)
+    except httpx.HTTPError as exc:
+        guard.failed(type(exc).__name__)
+        logfire.warn("{vendor} feed for {company} didn't answer", vendor=company.vendor, company=company.name)
+        return None, f"{didnt} ({type(exc).__name__})", False
+    if response.status_code == 429:
+        guard.trip("HTTP 429")
+        return None, f"{didnt} (HTTP 429)", False
+    if response.status_code >= 500:
+        guard.failed(f"HTTP {response.status_code}")
+        return None, f"{didnt} (HTTP {response.status_code})", False
+    try:
         response.raise_for_status()
         body = response.text if company.vendor in XML_VENDORS else response.json()
-        body = _with_details(company, body)
+        body = _with_details(company, body, guard)
     except Exception as exc:  # noqa: BLE001 — one board being down is not the run failing
         logfire.warn("{vendor} feed for {company} didn't answer", vendor=company.vendor, company=company.name)
-        return [], f"{company.name}: its {company.vendor} board didn't answer ({type(exc).__name__})"
+        return None, f"{didnt} ({type(exc).__name__})", False
+    guard.remember_board(company.vendor, company.token, body)
+    return body, None, False
+
+
+def fetch_one(company: Company, *, redis: Any | None = None) -> Fetched:
+    """One company's open jobs, through the shared board cache, the host's pace and the vendor's breaker.
+
+    `redis=None` means no shared state: the board is fetched as it always was. Callers that want the
+    sharing pass the shared client (`shared_redis()`)."""
+    guard = Guard(redis, f"ats-{company.vendor}")
+    body, error, paused = _answer(company, guard)
+    if error:
+        return Fetched([], error, paused)
     try:
-        return PARSERS[company.vendor](company, body), None
+        return Fetched(PARSERS[company.vendor](company, body))
     except Exception:  # noqa: BLE001 — a shape WERA doesn't recognise is the same as no jobs
         logfire.warn("{vendor} feed for {company} had an unexpected shape", vendor=company.vendor, company=company.name)
-        return [], f"{company.name}: its {company.vendor} board returned something WERA couldn't read"
+        return Fetched([], f"{company.name}: its {company.vendor} board returned something WERA couldn't read")
 
 
-def fetch_all(companies: list[Company], *, on_read: Callable[[int, int, str], None] | None = None) -> FeedResult:
+def fetch_company(company: Company) -> tuple[list[FeedJob], str | None]:
+    """One company's open jobs, or a short reason why not. Not shared: discovery confirms a board on its own."""
+    got = fetch_one(company)
+    return got.jobs, got.error
+
+
+def fetch_all(
+    companies: list[Company], *, on_read: Callable[[int, int, str], None] | None = None, redis: Any | None = None
+) -> FeedResult:
     """Every watched company, one at a time. Public boards are small and this runs daily.
-    `on_read(done, total, sentence)` is told each one as it answers, for the run's progress."""
+    `on_read(done, total, sentence)` is told each one as it answers, for the run's progress.
+
+    A board another account already fetched today is read from the shared cache (A5), so two accounts
+    watching one employer are one request, not two."""
+    redis = shared_redis() if redis is None else redis
     result = FeedResult()
     for number, company in enumerate(companies, 1):
-        jobs, error = fetch_company(company)
+        got = fetch_one(company, redis=redis)
         if on_read is not None:
-            said = "didn't answer" if error else f"{len(jobs)} open {'job' if len(jobs) == 1 else 'jobs'}"
+            said = "didn't answer" if got.error else f"{len(got.jobs)} open {'job' if len(got.jobs) == 1 else 'jobs'}"
             on_read(number, len(companies), f"{company.name} · {said} ({number} of {len(companies)})")
-        if error:
-            result.errors.append(error)
+        key = f"{company.vendor}:{company.token}"
+        if got.error:
+            result.errors.append(got.error)
+            if got.paused:
+                result.skipped.add(key)
             continue
-        result.answered.add(f"{company.vendor}:{company.token}")
-        result.jobs.extend(jobs)
+        result.answered.add(key)
+        result.jobs.extend(got.jobs)
     return result
 
 
@@ -529,7 +605,7 @@ def board_company(board: str) -> Company | None:
     return Company(name=token, vendor=vendor, token=token)  # type: ignore[arg-type]
 
 
-def fetch_boards(boards: Iterable[str], *, limit: int) -> FeedResult:
+def fetch_boards(boards: Iterable[str], *, limit: int, redis: Any | None = None) -> FeedResult:
     """ATS-06: any board a stored job names, whether or not anybody is watching it.
 
     ATS-03 could only ever close a job whose employer was in `companies.yaml`, because
@@ -546,6 +622,7 @@ def fetch_boards(boards: Iterable[str], *, limit: int) -> FeedResult:
     it — fail-safe by construction, including for the vanity tokens `resolve.ats_from_url`
     sometimes produces.
     """
+    redis = shared_redis() if redis is None else redis
     result = FeedResult()
     seen: set[str] = set()
     for board in boards:
@@ -557,12 +634,14 @@ def fetch_boards(boards: Iterable[str], *, limit: int) -> FeedResult:
         company = board_company(board)
         if company is None:
             continue
-        jobs, error = fetch_company(company)
-        if error:
-            result.errors.append(error)
+        got = fetch_one(company, redis=redis)
+        if got.error:
+            result.errors.append(got.error)
+            if got.paused:
+                result.skipped.add(board)
             continue
         result.answered.add(board)
-        result.jobs.extend(jobs)
+        result.jobs.extend(got.jobs)
     return result
 
 

@@ -181,6 +181,9 @@ def refusal() -> str | None:
             "No LOGFIRE_READ_TOKEN in .env.local. Make one in Logfire: the wera-flow project → "
             "Settings → Read tokens → Create read token."
         )
+    # Hosted, the app's database is Supabase, and telemetry never goes there (1 Dec): no fallback.
+    if s.wera_hosted and not s.telemetry_database_url:
+        return "Hosted, the archive needs its own TELEMETRY_DATABASE_URL; it never writes to the app's database."
     if telemetry_engine().dialect.name != "postgresql":
         return "The archive is kept in Postgres; TELEMETRY_DATABASE_URL isn't one."
     return None

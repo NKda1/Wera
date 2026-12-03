@@ -61,6 +61,7 @@ from ..domain import dedupe, places
 from ..domain.dedupe import canonical_url
 from ..errors import ApiError
 from ..http import host_of, is_denied, request
+from ..tenancy import carried
 from . import firecrawl_search, normalise
 from .postings import links_from_urls, next_page, posting_links
 from .robots import USER_AGENT, Robots, refusal
@@ -253,7 +254,7 @@ class Hunter:
             workers = max(1, min(self.cfg.workers, len(by_host)))
             with logfire.span("hunt", pages=len(urls), hosts=len(by_host)) as span:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    futures = {pool.submit(self._host, pages, out): host for host, pages in by_host.items()}
+                    futures = {pool.submit(carried(self._host), pages, out): host for host, pages in by_host.items()}
                     for done, future in enumerate(as_completed(futures), 1):
                         results[futures[future]] = future.result()
                         if on_host is not None:

@@ -4,11 +4,13 @@ Rows keep the fields WERA queries on as columns and the rest of each contract as
 Pydantic model round-trips through one `data` column without a migration per field.
 """
 
+from datetime import date
 from typing import Any
 
 from sqlalchemy import (
     JSON,
     Boolean,
+    Date,
     Float,
     ForeignKey,
     ForeignKeyConstraint,
@@ -257,11 +259,32 @@ class IntakeRunRow(Base):
     # whole run; and the steps it has finished, each `{at, phase, message, ms}` — migration 0015.
     stage_progress: Mapped[float] = mapped_column(Float, default=0)
     log: Mapped[list[Any]] = mapped_column(default=list)
+    # 31 Nov: what the run was refused, in words the run row shows ("your share of the day is used"),
+    # from the day's refusals taken across the run. Migration 0022.
+    refusals: Mapped[list[Any]] = mapped_column(default=list)
 
     def finish(self, at_ms: int) -> None:
         """Stamp the run finished at `at_ms`, and record how long it really took."""
         self.finished_at = iso(at_ms)
         self.duration_ms = max(0, at_ms - parse_ms(self.started_at))
+
+
+class ProviderCallsDailyRow(Base):
+    """Phase 6 (31 Nov): what each provider was asked and refused, per UTC day.
+
+    One row per (day, provider, account). An account's row is written as its calls and refusals happen;
+    the row with `account` null is the day's total, written at midnight from the Redis meters
+    (`services.provider_rollups`). `refusals` counts the calls the guard turned away, so a day's budget
+    can be read against what it cost. Joined with `llm_calls` spend in the `provider_spend_daily` view.
+    """
+
+    __tablename__ = "provider_calls_daily"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    day: Mapped[str] = mapped_column(String(10), index=True)  # ISO date, UTC
+    provider: Mapped[str] = mapped_column(String(32), index=True)
+    account: Mapped[str | None] = mapped_column(String(64), index=True)  # null: the day's total
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    refusals: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class LlmCallRow(Base):
@@ -375,3 +398,67 @@ class SkillNoteRow(Base):
     family_note: Mapped[str | None] = mapped_column(_Text)
     model: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[str] = mapped_column(Iso, index=True)
+
+
+class CompanyRow(Base):
+    """ATS-05 (30 Nov): one employer board WERA knows about, shared by every account. Migration 0021.
+
+    Global, like `crawl_cache`: a board's feed is the same for everyone, so it is fetched once
+    however many accounts watch it, and it is tagged once. Who watches it is `AccountWatchRow`.
+
+    Discovery adds and refreshes rows and never deletes one. A board is retired (`enabled` false)
+    only after `retire_after_failures` failed fetches in a row, and never when it is manual or
+    pinned. `industry_code` is a NACE Rev. 2 section letter, a label for grouping; null until the
+    classifier has tagged it. `role_families` and `countries` are lists (JSON). `last_status` is
+    "ok" or the failure's reason, and `last_job_count` the postings the last fetch read.
+    """
+
+    __tablename__ = "companies"
+    vendor: Mapped[str] = mapped_column(String(16), primary_key=True)
+    token: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str] = mapped_column(_Text)
+    industry_code: Mapped[str | None] = mapped_column(String(1), index=True)
+    industry_label: Mapped[str | None] = mapped_column(String(120))
+    role_families: Mapped[list[Any]] = mapped_column(default=list)
+    countries: Mapped[list[Any]] = mapped_column(default=list)
+    matched_title: Mapped[str | None] = mapped_column(_Text)
+    discovered_on: Mapped[date | None] = mapped_column(Date)
+    # "discovery" (found by a search), "manual" (hand-pinned in companies.yaml), "import", "jobs"
+    # (seen on a stored job's own ATS identity).
+    source: Mapped[str] = mapped_column(String(16))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # A person's record that they read this vendor's terms. Null until they do (SRCH-34's rule).
+    terms_reviewed_on: Mapped[date | None] = mapped_column(Date)
+    last_checked_at: Mapped[str | None] = mapped_column(Iso)
+    last_status: Mapped[str | None] = mapped_column(String(32))
+    last_job_count: Mapped[int | None] = mapped_column(Integer)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AccountWatchRow(Base):
+    """ATS-05 (30 Nov): one account's watch on one shared board. Migration 0021.
+
+    Adding a watch never touches another account's. `pinned` keeps the board whatever discovery
+    does; `source` says how it came to this account (discovery, match, manual, import).
+    """
+
+    __tablename__ = "account_watches"
+    __table_args__ = (ForeignKeyConstraint(["vendor", "token"], ["companies.vendor", "companies.token"], ondelete="CASCADE"),)
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
+    vendor: Mapped[str] = mapped_column(String(16), primary_key=True)
+    token: Mapped[str] = mapped_column(String(128), primary_key=True)
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    added_on: Mapped[date] = mapped_column(Date)
+    source: Mapped[str] = mapped_column(String(16))
+
+
+class JobPreferencesRow(Base):
+    """PRF-07 (1 Dec): the account's answers to the Job Type QA, as `JobPreferences`. Migration 0023.
+
+    One row per account, absent until the person answers; skipping the QA saves nothing.
+    """
+
+    __tablename__ = "job_preferences"
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
+    data: Mapped[dict[str, Any]]
+    updated_at: Mapped[str] = mapped_column(Iso)

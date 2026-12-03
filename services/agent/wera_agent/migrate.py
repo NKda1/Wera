@@ -47,6 +47,49 @@ def upgrade(url: str | None = None) -> None:
     command.upgrade(_config(url), "head")
 
 
+# Supabase's API roles. PostgREST serves every table in `public` to them, with the publishable key
+# that ships in the web app's bundle.
+API_ROLES = ("anon", "authenticated")
+
+
+def secure_public_schema(conn: Connection) -> list[str]:
+    """Close every table in `public` to Supabase's API roles (1 Dec). Returns the tables it touched.
+
+    The agent is the only reader of these tables and connects as the owner, which RLS doesn't stop;
+    the web app's Supabase client only signs people in. So the right posture is RLS on with no
+    policy, and no grants at all to `anon` or `authenticated`. Migrations don't know about Supabase,
+    and LangGraph makes its checkpoint tables itself, so this runs after both, on every start: it
+    is idempotent, and a table added later is covered the first time the agent starts.
+
+    Postgres only, and only where the API roles exist. A local Postgres or SQLite has nobody to
+    close the tables to.
+    """
+    if conn.dialect.name != "postgresql":
+        return []
+    present = (
+        conn.exec_driver_sql("select rolname from pg_roles where rolname = any(%(r)s)", {"r": list(API_ROLES)}).scalars().all()
+    )
+    if set(present) != set(API_ROLES):
+        return []
+    roles = ", ".join(API_ROLES)
+    tables = (
+        conn.exec_driver_sql(
+            "select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace "
+            "where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relrowsecurity"
+        )
+        .scalars()
+        .all()
+    )
+    for name in tables:
+        conn.exec_driver_sql(f'alter table public."{name}" enable row level security')
+    conn.exec_driver_sql(f"revoke all on all tables in schema public from {roles}")
+    conn.exec_driver_sql(f"revoke all on all sequences in schema public from {roles}")
+    # Supabase's own default grants hand every new table to the API roles; take that back too.
+    conn.exec_driver_sql(f"alter default privileges in schema public revoke all on tables from {roles}")
+    conn.exec_driver_sql(f"alter default privileges in schema public revoke all on sequences from {roles}")
+    return list(tables)
+
+
 def head() -> str | None:
     """The newest migration the code knows, as Alembic names it."""
     from alembic.script import ScriptDirectory

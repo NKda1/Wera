@@ -10,11 +10,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..clock import iso
-from ..config import companies
 from ..db.models import ContactRow, MasterCvRow, ProfileRow, SettingsRow
 from ..nodes.fit import scoring_fingerprint
 from ..schemas.cv import MasterCV
 from ..settings import get_settings
+from . import companies as watchlist
 from . import store as st
 from .accounts import starting_settings
 from .demo_data import DAY, MIN, fixture, preview_seeds, seed_to_job, seed_to_preview
@@ -56,11 +56,15 @@ def seed(session: Session, now: int) -> None:
         else {
             "board": {"queries": 0, "results": 0, "ranAt": None},
             "inbox": {"emails": 0, "jobs": 0, "checkedAt": None},
-            "watchlist": {"companies": len(companies()), "newSinceYesterday": 0, "checkedAt": None},
+            "watchlist": {"companies": len(watchlist.watched(session)), "newSinceYesterday": 0, "checkedAt": None},
         },
     )
     st.set_kv(session, "firstRunDelivered", False)
-    st.set_kv(session, "counter", 0)
+    # The id counter is the platform's, not this account's (`store.PLATFORM_KEYS`): a seed that runs
+    # on a database already holding ids must never take it back (2 Dec: after the move to Supabase
+    # the seed ran again, reset it to 0, and the next search collided with `run-1`).
+    if st.get_kv(session, "counter") is None:
+        st.set_kv(session, "counter", 0)
     session.flush()
 
     jobs = fixture("jobs.json")

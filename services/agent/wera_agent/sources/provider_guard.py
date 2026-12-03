@@ -30,12 +30,14 @@ The breakers and meters live under `wera-meter:`, which it leaves alone: what bo
 protects a provider mustn't reset because someone started their job hunt over.
 """
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import random
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -47,15 +49,95 @@ from ..config import GuardConfig, wera
 ANSWERS = "wera:answer:"
 LOCKS = "wera:lock:"
 METER = "wera-meter:"
-POLL_SECONDS = 0.1
+# Upstash bills per command, so a waiter polls rarely: a half second at first, backing off to two.
+POLL_SECONDS = 0.5
 # A waiter backs off from POLL_SECONDS to this, with jitter, so many waiters don't poll Redis in step.
-POLL_MAX_SECONDS = 1.0
+POLL_MAX_SECONDS = 2.0
+
+# The day's check and count, in one Redis command (31 Nov). Two runs that each read "one left" and
+# then each count a call used to both pass a cap; here the check and the increment are one step.
+# KEYS: day meter, account meter, active accounts, refusals of the day.
+# ARGV: n, the daily ceiling (-1: no daily limit), the account ceiling (-1: no split), the account
+# floor, the owner, the expiry in seconds, the provider.
+# Returns 0 taken, 1 refused for the day, 2 refused for the account's share. A refusal counts itself
+# in the refusals hash, which is what a run's summary reads back.
+TAKE = """
+local n = tonumber(ARGV[1])
+local ceiling = tonumber(ARGV[2])
+local account_ceiling = tonumber(ARGV[3])
+local floor = tonumber(ARGV[4])
+local owner = ARGV[5]
+local ttl = tonumber(ARGV[6])
+local provider = ARGV[7]
+if ceiling >= 0 and tonumber(redis.call('GET', KEYS[1]) or '0') + n > ceiling then
+  redis.call('HINCRBY', KEYS[4], provider .. '|' .. owner .. '|daily', 1)
+  redis.call('EXPIRE', KEYS[4], ttl)
+  return 1
+end
+if account_ceiling >= 0 then
+  local callers = redis.call('SCARD', KEYS[3])
+  if redis.call('SISMEMBER', KEYS[3], owner) == 0 then callers = callers + 1 end
+  local share = math.max(floor, math.floor(account_ceiling / callers))
+  if tonumber(redis.call('GET', KEYS[2]) or '0') + n > share then
+    redis.call('HINCRBY', KEYS[4], provider .. '|' .. owner .. '|account', 1)
+    redis.call('EXPIRE', KEYS[4], ttl)
+    return 2
+  end
+end
+redis.call('INCRBY', KEYS[1], n)
+redis.call('EXPIRE', KEYS[1], ttl)
+redis.call('INCRBY', KEYS[2], n)
+redis.call('EXPIRE', KEYS[2], ttl)
+redis.call('SADD', KEYS[3], owner)
+redis.call('EXPIRE', KEYS[3], ttl)
+return 0
+"""
+
+TAKEN, REFUSED_DAILY, REFUSED_ACCOUNT = 0, 1, 2
+# How a refusal reads in a run's summary (`refusal_text`), by the reason the script recorded.
+REFUSAL_WORDS = {"daily": "today's daily budget is spent", "account": "your share of the day is used"}
+
+# 31 Nov: a scheduled search may use the whole of its share of the day; an interactive one stops short
+# of `scheduled_reserve` of it, so a person clicking through can't take the scheduled runs' part.
+_scheduled: contextvars.ContextVar[bool] = contextvars.ContextVar("wera_scheduled_run", default=False)
+
+
+@contextlib.contextmanager
+def scheduled_run() -> Iterator[None]:
+    """The work inside is a scheduled run, and its guards keep the scheduled share (`Guard.scheduled`)."""
+    token = _scheduled.set(True)
+    try:
+        yield
+    finally:
+        _scheduled.reset(token)
+
+
+def is_scheduled() -> bool:
+    return _scheduled.get()
+
+
 # A day's count is kept a little past its day, so yesterday's can still be read in the morning.
 METER_TTL_SECONDS = 3 * 24 * 60 * 60
 # The smallest share an account gets of a provider's day, however many accounts are calling it.
 ACCOUNT_FLOOR = 5
 # The providers a guard exists for, in the order `wera providers status` shows them.
 PROVIDERS = ("serper", "reed", "usajobs", "reliefweb", "himalayas", "arbeitnow", "themuse", "adzuna", "careerjet", "jooble")
+
+
+# A company's board answer (A5). Not under `wera:`, so "Clear jobs" leaves a shared fact alone. Kept under 24
+# hours: a daily watchlist run that comes a day later must fetch again.
+BOARDS = "ats:"
+BOARD_TTL_SECONDS = 20 * 60 * 60
+# One request a second per host, the most a public board should be asked (1–2 a second, SPEC 11.3). The waits
+# are short and polled; a longer one gives up waiting and goes ahead.
+PACE_MS = 1000
+PACE_RETRY_SECONDS = 0.25
+PACE_MAX_WAIT_SECONDS = 5.0
+
+
+def board_cache_key(vendor: str, token: str) -> str:
+    """`ats:{vendor}:{token}`: one employer's board, however many accounts watch it."""
+    return f"{BOARDS}{vendor}:{token}"
 
 
 def answer_key(provider: str, *parts: Any) -> str:
@@ -81,6 +163,8 @@ class Guard:
     today: Callable[[], str] = _today
     # The account this guard counts for. None means the one in context (30 Nov, fair share).
     account: str | None = None
+    # A scheduled run's guard (31 Nov): it may use the whole of a searches' share, not the part kept back.
+    scheduled: bool = field(default_factory=is_scheduled)
 
     # -- answers, and the caller fetching one ---------------------------------------------------
 
@@ -148,6 +232,37 @@ class Guard:
         self.remember(key, value)
         return value, "fetched"
 
+    # -- a company's board, shared by every account that watches it (A5, 30 Nov) ---------------
+
+    def board_answer(self, vendor: str, token: str) -> Any | None:
+        """A board's raw answer as an account fetched it within `BOARD_TTL_SECONDS`, or None."""
+        raw = self._call("get", board_cache_key(vendor, token))
+        if raw is None:
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return None
+
+    def remember_board(self, vendor: str, token: str, body: Any) -> None:
+        """Keeps a board's answer for everyone asking. Only an answer is kept, never a failure."""
+        self._call("set", board_cache_key(vendor, token), json.dumps(body), ex=BOARD_TTL_SECONDS)
+
+    def pace(self, host: str) -> None:
+        """Waits until this host's next request is due: at most one a `PACE_MS` per host, shared by every
+        process through Redis. A wait that runs past `PACE_MAX_WAIT_SECONDS` goes ahead anyway, so the
+        throttle can slow a fetch but never stop one."""
+        if not host or PACE_MS <= 0:
+            return
+        key = f"{METER}pace:{host}"
+        waited = 0.0
+        # SET NX answers None when the slot is held, and True (the default) when there is no Redis to ask.
+        while not self._call("set", key, "1", nx=True, px=PACE_MS, default=True):
+            if waited >= PACE_MAX_WAIT_SECONDS:
+                return
+            self.sleep(PACE_RETRY_SECONDS)
+            waited += PACE_RETRY_SECONDS
+
     # -- the breaker ----------------------------------------------------------------------------
 
     def open_for(self) -> int:
@@ -181,6 +296,7 @@ class Guard:
     # -- the day's meter ------------------------------------------------------------------------
 
     def count(self, n: int = 1) -> None:
+        """Count `n` calls already made, without a check. `take` is the call that checks first."""
         if n <= 0:
             return
         key = f"{METER}used:{self.provider}:{self.today()}"
@@ -194,6 +310,74 @@ class Guard:
         active = self._active_set()
         self._call("sadd", active, self._owner())
         self._call("expire", active, METER_TTL_SECONDS)
+        self._rollup(calls=n)
+
+    def take(self, n: int = 1, *, lookups: bool = False) -> str:
+        """Check the day and the account's share, and count `n` calls if both allow, in one atomic step
+        (31 Nov). Returns "ok", "daily_budget" or "account_share" — the refusal's reason, for a
+        summary. A lookup may use the whole of `daily`, and is not split between accounts. Without
+        Redis, or on a Redis that can't run the script, the call goes ahead: the guard never stops
+        a search by failing."""
+        if self.redis is None:
+            return "ok"
+        daily = self.daily
+        today, owner = self.today(), self._owner()
+        ceiling = -1 if daily is None else (daily if lookups else self._search_ceiling())
+        account_ceiling = -1 if daily is None or lookups else ceiling
+        try:
+            script = self.redis.register_script(TAKE)
+            verdict = int(
+                script(
+                    keys=[
+                        f"{METER}used:{self.provider}:{today}",
+                        self._account_meter(self.account),
+                        self._active_set(),
+                        f"{METER}refused:{today}",
+                    ],
+                    args=[n, ceiling, account_ceiling, ACCOUNT_FLOOR, owner, METER_TTL_SECONDS, self.provider],
+                )
+            )
+        except Exception:  # noqa: BLE001 — a Redis that can't run the check never stops a search
+            return "ok"
+        if verdict == TAKEN:
+            self._rollup(calls=n)
+            return "ok"
+        if verdict == REFUSED_DAILY:
+            self._rollup(refusals=1)
+            logfire.warn(
+                "{provider} day's budget is spent: {used} of {daily}", provider=self.provider, used=self.used_today(), daily=daily
+            )
+            return "daily_budget"
+        self._rollup(refusals=1)
+        logfire.warn("{provider} share of the day is used by {owner}", provider=self.provider, owner=owner)
+        return "account_share"
+
+    def give_back(self, n: int = 1) -> None:
+        """Un-count `n` calls that were taken but never charged (a refused key, a network error)."""
+        if n <= 0 or self.redis is None:
+            return
+        self._call("decrby", f"{METER}used:{self.provider}:{self.today()}", n)
+        self._call("decrby", self._account_meter(self.account), n)
+        self._rollup(calls=-n)
+
+    def refusals_today(self, account: str | None = None) -> dict[str, int]:
+        """This account's refusals today, by provider and reason: `{"serper|daily": 3}`. A run reads
+        it before and after, and the difference is what the run's summary says it was refused."""
+        raw = self._call("hgetall", f"{METER}refused:{self.today()}", default={}) or {}
+        owner = account or self._owner()
+        out: dict[str, int] = {}
+        for field_, count in raw.items():
+            provider, who, reason = str(field_).rsplit("|", 2)
+            if who == owner:
+                out[f"{provider}|{reason}"] = int(count)
+        return out
+
+    def _rollup(self, *, calls: int = 0, refusals: int = 0) -> None:
+        """Written at each count (31 Nov, Phase 6): this account's row for the day, in `provider_calls_daily`.
+        A failure to write it is never a failed call."""
+        from ..services import provider_rollups
+
+        provider_rollups.record(self.provider, self._owner(), self.today(), calls=calls, refusals=refusals)
 
     def _owner(self) -> str:
         from ..tenancy import current_user
@@ -215,7 +399,7 @@ class Guard:
         # The account asking is active too, even before its first call: a share is split with it in mind.
         callers = set(self._call("smembers", self._active_set()) or ())
         callers.add(self._owner())
-        return max(ACCOUNT_FLOOR, int(self.daily * self.config.stop_at / len(callers)))
+        return max(ACCOUNT_FLOOR, int(self._search_ceiling() / len(callers)))
 
     def account_spent(self, account: str | None = None) -> bool:
         """Whether this account has used its share of the day for this provider."""
@@ -239,12 +423,20 @@ class Guard:
     def daily(self) -> int | None:
         return self.config.daily.get(self.provider)
 
+    def _search_ceiling(self) -> int:
+        """Where searches stop today: `stop_at` of `daily`. A search that isn't scheduled stops short of
+        `scheduled_reserve` of that, so the rest is there for the scheduled runs (31 Nov)."""
+        if self.daily is None:
+            return 0
+        share = self.config.stop_at if self.scheduled else self.config.stop_at * (1 - self.config.scheduled_reserve)
+        return int(self.daily * share)
+
     def spent(self, *, lookups: bool = False) -> bool:
         """The day's share for searches is used up: `stop_at` of `daily`. For a lookup (23 Nov),
         the whole of `daily`: what searches leave is the lookups' reserve."""
         if self.daily is None:
             return False
-        return self.used_today() >= (self.daily if lookups else self.daily * self.config.stop_at)
+        return self.used_today() >= (self.daily if lookups else self._search_ceiling())
 
     def left_today(self) -> tuple[int, int] | None:
         """What a search may still use today, and of how much: (left, share), or None when the
@@ -253,7 +445,7 @@ class Guard:
         use (H4, 21 Nov). Read-only, like `used_today`; without Redis it reads as all of it."""
         if self.daily is None:
             return None
-        share = int(self.daily * self.config.stop_at)
+        share = self._search_ceiling()
         return max(share - self.used_today(), 0), share
 
     def lookups_left_today(self) -> tuple[int, int] | None:

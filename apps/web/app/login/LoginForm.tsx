@@ -33,3 +33,26 @@ export function LoginForm({ next, mode }: { next: string; mode: "signin" | "crea
     </form>
   );
 }
+
+// Send the confirmation link again (1 Dec): shown when sign-in was refused for an unconfirmed address,
+// or after creating an account. The email isn't carried in the page's address, so it's asked for here.
+export function ResendForm() {
+  return (
+    <form action="/auth/resend" method="post" className="flex flex-col gap-2 border border-line p-3">
+      <label htmlFor="resend-email" className="text-small font-semibold">
+        Email to send the confirmation link to
+      </label>
+      <input
+        id="resend-email"
+        name="email"
+        type="email"
+        autoComplete="email"
+        required
+        className="min-h-11 border border-line bg-surface px-3 text-[16px]"
+      />
+      <button type="submit" className="min-h-11 border border-forest-700 px-4 font-semibold text-forest-700">
+        Send the link again
+      </button>
+    </form>
+  );
+}

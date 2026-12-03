@@ -104,7 +104,7 @@ class Site(BaseModel):
 
     @property
     def manual(self) -> bool:
-        """Added by a person rather than found by WERA. Mirrors `Company.manual`."""
+        """Added by a person rather than found by WERA."""
         return self.discovered_on is None
 
     @property
@@ -160,22 +160,20 @@ class Sender(BaseModel):
 
 
 class Company(BaseModel):
-    """An employer whose public ATS feed WERA watches (ATS-01)."""
+    """An employer whose public ATS feed WERA watches (ATS-01).
+
+    The watchlist lives in Postgres (`services.companies`, migration 0021). This is the shape a
+    watched board travels in, and the shape a hand-pinned entry in `companies.yaml` is read as.
+    """
 
     name: str
     vendor: Literal["greenhouse", "lever", "ashby", "recruitee", "personio", "workable", "smartrecruiters", "teamtailor", "bamboohr"]
     token: str
     enabled: bool = True
-    # ATS-05: set when WERA found this board itself, by searching for the watch titles. An
-    # entry without it was added by hand and is never removed automatically.
+    # ATS-05: set when WERA found this board itself, by searching for the watch titles.
     discovered_on: date | None = None
     matched: str | None = None  # the watch title whose search turned this board up
     pinned: bool = False  # keep this one whatever discovery finds
-
-    @property
-    def manual(self) -> bool:
-        """Added by a person — pinned, or simply never discovered. Never auto-removed."""
-        return self.pinned or self.discovered_on is None
 
     @property
     def board(self) -> str:
@@ -219,17 +217,34 @@ class OrganisationsFile(BaseModel):
 
 
 class CompaniesFile(BaseModel):
-    """config/companies.yaml. Partly written by WERA (ATS-05), so it has its own model."""
+    """config/companies.yaml: the watchlist's settings, and an optional seed of hand-pinned boards.
+
+    The watchlist itself is the `companies` and `account_watches` tables (migration 0021), and
+    discovery writes there. A board listed here with no `discovered_on`, or with `pinned: true`,
+    is imported for the account as a manual entry, which is never retired (ATS-05).
+    """
 
     # The kinds of job to look for boards hiring for. Empty means "use the search profile's
     # target titles", which is what most people want and what keeps the two from drifting.
     watch_titles: list[str] = []
-    # A cap on the watchlist, because every company here is a feed fetched on every daily run.
+    # A cap on how many discovered boards one account watches, because every watched board is a
+    # feed fetched on the daily run. The boards themselves are shared, so the cap is per account.
     max_companies: int = 60
     # How often discovery searches for new boards. Boards don't appear daily and each search
-    # costs Firecrawl credits, so weekly is the default.
+    # costs Firecrawl credits, so weekly is the default. Platform-wide: one pass serves every
+    # account (`atsDiscoveredAt` is a platform key).
     discover_every_days: int = 7
+    # ATS-05: a board is retired after this many failed fetches in a row. Manual and pinned boards
+    # are never retired, whatever their failures.
+    retire_after_failures: int = 3
     companies: list[Company] = []
+
+
+class IndustrySection(BaseModel):
+    """One NACE Rev. 2 section: its letter, and the label a person reads (config/industries.yaml)."""
+
+    code: str = Field(pattern=r"^[A-U]$")
+    label: str
 
 
 class Models(BaseModel):
@@ -504,6 +519,9 @@ class GuardConfig(BaseModel):
     # stops asking at `stop_at` of it, leaving the rest for the scheduled runs. Unlisted: no limit.
     daily: dict[str, int] = {}
     stop_at: float = 0.8
+    # 31 Nov: the part of a provider's searches' share kept back for scheduled runs. An interactive search
+    # stops at (1 - this) of `stop_at`, so a scheduled run always finds its share still there.
+    scheduled_reserve: float = 0.2
 
 
 class FeedConfig(BaseModel):
@@ -635,9 +653,9 @@ def companies_file() -> CompaniesFile:
     return CompaniesFile.model_validate(_load("companies.yaml"))
 
 
-@lru_cache
-def companies() -> list[Company]:
-    return [c for c in companies_file().companies if c.enabled]
+def industries() -> dict[str, str]:
+    """NACE Rev. 2 section letter → label, from config/industries.yaml (ATS-05's company tags)."""
+    return {s.code: s.label for s in (IndustrySection.model_validate(x) for x in _load("industries.yaml").get("sections", []))}
 
 
 @lru_cache
@@ -649,70 +667,6 @@ def organisations_file() -> OrganisationsFile:
 def organisations() -> list[Organisation]:
     """The organisations a run may read: enabled, and with their terms reviewed."""
     return [o for o in organisations_file().organisations if o.enabled and o.reviewed]
-
-
-# The header kept on companies.yaml when WERA rewrites it. Discovery owns the list but not the
-# explanation, and a file that silently rewrote itself with no note would be alarming to find.
-_COMPANIES_HEADER = """\
-# Employers whose public job feed WERA watches (ATS-01).
-#
-# These are the boards Greenhouse, Lever and Ashby publish for anyone — no key, no scraping, no
-# terms to accept. A company here is checked on the daily watchlist run, and a job that stops
-# appearing in its feed is marked closed (ATS-03).
-#
-# `token` is the board identifier in the employer's careers URL, not a secret:
-#   https://job-boards.greenhouse.io/<token>      https://jobs.lever.co/<token>
-#   https://jobs.ashbyhq.com/<token>
-#
-# WERA MAINTAINS THIS LIST (ATS-05). Every `discover_every_days`, it searches the ATS vendors
-# for boards hiring for `watch_titles` and rewrites the entries below, keeping the newest and
-# dropping boards that stopped answering. Entries it found carry `discovered_on`.
-#
-# Your own entries are safe. An entry with no `discovered_on`, or one marked `pinned: true`, is
-# never removed or reordered by discovery — add companies by hand whenever you like.
-#
-# `watch_titles` empty means "use the target titles from my search profile", which is usually
-# what you want: then changing your CV changes what WERA watches.
-#
-# To add a company by hand, append an entry with no `discovered_on`:
-#
-#   - name: Monzo
-#     vendor: greenhouse      # greenhouse · lever · ashby
-#     token: monzo
-#
-# Set `enabled: false` to keep an entry on file without fetching it, and `pinned: true` on a
-# discovered entry to stop it being dropped when discovery moves on.
-"""
-
-
-def write_companies(data: CompaniesFile) -> Path:
-    """Rewrites config/companies.yaml and forgets the cached copy (ATS-05).
-
-    A generated config file is unusual in WERA, and it is here because the alternative is
-    worse: hand-maintaining thirty board tokens is the kind of chore that silently stops
-    happening, and a stale watchlist looks exactly like a working one. Keeping it in the config
-    file rather than the database means it is reviewable, diffable and editable by hand — which
-    is the whole reason the manual entries are protected.
-    """
-    body = {
-        "watch_titles": data.watch_titles,
-        "max_companies": data.max_companies,
-        "discover_every_days": data.discover_every_days,
-        "companies": [
-            {
-                k: (v.isoformat() if isinstance(v, date) else v)
-                for k, v in c.model_dump(exclude_defaults=True, exclude_none=True).items()
-            }
-            | {"name": c.name, "vendor": c.vendor, "token": c.token}
-            for c in data.companies
-        ],
-    }
-    path = CONFIG_DIR / "companies.yaml"
-    text = _COMPANIES_HEADER + "\n" + yaml.safe_dump(body, sort_keys=False, allow_unicode=True, width=100)
-    path.write_text(text, encoding="utf-8")
-    companies_file.cache_clear()
-    companies.cache_clear()
-    return path
 
 
 _SITES_HEADER = """\
@@ -750,8 +704,8 @@ _SITES_HEADER = """\
 def write_sites(data: SitesFile) -> Path:
     """Rewrites config/sites.yaml and forgets the cached copies (SRCH-12).
 
-    Entries are built field by field rather than through `model_dump(exclude_none=True)`, which
-    is what `write_companies` does. That difference is deliberate and load-bearing: dropping a
+    Entries are built field by field rather than through `model_dump(exclude_none=True)`. That
+    difference is deliberate and load-bearing: dropping a
     `None` here would drop `terms_reviewed_on: null`, and that explicit null is the line that
     makes a discovered site unsearchable. Omitting it would read as "no opinion" to a human and
     would be the one field this file exists to be unambiguous about.

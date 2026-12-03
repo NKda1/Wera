@@ -47,6 +47,8 @@ TIMEOUT = httpx.Timeout(8.0, connect=3.0)
 # Phase 5: how many times a job-API call is retried after a transport error or a 5xx, and the waits between.
 JOB_API_RETRIES = 2
 JOB_API_BACKOFF_SECONDS = (1.0, 3.0)
+# How a refused call reads to the search that asked (`Guard.take`'s reasons).
+REFUSED_HOW = {"daily_budget": "daily budget reached", "account_share": "your share of the day is used"}
 # Level words a job title carries, kept apart from the role so an API can be asked for both the
 # way it searches best ("graduate" in the title, "software engineer" anywhere).
 LEVEL_WORDS = ("graduate", "junior", "entry level", "entry-level", "trainee", "intern", "internship", "apprentice", "placement")
@@ -240,30 +242,29 @@ def call(
     key = answer_key(
         feed_id, key_url or url, sorted((key_params if key_params is not None else params).items()), kwargs.get("json")
     )
-    # Phase 5: every provider's daily share is enforced, not only Serper's. A remembered answer is still
-    # served (it costs nothing and is never counted), so only a question that would need a call is refused.
-    if guard.spent() and guard.answer(key) is None:
-        return None, "daily budget reached"
-    # Fair share (30 Nov): one account can't use the whole day's share; its own part is refused and the
-    # search goes on with what the other sources and the shared answers give.
-    if guard.account_spent() and guard.answer(key) is None:
-        return None, "your share of the day is used"
+    refused: list[str] = []
 
     def fetch() -> Any | None:
+        # Phase 5/31 Nov: the day's share and this account's part are checked and the call counted in one
+        # atomic step (`Guard.take`), before anything is sent. A remembered answer never reaches here, so it
+        # is served past the share and never counted. A refusal leaves the search to go on with the other
+        # sources and the shared answers.
+        verdict = guard.take()
+        if verdict != "ok":
+            refused.append(verdict)
+            return None
         # Phase 5: a transport error or a 5xx is retried twice, with backoff, before it counts as a failure
         # (one failure per call that finally gave up, so the breaker isn't tripped by a single blip). A 429
-        # is never retried: it opens the breaker for everyone.
+        # is never retried: it opens the breaker for everyone. The call is counted once, retries included.
         for attempt in range(JOB_API_RETRIES + 1):
             try:
                 response = request(method, url, params=params, timeout=TIMEOUT, **kwargs)
             except httpx.HTTPError as exc:
-                guard.count()
                 if attempt < JOB_API_RETRIES:
                     guard.sleep(JOB_API_BACKOFF_SECONDS[attempt])
                     continue
                 guard.failed(type(exc).__name__)
                 return None
-            guard.count()
             if response.status_code >= 500 and attempt < JOB_API_RETRIES:
                 guard.sleep(JOB_API_BACKOFF_SECONDS[attempt])
                 continue
@@ -285,7 +286,10 @@ def call(
     with logfire.span("provider {feed}", feed=feed_id) as span:
         value, how = guard.shared(key, fetch)
         span.set_attribute("how", how)
-        return value, how
+    if value is None and refused:
+        # The reason a run's summary shows (31 Nov), in the words the guard gave for it.
+        return None, REFUSED_HOW[refused[0]]
+    return value, how
 
 
 def remember_person(redis: Any, run_id: str, person: Person) -> None:

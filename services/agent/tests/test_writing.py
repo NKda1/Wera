@@ -92,6 +92,17 @@ class TestTheReport:
         assert not report.summary.ok and "aim for 50–100" in report.summary.message
         assert not report.skills.ok and report.skills.count == 20
 
+    def test_a_role_no_longer_in_the_master_cv(self, pack, demo_cv):
+        """1 Dec: a tailored item whose role_id the master CV lacks is labelled by its section."""
+        doc = pack.cv.model_copy(deep=True)
+        section = doc.sections[0]
+        item = section.items[0]
+        item.role_id = "gone-from-the-cv"
+        item.bullets[0].text = "Helped the team ship a release"
+        report = writing_report(doc, demo_cv)
+        flagged = next(b for b in report.bullets if b.text == "Helped the team ship a release")
+        assert flagged.where == section.kind.capitalize() and flagged.where in {"Experience", "Projects"}
+
 
 def test_the_route(api):
     app = next(a for a in api.ok("GET", "/applications")["items"] if a["status"] == "ready_for_review")

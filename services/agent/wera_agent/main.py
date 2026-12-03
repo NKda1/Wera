@@ -27,12 +27,67 @@ from .tenancy import LOCAL, acting_for
 
 def ensure_database() -> None:
     """Migrate to the latest schema and seed an empty database."""
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import OperationalError
+
     from .migrate import upgrade
 
-    upgrade()
+    try:
+        upgrade()
+    except OperationalError as err:
+        # Said plainly, because the alternative is a page of psycopg traceback (1 Dec).
+        host = make_url(get_settings().db_url).host or "the database"
+        raise SystemExit(f"Can't reach the database at {host}. Is a VPN on, or the password out of date? ({err.orig})") from err
     with transaction() as session:
         if not is_seeded(session):
             seed(session, now_ms())
+    settle_orphaned_runs()
+
+
+def settle_orphaned_runs() -> int:
+    """Fail every run left `running` by the last process, for every account (2 Dec).
+
+    A run's work lives in this process, so one still marked running at start-up has nothing behind
+    it. Left alone it said "Scoring 1 of 1" for ever, and since a new search is refused while one
+    runs, the account couldn't search again until someone cancelled it by hand. Demo runs are
+    simulated on a timer (`Store.settle`) and are left to it.
+    """
+    from sqlalchemy import select
+
+    from .db.models import IntakeRunRow
+
+    if get_settings().wera_demo_mode:
+        return 0
+    with transaction() as session:
+        rows = session.scalars(
+            select(IntakeRunRow).where(IntakeRunRow.status == "running").execution_options(all_accounts=True)
+        ).all()
+        for row in rows:
+            row.errors = [
+                *(row.errors or []),
+                {"code": "INTERRUPTED", "message": "WERA restarted while this was running, so it stopped here. Start it again."},
+            ]
+            row.phase, row.detail, row.settled, row.status = "done", None, True, "failed"
+            row.finish(now_ms())
+    if rows:
+        logfire.warn("Settled {count} run(s) left running by the last process", count=len(rows))
+    return len(rows)
+
+
+async def secure_database() -> None:
+    """Close the app's tables to Supabase's API roles, after the checkpointer has made its own."""
+    from .db.session import engine
+    from .graphs.checkpointer import checkpointer
+    from .migrate import secure_public_schema
+
+    if engine().dialect.name != "postgresql":
+        return
+    async with checkpointer():
+        pass  # `setup()` makes LangGraph's tables, so they exist to be secured
+    with engine().begin() as conn:
+        secured = secure_public_schema(conn)
+    if secured:
+        logfire.info("Row-level security switched on for {count} table(s): {tables}", count=len(secured), tables=secured)
 
 
 def _sweep_if_due() -> None:
@@ -73,6 +128,7 @@ async def lifespan(_app: FastAPI):
     # Nov). Here rather than in `wera serve`, which with `--reload` isn't the serving process.
     sys.setswitchinterval(SWITCH_INTERVAL_S)
     ensure_database()
+    await secure_database()
     tasks.bind(asyncio.get_running_loop())
     # REL-03: a thread that stopped mid-draft because the process went away is picked up here.
     # One waiting at a gate is left alone — that one is waiting for a person, not for WERA.
@@ -116,15 +172,17 @@ def create_app(*, manage_database: bool = True) -> FastAPI:
         # a request must name one; self-hosted, none means the local account.
         named = request.headers.get("x-wera-user")
         if named is None and get_settings().wera_hosted:
-            return JSONResponse(errors.error_body("NO_ACCOUNT", "This request does not say whose account it is."), status_code=401)
+            return JSONResponse(
+                errors.error_body("NO_ACCOUNT", "This request does not say whose account it is."), status_code=401
+            )
         try:
             account = LOCAL if named is None else checked_account(named)
         except ApiError as refused:
             return JSONResponse(errors.error_body(refused.code, refused.message), status_code=refused.status)
         email = request.headers.get("x-wera-email")
-        # An admin's sign-in is the local account: the one a self-hosted install already has its data in.
-        # Without this, the admin's Supabase id would open an empty account and the data would look gone.
-        if email and email.strip().lower() in admin_emails():
+        # An admin's sign-in can open the local account, where a self-hosted install already has its data.
+        # Only when asked (`WERA_ADMIN_LOCAL_ACCOUNT`): on Supabase the admin's data is under their own id (1 Dec).
+        if get_settings().wera_admin_local_account and email and email.strip().lower() in admin_emails():
             account = LOCAL
         request.state.account = account
         request.state.email = email

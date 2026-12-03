@@ -31,3 +31,17 @@ export function supabaseConfig(): { url: string; key: string } {
 export function publicUrl(): string {
   return (process.env.WERA_PUBLIC_URL?.trim() || "http://localhost:3000").replace(/\/+$/, "");
 }
+
+// A `?next=` page to send someone on to, kept on this site (1 Dec). Checking only for a leading "/" and
+// no "//" let `/\evil.com` and `/<tab>/evil.com` through: a URL parser reads both as another host.
+// So the path is resolved against this app's address and kept only if it stays here.
+export function localPath(value: string | null | undefined, fallback: string): string {
+  if (!value || !value.startsWith("/")) return fallback;
+  try {
+    const base = new URL(publicUrl());
+    const target = new URL(value, base);
+    return target.origin === base.origin ? `${target.pathname}${target.search}${target.hash}` : fallback;
+  } catch {
+    return fallback;
+  }
+}

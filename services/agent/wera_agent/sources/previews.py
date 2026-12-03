@@ -37,6 +37,7 @@ from ..config import Site
 from ..domain.dedupe import canonical_url
 from ..http import host_of
 from ..schemas.jobs import Job
+from ..tenancy import carried
 from .feeds import FEEDS, Lead
 from .firecrawl_search import SearchCaps, SearchOutcome
 from .normalise import is_tracked_link
@@ -168,7 +169,7 @@ def read_many(
         return hit
 
     with ThreadPoolExecutor(max_workers=max(1, min(lookups_at_once, len(previews)))) as pool:
-        hits = list(pool.map(look, range(len(previews))))
+        hits = list(pool.map(carried(look), range(len(previews))))
     out.looked = sum(
         1 for p in previews if not is_direct(p) and p.id not in skip and serper is not None and p.title and p.company
     )

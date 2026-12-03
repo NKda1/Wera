@@ -214,7 +214,9 @@ def writing_report(doc: TailoredCV, cv: MasterCV, *, implied: Mapping[str, str] 
     for section in doc.sections:
         for item in section.items:
             role = roles.get(item.role_id)
-            where = role_header(role) if role else section.title
+            # A tailored line whose role has since left the master CV still needs a place to
+            # point at: `CvSection` has no title, so name the section (1 Dec, it crashed the card).
+            where = role_header(role) if role else section.kind.capitalize()
             for bullet in item.bullets:
                 total += 1
                 source = bullet.source_ids[0] if bullet.source_ids else None

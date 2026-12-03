@@ -413,7 +413,7 @@ function seconds(ms: number): string {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 }
 
-function runStatus(r: IntakeRun): string {
+export function runStatus(r: IntakeRun): string {
   if (r.status === "cancelled") return "Cancelled";
   if (r.status === "failed") return r.errors[0]?.message ?? "Failed";
   if (r.status === "running") {
@@ -448,9 +448,15 @@ function runStatus(r: IntakeRun): string {
     // is working; a rising `fallbackPages` is a board that has changed shape, and seeing it here
     // is cheaper than seeing it on the invoice.
     const pages = pagesRead(r);
-    return `Done · ${found}${queuedText(r)} · ${r.creditsUsed} credits${saved}${pages}`;
+    return `Done · ${found}${queuedText(r)} · ${r.creditsUsed} credits${saved}${pages}${refusedText(r)}`;
   }
-  return `Done · ${found}`;
+  return `Done · ${found}${refusedText(r)}`;
+}
+
+/** 31 Nov: what the provider guards turned away, so "nothing new" reads as the day's share being used, not as
+ *  a search that found nothing. Each reason is a sentence the server wrote, shown after the counts. */
+function refusedText(r: IntakeRun): string {
+  return r.refusals?.length ? ` · ${r.refusals.join(" · ")}` : "";
 }
 
 /** SRCH-26: what the search found and left for "Find more" — none of it paid for yet. Links still

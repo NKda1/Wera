@@ -145,6 +145,9 @@ class IntakeRun(Model):
     # travels with the run rather than being a constant the UI repeats.
     batch_size: int = 0
     errors: list[RunError]
+    # 31 Nov: what the provider guards refused this run, in words for the summary line ("serper: your share
+    # of the day is used (12 searches not sent)"). Empty when nothing was refused.
+    refusals: list[str] = []
     # UX-01 (17 Nov): how far through its current step, 0–1 — `progress` is the whole run — and
     # the steps it has finished, oldest first.
     stage_progress: float = 0

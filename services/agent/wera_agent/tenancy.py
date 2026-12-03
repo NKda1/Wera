@@ -9,9 +9,9 @@ install behaves exactly as it did. A hosted request names its account through th
 is the one place that checks who is signed in (`api.routes.account`).
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 
 LOCAL = "local"
 # The owner of rows that belong to no account: the id counter, which every account shares.
@@ -33,3 +33,19 @@ def acting_for(user_id: str) -> Iterator[None]:
         yield
     finally:
         _current.reset(token)
+
+
+def carried[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """`fn`, to run on another thread as the account that handed it over (2 Dec).
+
+    A `ThreadPoolExecutor` or a `threading.Thread` starts with an empty context, so its work acted
+    for `LOCAL`: on Supabase a search's scores were written as `local` and failed their foreign key.
+    (`asyncio.to_thread` copies the context itself; these don't.) Each call gets its own copy of the
+    caller's context, because one context can't be entered by two threads at once.
+    """
+    handed_over = copy_context()
+
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        return handed_over.copy().run(fn, *args, **kwargs)
+
+    return run

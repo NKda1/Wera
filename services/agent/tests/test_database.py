@@ -191,3 +191,22 @@ def _target_tables() -> set[str]:
         return set(inspect(engine).get_table_names())
     finally:
         engine.dispose()
+
+
+class TestTheSeedNeverTakesTheCounterBack:
+    def test_a_second_seed_leaves_the_platform_counter_where_it_was(self, monkeypatch):
+        # 2 Dec: after the move to Supabase the seed ran again for an account that no longer
+        # existed, reset the shared id counter to 0, and the next search collided with `run-1`.
+        from wera_agent.main import ensure_database
+        from wera_agent.services.store import get_kv, set_kv
+        from wera_agent.settings import get_settings
+
+        monkeypatch.setenv("WERA_DEMO_MODE", "false")  # a real database: no sample jobs or packs
+        get_settings.cache_clear()
+        ensure_database()
+        with transaction() as session:
+            set_kv(session, "counter", 291)
+        with transaction("someone-else") as session:
+            seed(session, now_ms())
+        with transaction() as session:
+            assert get_kv(session, "counter") == 291

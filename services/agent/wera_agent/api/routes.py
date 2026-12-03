@@ -47,6 +47,7 @@ from ..schemas.cv_profile import CvProfile
 from ..schemas.jobs import Job, ScoredJob
 from ..schemas.learning import SuggestionList
 from ..schemas.pack import AtsCompare, WritingReport
+from ..schemas.persona import JobPreferences, PersonaOptions
 from ..schemas.profile import SavedProfile, SearchProfile
 from ..schemas.runs import Estimate, IntakeRun, RunIds
 from ..schemas.settings import SettingsPatch, SettingsResponse
@@ -684,6 +685,33 @@ def put_profile(s: S, body: SearchProfile) -> SavedProfile:
 def generate_profile(s: S) -> ProfileProposalResult:
     """PRF-01, PRF-04: propose a profile from the CV and show the diff. Saves nothing."""
     return s.generate_profile()
+
+
+# ---- job preferences: the Job Type QA (PRF-07, 1 Dec) ----
+
+
+@router.get("/persona")
+def get_persona(s: S) -> JobPreferences:
+    """The account's answers, or `404 NOT_ANSWERED`: skipped, or not asked yet."""
+    from ..services import persona
+
+    return persona.get(s.s)
+
+
+@router.put("/persona")
+def put_persona(s: S, body: JobPreferences) -> JobPreferences:
+    """Replace the answers. They lean the next profile proposal; nothing else changes now."""
+    from ..services import persona
+
+    return persona.save(s.s, body, s.now)
+
+
+@router.get("/persona/options")
+def persona_options() -> PersonaOptions:
+    """The role families and industries the QA offers, with their labels. Free; no account data."""
+    from ..services import persona
+
+    return persona.options()
 
 
 # ---- settings ----

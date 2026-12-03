@@ -75,8 +75,9 @@ class Serper:
     coalesced: int = 0
     errors: list[str] = field(default_factory=list)
     # Why the client stopped asking: "cap" once `max_queries` is reached, "breaker" while Serper
-    # is being left alone, "daily_budget" when today's share is spent, or an error code when Serper
-    # refused the key. A stopped client answers every later query with None.
+    # is being left alone, "daily_budget" when today's share is spent, "account_share" when this
+    # account's part of it is (31 Nov), or an error code when Serper refused the key. A stopped
+    # client answers every later query with None.
     stopped: str | None = None
     # 21 Nov (H4): a search's lookups go four at a time on one client, so the cap's check and the
     # count it checks are one step — two threads can't both take the last query.
@@ -124,8 +125,23 @@ class Serper:
                 if self.sent >= self.max_queries:
                     self.stopped = "cap"
                     return None
+                # 31 Nov: the day's check and this query's count are one atomic step (`Guard.take`), so
+                # two runs can't both take the last of the day's share. Refused, nothing is sent.
+                verdict = guard.take(lookups=self.lookups) if guard is not None else "ok"
+                if verdict != "ok":
+                    self.stopped = verdict
+                    return None
                 self.sent += 1
-            return self._send(q, body, key)
+            try:
+                with logfire.span("provider serper", lookup=self.lookups):
+                    results = self._send(q, body, key)
+            except BaseException:
+                if guard is not None:
+                    guard.give_back()  # taken, never charged: a call that raised was not answered
+                raise
+            if results is None and guard is not None:
+                guard.give_back()  # Serper didn't answer, so it charged nothing (see `credits_used`)
+            return results
         finally:
             if guard is not None and token is not None:
                 guard.release(key, token)
@@ -162,7 +178,6 @@ class Serper:
                 self.answered += 1
                 results = _results(response.json())
                 if guard is not None:
-                    guard.count()
                     guard.remember(key, [asdict(r) for r in results])
                 return results
             if status == 400 and body.get("tbs") and body["tbs"] != FALLBACK_WINDOW:

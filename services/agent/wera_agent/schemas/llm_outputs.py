@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal
 from pydantic import ValidationInfo, field_validator, model_validator
 
 from ..domain.verbatim import appears_in, quoted_in, stems_of, supported
-from ..domain.vocab import in_post, text_has_term
+from ..domain.vocab import in_post, master_cv_text, normalise_text, text_has_term
 from .base import Model, Opt, check, count, fail, required
 from .jobs import EducationAsk, Location, RemoteMode, Salary, SubScore
 from .pack import HookType, LetterSection, StrategicContext
@@ -94,6 +94,26 @@ def _skill_term(term: str) -> str:
     return _LEVEL.sub("", term).strip()
 
 
+def _cv_says(term: str, text: str) -> bool:
+    """Whether `term` is in `text` word for word: any case, whole words, and no synonyms.
+
+    `text` is `_cv_words`' form. Lookarounds rather than `\\b`, as in `vocab._alias_re`, so a
+    term that ends in punctuation ("C++", "C#") still matches and "Java" never matches
+    "JavaScript".
+    """
+    needle = normalise_text(term).casefold()
+    if not needle:
+        return False
+    head = r"(?<!\w)" if re.match(r"\w", needle) else ""
+    tail = r"(?!\w)" if re.search(r"\w$", needle) else ""
+    return re.search(rf"{head}{re.escape(needle)}{tail}", text) is not None
+
+
+def _cv_words(cv: Any) -> str:
+    """Everything the master CV says, in the form `_cv_says` searches."""
+    return normalise_text(master_cv_text(cv)).casefold()
+
+
 class Cites(Model):
     """A written line and the master-CV entries it came from (TAIL-03)."""
 
@@ -157,13 +177,20 @@ class ProfileProposal(Model):
         then on the retry one the CV doesn't name, and both answers were thrown away — twice in a
         row, so the person couldn't regenerate their profile at all. What's left out is only
         what was wrong; a reply with no skill from the CV at all is still refused.
+
+        "The CV claims" means anywhere in it, not only its skills list (1 Dec). Every
+        `profile.generate` from 25 to 29 Nov failed both attempts, because the CVs imported
+        then had an empty skills list (v10–v12 of the `local` account): nothing could pass, so
+        onboarding's "Build my profile" step could never succeed. "Due Diligence" from a
+        summary that says "due diligence exercises" is the person's own word, not an invention.
         """
         cv = _cv(info)
         if cv is not None:
             known = _known_skills(cv)
-            kept = [t for s in v if (t := _skill_term(s)).casefold() in known]
+            words = _cv_words(cv)
+            kept = [t for s in v if (t := _skill_term(s)).casefold() in known or _cv_says(t, words)]
             if not kept:
-                raise fail("skills", f"None of the proposed skills is in the master CV's skills: {', '.join(v)}")
+                raise fail("skills", f"None of the proposed skills is anywhere in the master CV: {', '.join(v)}")
             v = kept
         return v[:PROFILE_SKILLS]
 
@@ -985,6 +1012,22 @@ class JobCard(Model):
 
 class JobCardList(Model):
     cards: list[JobCard]
+
+
+# ---- company.industry (ATS-05, 30 Nov) ----
+#
+# One NACE Rev. 2 section per company, in one batch per discovery pass. The section is checked
+# against config/industries.yaml in code (`services.companies.classify_pending`): a letter that
+# isn't in the list, or a key that wasn't sent, is dropped and the company stays untagged.
+
+
+class IndustryPick(Model):
+    key: Term  # the company's key as sent: "vendor:token"
+    section: Term  # a NACE Rev. 2 section letter, A to U
+
+
+class IndustryPickList(Model):
+    picks: list[IndustryPick]
 
 
 # ---- cv.optimise (ATSC-10, 22 Nov) ----

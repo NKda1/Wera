@@ -422,7 +422,276 @@ class TestTheLawGraduateCv:
             "University of Bristol Law Clinic",
             "Vanguard Commercial Law LLP",
         ]
-        assert [entry.institution for entry in result.cv.education] == ["University College London (UCL)", "University of Bristol"]
+        assert [entry.institution for entry in result.cv.education] == [
+            "University College London (UCL)",
+            "University of Bristol",
+        ]
 
     def test_the_skills_under_their_heading_are_kept(self):
         assert {"Corporate Due Diligence", "Completion Management"} <= set(read(LAW_CV).cv.skills)
+        assert "Document Drafting & Proofreading" in read(LAW_CV).cv.skills  # 32 characters, under the 40 ceiling
+
+
+# ---- skills, 1 Dec ----------------------------------------------------------------------------
+#
+# The local account's master CV v10, v11 and v12 were imported with no skills at all, and v13 with
+# its skills cut up inside brackets. All four were read here, without a model. These pin the fixes.
+
+# The same law CV, but as its text really comes out of the two-page PDF: wrapped where the page
+# wrapped it, with the page footer on each page. This is the text v12 and v13 were read from.
+LAW_CV_AS_EXTRACTED = """\
+ELEANOR VANCE
+London, United Kingdom | +44 (0) 7700 900412 | eleanor.vance@example.co.uk | linkedin.com/in/eleanor-vancelaw
+PERSONAL STATEMENT
+Detail-oriented UK Law Graduate (LLB First Class Honours) currently completing an LLM in Corporate &
+Commercial Law while preparing to sit the Solicitors Qualifying Examination (SQE1).
+EDUCATION & PROFESSIONAL QUALIFICATIONS
+LLM in Corporate & Commercial Law — University College London (UCL), LondonSept 2025 – Present
+Current Grade Average: Distinction (74%). Key modules: Mergers & Acquisitions, International
+Commercial Arbitration, Corporate Finance, and Governance & Compliance.
+LLB (Hons) Law (Qualifying Law Degree) — University of Bristol, Bristol Sept 2021 – June 2024
+Achieved First Class Honours (72%). Awarded the Faculty Prize for Commercial Law (78%) and
+Distinction in Company Law (75%).
+LEGAL EXPERIENCE
+Corporate Paralegal / Legal Assistant — Ashford & Mercer LLP (City Corporate
+Practice), London
+July 2024 – Aug 2025
+Assisted fee-earners across 12 mid-market M&A and private equity transactions valued between £5m
+and £45m, managing virtual data rooms (HighQ) and compiling comprehensive due diligence reports.
+Pro Bono Student Legal Advisor — University of Bristol Law Clinic, Bristol Oct 2023 – May 2024
+Conducted initial client interviews for local start-ups and social enterprises seeking guidance on
+commercial leases, intellectual property protection, and incorporation structures.
+References available upon request Page 1 of 2
+Summer Vacation Scheme Student — Vanguard Commercial Law LLP,
+Birmingham
+June 2023 (2 Weeks)
+Completed seat rotations in Corporate Finance and Commercial Dispute Resolution, drafting a case
+chronology and reviewing commercial supply agreements for unfair contract terms.
+POSITIONS OF RESPONSIBILITY & EXTRA-CURRICULAR
+Commercial Awareness Officer — University of Bristol Law Society Sept 2022 – June 2023
+Organised weekly commercial briefings and hosted panel workshops with City solicitors to help 150+
+students develop practical commercial acumen for training contract applications.
+KEY SKILLS & COMPETENCIES
+Legal & Technical: Corporate Due Diligence, Document Drafting & Proofreading, Companies House
+Filings, Completion Management, Legal Research (Lexis+, Westlaw UK,
+Practical Law), Virtual Data Rooms (HighQ, Intralinks).
+Software & Languages: Microsoft Office Suite (Advanced Word Track Changes, Excel, PowerPoint),
+iManage DMS; English (Native), French (Conversational).
+References available upon request Page 2 of 2
+"""
+
+# A reconstruction of v10's shape (the original file is gone; the details are invented): a
+# graduate CV whose Key Skills are "Label: sentence" rows. Under the 16 Nov parser "Key Skills" was
+# no heading at all, so the rows became notes on the degree above and vanished with them; under
+# the 29 Nov parser the heading was found but every row was too long to be a skill. Zero both ways.
+GRAD_CV = """\
+Abena Mensah
+Law Graduate (LLB) | Current postgraduate student at The University of Law
+London | 07700 900321 | abena.mensah@example.com
+EDUCATION
+[LLB (Hons) Law] – University of East Anglia 2022 – 2025
+Legal Clinic Volunteer – UEA Law Clinic [October 2023]
+KEY SKILLS
+• Customer service: Confident handling queues and resolving order issues in busy venues.
+• Teamwork: Worked across rotating agency teams, adapting to new systems every week.
+• Cash handling: Processed card and cash transactions accurately during peak periods.
+WORK EXPERIENCE
+Festival & Bar Staff (Agency) – HAP Solutions Group 2024 – Present
+• Delivered drink service in high-volume festival bar operations, managing queues during peak periods.
+Warehouse Operative – Amazon, Norwich 2023 – 2024
+• Sorted and processed high volumes of parcels in line with daily targets.
+Sales Assistant – JD Sports Brent Cross, London 2021 – 2022
+• Assisted customers with purchases and product queries; operated tills and processed sales accurately.
+"""
+
+
+def skills_of(section: str) -> list[str]:
+    """The skills `_read_skills` takes from a Skills section's text."""
+    return cv_extract._read_skills(section.splitlines())[0]
+
+
+class TestTheZeroSkillImports:
+    """v10–v12: a CV that lists skills must never come back with none."""
+
+    def test_label_sentence_rows_yield_their_labels(self):
+        result = read(GRAD_CV)
+        assert result.decline is None
+        assert result.cv.skills == ["Customer service", "Teamwork", "Cash handling"]
+
+    def test_the_law_cv_as_extracted_keeps_its_skills(self):
+        skills = read(LAW_CV_AS_EXTRACTED).cv.skills
+        assert {"Corporate Due Diligence", "Completion Management", "iManage DMS"} <= set(skills)
+
+    def test_a_page_footer_is_not_the_references_heading(self):
+        # "References available upon request Page 1 of 2" opened a References section, and the job
+        # on page 2 fell into it and was dropped.
+        orgs = [role.org for role in read(LAW_CV_AS_EXTRACTED).cv.experience]
+        assert "Vanguard Commercial Law LLP" in orgs
+
+    def test_skills_it_cannot_read_go_to_the_model_rather_than_to_nothing(self):
+        text = CLEAN.replace(
+            "Python, Go, TypeScript, PostgreSQL\nTesting: pytest, Playwright",
+            "Strong analytical and communication skills developed over several years of customer-facing work.",
+        )
+        result = read(text)
+        assert result.cv is None
+        assert "skills" in result.decline
+
+    def test_a_cv_with_no_skills_anywhere_is_still_read(self):
+        # The decline is for skills that were listed and lost, not for a CV that lists none.
+        text = CLEAN.replace("Skills\nPython, Go, TypeScript, PostgreSQL\nTesting: pytest, Playwright\n", "")
+        result = read(text)
+        assert result.decline is None
+        assert result.cv.skills == []
+
+    def test_a_skills_row_under_another_section_is_found_when_nothing_else_is(self):
+        # A skills heading this module doesn't know leaves its rows in the section above.
+        text = CLEAN.replace("Skills\nPython, Go, TypeScript, PostgreSQL\nTesting: pytest, Playwright\n", "").replace(
+            "• Ran weekly lab sessions on algorithms for 30 first-year students.",
+            "• Ran weekly lab sessions on algorithms for 30 first-year students.\nTechnical Skills: Python, Go",
+        )
+        assert read(text).cv.skills == ["Python", "Go"]
+
+    def test_the_parse_path_saves_them(self, store, monkeypatch):
+        from wera_agent.services import store as store_module
+
+        def refuse(*a, **kw):
+            raise AssertionError("this CV should be read without a model")
+
+        monkeypatch.setattr(store_module, "structured", refuse)
+        cv = store.parse_cv_text(GRAD_CV)
+        assert [s.name for s in cv.skills] == ["Customer service", "Teamwork", "Cash handling"]
+
+
+class TestSkillsHeadingVariants:
+    @pytest.mark.parametrize(
+        "heading",
+        [
+            "Skills & Interests",
+            "Skills, Activities & Interests",
+            "Interests & Skills",
+            "Technical Skills",
+            "Key Skills",
+            "Core Competencies",
+            "IT Skills",
+            "Software",
+            "KEY SKILLS & COMPETENCIES",
+            "Languages and Skills",
+        ],
+    )
+    def test_each_names_the_skills_section(self, heading):
+        assert cv_extract._heading(heading) == "skills"
+        text = CLEAN.replace("Skills\nPython, Go", f"{heading}\nPython, Go")
+        assert {"Python", "Go"} <= set(read(text).cv.skills)
+
+    def test_additional_information_is_a_section(self):
+        assert cv_extract._heading("Additional Information") == "additional"
+
+    def test_a_job_title_starting_with_software_is_not_a_heading(self):
+        assert cv_extract._heading("Software Engineer") is None
+        assert cv_extract._heading("IT Support Technician") is None
+
+    def test_experience_and_skills_is_still_experience(self):
+        assert cv_extract._heading("Experience & Skills") == "experience"
+
+    def test_interests_rows_under_a_mixed_heading_are_not_skills(self):
+        text = CLEAN.replace(
+            "Skills\nPython, Go, TypeScript, PostgreSQL\nTesting: pytest, Playwright",
+            "Skills, Activities & Interests\nSkills: Python, Go\nInterests: Running, Chess",
+        )
+        assert read(text).cv.skills == ["Python", "Go"]
+
+    def test_labelled_rows_under_additional_information(self):
+        text = CLEAN.replace(
+            "Skills\nPython, Go, TypeScript, PostgreSQL\nTesting: pytest, Playwright",
+            "Additional Information\n"
+            "IT: Microsoft Word, Excel, PowerPoint\n"
+            "Skills: Customer service, Cash handling\n"
+            "Languages: English (Native), Twi (Conversational)\n"
+            "Interests: Netball, gospel choir\n"
+            "Full UK driving licence held since 2021.",
+        ).replace("Languages\nEnglish (native)\nGerman (B2)\n", "")
+        cv = read(text).cv
+        assert cv.skills == ["Microsoft Word", "Excel", "PowerPoint", "Customer service", "Cash handling"]
+        assert [(x.name, x.level) for x in cv.languages] == [("English", "Native"), ("Twi", "Conversational")]
+
+
+class TestBracketAwareSplitting:
+    def test_a_bracketed_list_stays_with_its_skill(self):
+        # v13 had "Legal Research (Lexis+", "Westlaw UK" and "Practical Law)".
+        assert skills_of("Legal Research (Lexis+, Westlaw UK, Practical Law), Excel") == [
+            "Legal Research (Lexis+, Westlaw UK, Practical Law)",
+            "Excel",
+        ]
+
+    def test_square_and_curly_brackets_too(self):
+        assert skills_of("Cloud [AWS, GCP], Config {YAML, TOML}") == ["Cloud [AWS, GCP]", "Config {YAML, TOML}"]
+
+    def test_a_bracket_wrapped_onto_the_next_line_is_rejoined(self):
+        assert skills_of("Legal & Technical: Legal Research (Lexis+, Westlaw UK,\nPractical Law), Drafting.") == [
+            "Legal Research (Lexis+, Westlaw UK, Practical Law)",
+            "Drafting",
+        ]
+
+    def test_a_labelled_row_wrapped_mid_skill_is_rejoined(self):
+        # v13 had "Companies House" and "Filings" as two skills.
+        assert skills_of("Legal: Corporate Due Diligence, Companies House\nFilings, Completion Management.") == [
+            "Corporate Due Diligence",
+            "Companies House Filings",
+            "Completion Management",
+        ]
+
+    def test_a_one_per_line_list_is_not_joined(self):
+        assert skills_of("Python\nGo\nSQL") == ["Python", "Go", "SQL"]
+
+    def test_the_length_limit_ignores_the_bracketed_detail(self):
+        # 71 characters in all; "Microsoft Office Suite" is the skill and it is short.
+        assert skills_of("Microsoft Office Suite (Advanced Word Track Changes, Excel, PowerPoint)") == [
+            "Microsoft Office Suite (Advanced Word Track Changes, Excel, PowerPoint)"
+        ]
+
+    def test_a_sentence_is_still_not_a_skill(self):
+        assert skills_of("Experienced in leading cross-functional teams across three continents") == []
+
+    @pytest.mark.parametrize("term", ["C/C++", "CI/CD", "TCP/IP", "A/B testing", "UI/UX", "PL/SQL"])
+    def test_a_slash_between_short_tokens_is_part_of_the_name(self, term):
+        assert skills_of(f"Python, {term}, Docker") == ["Python", term, "Docker"]
+
+    def test_a_slash_between_words_still_separates(self):
+        assert skills_of("HTML/CSS, Word / Excel") == ["HTML", "CSS", "Word", "Excel"]
+
+
+class TestSpokenLanguagesInSkills:
+    def test_languages_with_a_level_move_out_of_skills(self):
+        # v13 listed "English (Native)" and "French (Conversational)" as skills.
+        cv = read(LAW_CV_AS_EXTRACTED).cv
+        assert not any("English" in s or "French" in s for s in cv.skills)
+        assert [(x.name, x.level) for x in cv.languages] == [("English", "Native"), ("French", "Conversational")]
+
+    def test_programming_languages_under_a_languages_label_stay_skills(self):
+        skills, spoken = cv_extract._read_skills(["Languages: Python, Go"])
+        assert (skills, spoken) == (["Python", "Go"], [])
+
+    def test_a_mixed_languages_row_is_split_by_item(self):
+        skills, spoken = cv_extract._read_skills(["Languages: Python, French, Spanish (B2)"])
+        assert skills == ["Python"]
+        assert [(x.name, x.level) for x in spoken] == [("French", ""), ("Spanish", "B2")]
+
+    def test_a_skill_with_a_level_is_not_a_language(self):
+        skills, spoken = cv_extract._read_skills(["Excel (Advanced), Python (Proficient)"])
+        assert (skills, spoken) == (["Excel (Advanced)", "Python (Proficient)"], [])
+
+    def test_a_language_off_the_list_is_known_by_its_level(self):
+        skills, spoken = cv_extract._read_skills(["Customer Service, Luganda (Native)"])
+        assert skills == ["Customer Service"]
+        assert [(x.name, x.level) for x in spoken] == [("Luganda", "Native")]
+
+    def test_a_languages_section_of_programming_languages_is_skills(self):
+        text = CLEAN.replace("Languages\nEnglish (native)\nGerman (B2)", "Languages\nPython, Java, Rust")
+        cv = read(text).cv
+        assert {"Java", "Rust"} <= set(cv.skills)
+        assert cv.languages == []
+
+    def test_a_languages_section_on_one_line_is_split(self):
+        text = CLEAN.replace("English (native)\nGerman (B2)", "English (Native), Yoruba (Fluent)")
+        assert [(x.name, x.level) for x in read(text).cv.languages] == [("English", "Native"), ("Yoruba", "Fluent")]

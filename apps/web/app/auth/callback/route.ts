@@ -1,15 +1,16 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { publicUrl, supabaseConfig } from "@/lib/server/env";
+import { localPath, publicUrl, supabaseConfig } from "@/lib/server/env";
 
-// The emailed link lands here with a one-time code. It is exchanged for a session, and the session's
+// A link with a one-time `?code=` lands here, and the code is exchanged for a session. The session's
 // cookies are written onto the redirect itself: a cookie set on some other response would be lost.
+// Emails now go through /auth/confirm instead (1 Dec), since a code only works in the browser that
+// asked for it; this stays for sign-in providers (OAuth), which come back with a code.
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
   const code = searchParams.get("code");
-  const next = searchParams.get("next") ?? "/jobs";
-  const landing = next.startsWith("/") && !next.startsWith("//") ? next : "/jobs";
+  const landing = localPath(searchParams.get("next"), "/jobs");
 
   const response = NextResponse.redirect(new URL(landing, publicUrl()));
   if (!code) return NextResponse.redirect(new URL("/login?error=link", publicUrl()));

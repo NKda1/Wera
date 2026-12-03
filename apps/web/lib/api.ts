@@ -14,6 +14,7 @@ import type {
   FormatCheck,
   IntakeChannel,
   IntakeRun,
+  JobPreferences,
   JobsCleared,
   MasterCV,
   MasterCvPreview,
@@ -144,6 +145,8 @@ export const api = {
   putProfile: (p: SearchProfile) => call<SavedProfile>("/api/profile", { method: "PUT", body: p }),
   /** PRF-04: a proposal and its diff. Nothing is saved until putProfile. */
   generateProfile: () => call<ProfileProposalResult>("/api/profile/generate", { method: "POST", body: {} }),
+  /** PRF-07 (1 Dec): the Job Type QA's answers, replaced whole. They lean the next generateProfile. */
+  putPersona: (p: Omit<JobPreferences, "answeredAt">) => call<JobPreferences>("/api/persona", { method: "PUT", body: p }),
 
   /**
    * SRCH-04/12: decide about a board WERA proposed. Returns the whole list, so the screen

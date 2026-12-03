@@ -20,14 +20,17 @@ const LABELS: Record<string, string> = {
   locations: "Cities",
   seniority: "Seniority",
   exclude: "Excluding",
+  countries: "Countries",
+  remote: "Remote",
 };
 
 const isList = (d: ListDiff | ScalarDiff): d is ListDiff => "added" in d;
 
 /** The fields the model proposes. Where, remote, recency, boards and channels stay the person's
  *  own, and come back from the agent unchanged — except `locations`, offered only to a profile
- *  that names nowhere (`Store.generate_profile`). */
-type MergeableField = "titles" | "skills" | "locations" | "seniority" | "exclude";
+ *  that names nowhere (`Store.generate_profile`), and `countries` and `remote` when the job
+ *  preferences (PRF-07, 1 Dec) say otherwise, which the diff then shows like any other change. */
+type MergeableField = "titles" | "skills" | "locations" | "seniority" | "exclude" | "countries" | "remote";
 
 type Choice = "mine" | "new";
 
@@ -52,6 +55,8 @@ export function RegenerateDialog({ result, current, onClose }: { result: Profile
         locations: pick("locations"),
         seniority: pick("seniority"),
         exclude: pick("exclude"),
+        countries: pick("countries"),
+        remote: pick("remote"),
       });
       toast({ tone: "ok", message: fields.length ? "Search profile saved. The next search uses it." : "Profile marked up to date with your CV." });
       router.refresh();
@@ -70,7 +75,7 @@ export function RegenerateDialog({ result, current, onClose }: { result: Profile
       onClose={onClose}
       size="lg"
       title="Regenerate from your CV"
-      description={`Proposed from master CV v${result.cvVersion}. Choose what to take, field by field — where you search, remote and how recent stay as you set them. Nothing is saved until you press Save.`}
+      description={`Proposed from master CV v${result.cvVersion}. Choose what to take, field by field — where you search, remote and how recent stay as you set them, unless your job preferences say otherwise. Nothing is saved until you press Save.`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>

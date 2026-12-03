@@ -6,8 +6,9 @@ import { hostedMode, supabaseConfig } from "./lib/server/env";
 // Hosted WERA only (Phase 3, M2). Every request refreshes the person's Supabase session, and a request
 // with no session is sent to sign in. Self-hosted, this does nothing: there is no sign-in.
 
-// The sign-in page and the link it emails are the only pages that need no session.
-const OPEN = ["/login", "/auth/callback", "/auth/password", "/auth/reset"];
+// The only paths that need no session: the sign-in page, the routes its forms post to, and the emailed
+// links. Emailed links land on /auth/confirm (1 Dec); /auth/callback stays for `?code=` sign-ins.
+const OPEN = ["/login", "/auth/confirm", "/auth/callback", "/auth/password", "/auth/reset", "/auth/resend"];
 
 export async function proxy(request: NextRequest) {
   if (!hostedMode()) return NextResponse.next();

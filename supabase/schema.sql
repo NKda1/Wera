@@ -11,6 +11,27 @@
 
 create extension if not exists vector;
 
+CREATE TABLE IF NOT EXISTS companies (
+	vendor VARCHAR(16) NOT NULL,
+	token VARCHAR(128) NOT NULL,
+	name TEXT NOT NULL,
+	industry_code VARCHAR(1),
+	industry_label VARCHAR(120),
+	role_families JSONB NOT NULL,
+	countries JSONB NOT NULL,
+	matched_title TEXT,
+	discovered_on DATE,
+	source VARCHAR(16) NOT NULL,
+	enabled BOOLEAN NOT NULL,
+	terms_reviewed_on DATE,
+	last_checked_at VARCHAR(32),
+	last_status VARCHAR(32),
+	last_job_count INTEGER,
+	consecutive_failures INTEGER NOT NULL,
+	PRIMARY KEY (vendor, token)
+);
+CREATE INDEX IF NOT EXISTS ix_companies_industry_code ON companies (industry_code);
+
 CREATE TABLE IF NOT EXISTS contact (
 	user_id VARCHAR(64) NOT NULL,
 	email VARCHAR(320) NOT NULL,
@@ -72,10 +93,18 @@ CREATE TABLE IF NOT EXISTS intake_runs (
 	settled BOOLEAN NOT NULL,
 	stage_progress FLOAT NOT NULL,
 	log JSONB NOT NULL,
+	refusals JSONB NOT NULL,
 	PRIMARY KEY (id)
 );
 CREATE INDEX IF NOT EXISTS ix_intake_runs_status ON intake_runs (status);
 CREATE INDEX IF NOT EXISTS ix_intake_runs_user_id ON intake_runs (user_id);
+
+CREATE TABLE IF NOT EXISTS job_preferences (
+	user_id VARCHAR(64) NOT NULL,
+	data JSONB NOT NULL,
+	updated_at VARCHAR(32) NOT NULL,
+	PRIMARY KEY (user_id)
+);
 
 CREATE TABLE IF NOT EXISTS job_signals (
 	key VARCHAR(64) NOT NULL,
@@ -151,6 +180,19 @@ CREATE TABLE IF NOT EXISTS master_cv (
 	PRIMARY KEY (user_id, version)
 );
 
+CREATE TABLE IF NOT EXISTS provider_calls_daily (
+	id SERIAL NOT NULL,
+	day VARCHAR(10) NOT NULL,
+	provider VARCHAR(32) NOT NULL,
+	account VARCHAR(64),
+	calls INTEGER NOT NULL,
+	refusals INTEGER NOT NULL,
+	PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS ix_provider_calls_daily_account ON provider_calls_daily (account);
+CREATE INDEX IF NOT EXISTS ix_provider_calls_daily_day ON provider_calls_daily (day);
+CREATE INDEX IF NOT EXISTS ix_provider_calls_daily_provider ON provider_calls_daily (provider);
+
 CREATE TABLE IF NOT EXISTS search_profile (
 	user_id VARCHAR(64) NOT NULL,
 	data JSONB NOT NULL,
@@ -183,6 +225,17 @@ CREATE TABLE IF NOT EXISTS users (
 	is_admin BOOLEAN NOT NULL,
 	created_at VARCHAR(32) NOT NULL,
 	PRIMARY KEY (id)
+);
+
+CREATE TABLE IF NOT EXISTS account_watches (
+	user_id VARCHAR(64) NOT NULL,
+	vendor VARCHAR(16) NOT NULL,
+	token VARCHAR(128) NOT NULL,
+	pinned BOOLEAN NOT NULL,
+	added_on DATE NOT NULL,
+	source VARCHAR(16) NOT NULL,
+	PRIMARY KEY (user_id, vendor, token),
+	FOREIGN KEY(vendor, token) REFERENCES companies (vendor, token) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS applications (
@@ -268,19 +321,23 @@ create index if not exists job_embeddings_vector
 -- The agent connects with the service role, which bypasses RLS. When WERA becomes multi-user
 -- (ARCHITECTURE §5, phase 3), add `user_id uuid references auth.users` to each table and a
 -- policy per table -- do not relax this in the meantime.
+alter table companies enable row level security;
 alter table contact enable row level security;
 alter table crawl_cache enable row level security;
 alter table decisions enable row level security;
 alter table intake_runs enable row level security;
+alter table job_preferences enable row level security;
 alter table job_signals enable row level security;
 alter table jobs enable row level security;
 alter table kv enable row level security;
 alter table llm_calls enable row level security;
 alter table master_cv enable row level security;
+alter table provider_calls_daily enable row level security;
 alter table search_profile enable row level security;
 alter table settings enable row level security;
 alter table skill_notes enable row level security;
 alter table users enable row level security;
+alter table account_watches enable row level security;
 alter table applications enable row level security;
 alter table fit_reports enable row level security;
 alter table documents enable row level security;

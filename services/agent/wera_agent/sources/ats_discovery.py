@@ -8,8 +8,9 @@ like a working one.
 
 So the list is grown from the target titles instead. One Firecrawl search per title, restricted
 to the three vendors' public board domains, turns "AI Engineer" into a set of board tokens;
-each one is confirmed by actually fetching the feed, and the survivors are written into
-`config/companies.yaml`. From then on they are polled free, daily, by `ats_feeds`.
+each one is confirmed by actually fetching the feed, and the survivors are written into the shared
+`companies` table (`services.companies`). From then on they are polled free, daily, by `ats_feeds`.
+One pass serves every account: its clock is a platform key, and what it finds is shared.
 
 The split is deliberate, and it is what makes this cheap:
 
@@ -181,57 +182,27 @@ def confirm(candidate: Candidate, today: date) -> Company | None:
     )
 
 
-def merge(existing: list[Company], found: list[Company], *, max_companies: int) -> list[Company]:
-    """The new watchlist: every manual entry, then the newest discoveries, capped.
-
-    Three rules, in order:
-
-    1. **A manual entry is never touched.** No `discovered_on`, or `pinned: true`, means a
-       person put it there; discovery has no business removing or reordering it.
-    2. **A board already known stays known**, keeping the date it was first found rather than
-       being re-dated on every run — the list should read as a history, not a timestamp.
-    3. **What's left is filled with the newest finds**, up to the cap, because a watchlist that
-       grows without bound turns every morning run into a hundred HTTP requests.
-    """
-    manual = [c for c in existing if c.manual]
-    by_board = {c.board: c for c in existing}
-    kept_boards = {c.board for c in manual}
-
-    discovered: list[Company] = []
-    for company in found:
-        if company.board in kept_boards:
-            continue
-        kept_boards.add(company.board)
-        previous = by_board.get(company.board)
-        # Rule 2: keep the original date, and the original name if a person edited it.
-        discovered.append(
-            company.model_copy(update={"discovered_on": previous.discovered_on, "name": previous.name}) if previous else company
-        )
-
-    room = max(max_companies - len(manual), 0)
-    return [*manual, *discovered[:room]]
-
-
 def discover(
     titles: list[str],
     locations: list[str],
-    existing: list[Company],
+    known: set[str],
     *,
     max_queries: int,
-    max_companies: int,
     credits_per_search: int,
     today: date,
 ) -> tuple[list[Company], DiscoveryOutcome]:
-    """One discovery pass: search, confirm, merge. Returns the new list and what it cost."""
+    """One discovery pass: search, then confirm the boards not already in service.
+
+    `known` holds the boards in service (`"vendor:token"`). They are skipped rather than confirmed
+    again, since the daily run fetches them anyway. What comes back is only what this pass
+    confirmed. Writing it to the shared table is the caller's job (`services.companies.upsert_found`),
+    which adds and refreshes and never deletes.
+    """
     candidates, outcome = search_boards(titles, locations, max_queries=max_queries, credits_per_search=credits_per_search)
 
-    known = {c.board for c in existing}
     confirmed: list[Company] = []
     for candidate in candidates:
-        board = f"{candidate.vendor}:{candidate.token}"
-        if board in known:
-            # Already watched: no need to spend a request proving it again.
-            confirmed.append(next(c for c in existing if c.board == board))
+        if f"{candidate.vendor}:{candidate.token}" in known:
             continue
         outcome.checked += 1
         company = confirm(candidate, today)
@@ -241,11 +212,9 @@ def discover(
         confirmed.append(company)
 
     outcome.found = confirmed
-    merged = merge(existing, confirmed, max_companies=max_companies)
     logfire.info(
-        "Watchlist now {total} company/companies ({new} newly discovered, {rejected} rejected)",
-        total=len(merged),
-        new=len([c for c in merged if c.discovered_on == today]),
+        "Board discovery confirmed {confirmed} new board(s) ({rejected} rejected)",
+        confirmed=len(confirmed),
         rejected=outcome.rejected,
     )
-    return merged, outcome
+    return confirmed, outcome

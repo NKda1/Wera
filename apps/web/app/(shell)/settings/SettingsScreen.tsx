@@ -5,8 +5,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiRequestError } from "@/lib/api";
 import { allowanceParts, formatAgo, formatDate, formatTime } from "@/lib/format";
+import { countryName } from "@/lib/regions";
 import { DEFAULT_WEIGHTS, normaliseWeights } from "@/lib/scoring";
-import type { FitWeights, JobsCleared, SecretStatus, SettingsResponse } from "@/lib/types";
+import type { FitWeights, JobPreferences, JobsCleared, PersonaOptions, SecretStatus, SettingsResponse, SiteOption } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { Card, CardHeader } from "@/lib/ui/Card";
 import { cn } from "@/lib/ui/cn";
@@ -14,6 +15,8 @@ import { Dialog } from "@/lib/ui/Dialog";
 import { Checkbox, FieldError, Help, Input, Label, Select } from "@/lib/ui/Field";
 import { ThemeToggle } from "@/lib/ui/ThemeToggle";
 import { useToast } from "@/lib/ui/Toast";
+import { JobPreferencesForm } from "../onboarding/_components/JobPreferencesForm";
+import { fromPersona, questionErrors, summary, toPersona } from "../onboarding/_lib/persona";
 
 // Only models `config/wera.yaml` has a price for. An unlisted model is charged at `prices.default`,
 // which is deliberately high so an unknown model is never free — so offering one here would be
@@ -67,7 +70,17 @@ const SCHEDULE_PRESETS: { cron: string; label: string }[] = [
   { cron: "0 8 * * 1", label: "Monday mornings, 08:00" },
 ];
 
-export function SettingsScreen({ initial }: { initial: SettingsResponse }) {
+export function SettingsScreen({
+  initial,
+  persona,
+  personaOptions,
+  sites,
+}: {
+  initial: SettingsResponse;
+  persona: JobPreferences | null;
+  personaOptions: PersonaOptions;
+  sites: SiteOption[];
+}) {
   const router = useRouter();
   const toast = useToast();
   const [settings, setSettings] = useState(initial);
@@ -112,6 +125,7 @@ export function SettingsScreen({ initial }: { initial: SettingsResponse }) {
         <Card className="p-5 sm:p-6 lg:hidden" aria-labelledby="appearance-title">
           <CardHeader id="appearance-title" title="Appearance" description="Light, dark, or follow this device." action={<ThemeToggle />} />
         </Card>
+        <JobPreferencesCard initial={persona} options={personaOptions} sites={sites} />
         <KeysCard settings={settings} />
         <InboxCard settings={settings} senders={draft.senders} onSenders={(s) => set("senders", s)} onChecked={(at) => setSettings((s) => ({ ...s, inbox: { ...s.inbox, lastCheckedAt: at } }))} />
         <ScheduleCard settings={settings} value={draft.searchSchedule} onChange={(v) => set("searchSchedule", v)} error={errors["searchSchedule.cron"]} />
@@ -318,6 +332,81 @@ function ClearJobsCard() {
           </>
         }
       />
+    </Card>
+  );
+}
+
+/** PRF-07 (1 Dec): the Job Type QA's answers, closed to a summary and opened to the onboarding form.
+ *  Saved on their own, not with the bar below: they lean the next profile WERA proposes from the CV
+ *  (Regenerate on the Jobs page), and change nothing already found. */
+function JobPreferencesCard({ initial, options, sites }: { initial: JobPreferences | null; options: PersonaOptions; sites: SiteOption[] }) {
+  const toast = useToast();
+  const [saved, setSaved] = useState(initial);
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState(() => fromPersona(initial));
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const lines = summary(saved, options, countryName);
+
+  const save = async () => {
+    setBusy(true);
+    setErrors({});
+    try {
+      const next = await api.putPersona(toPersona(form));
+      setSaved(next);
+      setForm(fromPersona(next));
+      setEditing(false);
+      toast({ tone: "ok", message: "Saved. Regenerate your profile on the Jobs page to use them." });
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.fields) setErrors(questionErrors(err.fields));
+      toast({ tone: "error", message: err instanceof Error ? err.message : "Couldn't save your answers." });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card className="p-5 sm:p-6" aria-labelledby="persona-title">
+      <CardHeader
+        id="persona-title"
+        title="The job you want"
+        description="Your answers from setting up WERA. They steer the profile WERA proposes from your CV: its titles, level, work mode, countries and exclusions."
+        action={
+          editing ? null : (
+            <Button variant="secondary" onClick={() => setEditing(true)}>
+              {saved ? "Edit answers" : "Answer now"}
+            </Button>
+          )
+        }
+      />
+      {editing ? (
+        <div className="mt-5 flex flex-col gap-6">
+          <JobPreferencesForm value={form} onChange={setForm} options={options} sites={sites} errors={errors} headingLevel={3} />
+          <div className="flex flex-wrap justify-end gap-3">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setForm(fromPersona(saved));
+                setErrors({});
+                setEditing(false);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button onClick={save} busy={busy}>
+              Save answers
+            </Button>
+          </div>
+        </div>
+      ) : lines.length ? (
+        <ul className="mt-4 space-y-1 text-[15px]">
+          {lines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-4 text-small text-ink-2">{saved ? "Every question was skipped." : "Not answered yet. Your profile comes from your CV alone."}</p>
+      )}
     </Card>
   );
 }

@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     # Hosted: the emails that are admins (clear jobs). Comma-separated. The first sign-in with one of them
     # claims the account as admin; an email can be verified by the sign-in provider, so this is the claim.
     admin_emails: str = ""
+    # Self-hosted data under a hosted sign-in (1 Dec): an admin's sign-in opens the `local` account, where
+    # an install's data already is. Off by default: on Supabase the admin's data belongs to their own id.
+    wera_admin_local_account: bool = False
     # What kind of run this process is, when demo/real isn't the whole answer: `wera eval` sets
     # "eval". A live eval is demo mode off, so it reported itself as "real" — in Logfire and in
     # what WERA tells OpenRouter — though its calls land in a scratch database that is wiped.
@@ -44,6 +47,10 @@ class Settings(BaseSettings):
     # Demo mode's own database. Separate so that a DATABASE_URL in .env.local — which points at
     # the real data — can never be what a demo writes its sample jobs into.
     demo_database_url: str | None = None
+    # Postgres connections per process (1 Dec). Supabase's pooler caps clients per project, and the
+    # agent, the checkpointer and a CLI command each hold their own pool.
+    db_pool_size: int = 5
+    db_max_overflow: int = 5
     data_dir: Path = ROOT / "data"
 
     # Tracing. Off in effect without a Logfire project token; see wera_agent/observability.py.

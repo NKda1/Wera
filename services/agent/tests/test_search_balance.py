@@ -286,8 +286,8 @@ class TestTheSettings:
         monkeypatch.setattr(targets, "connect", lambda: r)
         Guard(r, "serper").count(30)
         assert store._google_left(False) == {
-            "googleSearchesLeftToday": 170,
-            "googleSearchesPerDay": 200,
+            "googleSearchesLeftToday": 130,
+            "googleSearchesPerDay": 160,  # 31 Nov: 200 less the 20% kept for scheduled runs
             "lookupsLeftToday": 50,
             "lookupsPerDay": 50,
         }
