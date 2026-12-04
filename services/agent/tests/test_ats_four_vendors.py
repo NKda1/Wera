@@ -80,6 +80,26 @@ class TestTeamtailor:
         assert all(job.apply_url.startswith("https://") and job.description for job in jobs)
         assert all(job.posted_at and "T" in job.posted_at for job in jobs), "the RSS date is turned into ISO"
 
+    def test_the_office_is_read_from_the_nested_location(self):
+        # 3 Dec: the shape of Stowe Family Law's live feed. Reading `tt:locations`' own text gave
+        # "Not stated" for every job, and the location filters hid them all.
+        text = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:tt="https://teamtailor.com/locations"><channel><title>Stowe</title>
+  <item><title>Family Law Associate</title><guid>a1</guid><link>https://example.com/jobs/1</link>
+    <remoteStatus>hybrid</remoteStatus>
+    <tt:locations>
+      <tt:location><tt:name/><tt:address/><tt:city/><tt:country/></tt:location>
+      <tt:location><tt:name/><tt:address>Regus - London</tt:address><tt:zip>N14 6BN</tt:zip>
+        <tt:city>London</tt:city><tt:country>United Kingdom</tt:country></tt:location>
+    </tt:locations></item>
+  <item><title>Remote Paralegal</title><guid>a2</guid><link>https://example.com/jobs/2</link>
+    <remoteStatus>fully remote</remoteStatus></item>
+</channel></rss>"""
+        first, second = ats_feeds._teamtailor(company("teamtailor", "stowefamilylaw"), text)
+        assert (first.location.city, first.location.country) == ("London", "United Kingdom")
+        assert first.remote == "hybrid"
+        assert second.location.raw == "Not stated" and second.remote == "remote"
+
 
 class TestTheDetailStep:
     def test_smartrecruiters_fetches_at_most_the_detail_limit(self, monkeypatch):

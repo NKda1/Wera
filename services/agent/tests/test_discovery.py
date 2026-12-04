@@ -455,3 +455,97 @@ class TestPageTwoOnlyWherePageOneWasRich:
     def test_with_no_page_one_remembered_no_page_two_is_sent(self, store):
         planned = strategist.queries(profile(store), store.cv_profile_cached(), BOARDS)
         assert not [q for q in strategist.page_two_worth_asking(planned, {}) if q.page == 2]
+
+
+class TestATiersSearchesGoAFewAtOnce:
+    """3 Dec: on 2 Dec Google tier 2's 19 searches went one by one, ~3.1 s apart, ~80 s in all.
+    Now `strategist.SEARCHES_AT_ONCE` are in flight on the search's one Serper client, the cap
+    still exact, and every answer handled in the plan's order whatever order it lands in."""
+
+    @pytest.fixture
+    def key(self, outbound, monkeypatch):
+        from wera_agent.settings import get_settings
+
+        monkeypatch.setenv("SERPER_API_KEY", "test-serper-key")
+        get_settings.cache_clear()
+        yield
+        get_settings.cache_clear()
+
+    @staticmethod
+    def planned(n: int):
+        from wera_agent.schemas.strategy import PlannedQuery
+
+        return [PlannedQuery(q=f"query {i}", gl="gb", hl="en", source="open", tier=2, title="Backend Engineer") for i in range(n)]
+
+    def test_at_most_four_at_once_the_cap_exact_and_answers_in_the_plans_order(self, key, monkeypatch):
+        import threading
+        import time
+
+        from wera_agent.sources import serper as serper_module
+
+        client = serper_module.Serper(max_queries=7, sleep=lambda _s: None)
+        lock, live, peak, sent = threading.Lock(), [0], [0], []
+
+        def send(self, q, _body, _key):
+            with lock:
+                live[0] += 1
+                peak[0] = max(peak[0], live[0])
+                sent.append(q)
+            n = int(q.split()[-1])
+            time.sleep(0.02 * (4 - n % 4))  # later ones in a window answer first
+            with lock:
+                live[0] -= 1
+                self.answered += 1
+            return [result(f"https://builtinlondon.uk/job/backend-engineer/1200000{n}", f"Backend Engineer {n}")]
+
+        monkeypatch.setattr(serper_module.Serper, "_send", send)
+        handled: list[str] = []
+        queue = TargetQueue(fakeredis.FakeRedis(decode_responses=True), "5-abc")
+        out = strategist.discover(
+            self.planned(12),
+            [2],
+            serper=client,
+            queue=queue,
+            known_urls=set(),
+            sites=BOARDS,
+            robots=AllowAll(),
+            fetch=lambda _u: None,
+            on_asked=lambda query, _postings: handled.append(query.q),
+        )
+
+        assert peak[0] == strategist.SEARCHES_AT_ONCE == 4  # four at once, never more
+        assert len(sent) == client.sent == 7 and client.stopped == "cap"  # the cap, exactly
+        assert handled == [f"query {i}" for i in range(7)]  # in the plan's order
+        assert out.results == 7 and client.credits_used == 7
+
+    def test_a_client_that_cant_take_it_is_asked_one_at_a_time_in_order(self, store, monkeypatch):
+        import threading
+        import time
+
+        lock, live, peak = threading.Lock(), [0], [0]
+
+        class OneAtATime(FakeSerper):
+            def search(self, q, *, gl, hl, page=1):
+                with lock:
+                    live[0] += 1
+                    peak[0] = max(peak[0], live[0])
+                time.sleep(0.01)
+                try:
+                    return super().search(q, gl=gl, hl=hl, page=page)
+                finally:
+                    with lock:
+                        live[0] -= 1
+
+        fake = OneAtATime({})
+        strategist.discover(
+            self.planned(6),
+            [2],
+            serper=fake,  # type: ignore[arg-type]
+            queue=TargetQueue(fakeredis.FakeRedis(decode_responses=True), "5-abc"),
+            known_urls=set(),
+            sites=BOARDS,
+            robots=AllowAll(),
+            fetch=lambda _u: None,
+        )
+        assert peak[0] == 1
+        assert fake.asked == [f"query {i}" for i in range(6)]

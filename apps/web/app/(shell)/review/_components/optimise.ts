@@ -30,7 +30,7 @@ export function termSpans(text: string, term: string): { start: number; end: num
 }
 
 function marked(text: string, term: string): Segment[] {
-  return segments(text, [{ term, weight: "required", status: "matched", jobSpans: [], cvSpans: termSpans(text, term) }], "cv");
+  return segments(text, [{ term, weight: "required", status: "matched", jobSpans: [], cvSpans: termSpans(text, term), anyOf: [] }], "cv");
 }
 
 /**

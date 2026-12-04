@@ -4,33 +4,73 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { employerLine, formatAgo, formatLocation, pct } from "@/lib/format";
-import type { ApplicationWithJob } from "@/lib/types";
+import { coverageLabel } from "@/lib/atsCoverage";
+import { employerLine, formatAgo, formatLocation, locationTitle } from "@/lib/format";
+import { APPLICATION_SORTS, isApplicationSortKey, sortApplications, type ApplicationSortKey } from "@/lib/sorting";
+import type { ApplicationListItem } from "@/lib/types";
 import { Button, ButtonLink } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { Pill } from "@/lib/ui/Pill";
 import { ScoreRing } from "@/lib/ui/ScoreRing";
+import { SortSwitch } from "@/lib/ui/SortSwitch";
 import { useToast } from "@/lib/ui/Toast";
 import { DraftProgress } from "./DraftProgress";
 import { JobLinks } from "@/lib/ui/JobLinks";
+import { usePoll } from "@/lib/poll";
 
-type Item = ApplicationWithJob & { coverage?: number };
+type Item = ApplicationListItem;
 
-export function ReviewList({ apps }: { apps: Item[] }) {
+// The statuses this screen lists (`review/page.tsx` filters the same way).
+const SHOWN = ["drafting", "changes_requested", "ready_for_review", "approved"];
+const SORT_KEY = "wera.review.sort";
+
+export function ReviewList({ apps: served }: { apps: Item[] }) {
   const router = useRouter();
   const toast = useToast();
   const [cancelling, setCancelling] = useState<string>();
+  // The list as last polled, until the server sends a newer one (and dropped when it does).
+  const [polled, setPolled] = useState<{ for: Item[]; items: Item[] }>({ for: served, items: served });
+  const apps = polled.for === served ? polled.items : served;
   const drafting = apps.filter((a) => a.status === "drafting" || a.status === "changes_requested");
-  const ready = apps.filter((a) => a.status === "ready_for_review");
-  const approved = apps.filter((a) => a.status === "approved");
-
-  // Drafts advance on the server; refresh until they land.
+  // 4 Dec (M14): the packs waiting and the approved ones in the order the person picked — best
+  // match, ATS coverage, newest or company — remembered on this device (read after mount, so the
+  // first paint matches the server's). Drafting keeps its own order: those are still moving.
+  const [sort, setSortState] = useState<ApplicationSortKey>("match");
   useEffect(() => {
-    if (!drafting.length) return;
-    // Every 2 s, not every 0.9: each refresh re-reads every pack, and a pack takes ~20 s to draft.
-    const t = setInterval(() => router.refresh(), 2000);
-    return () => clearInterval(t);
-  }, [drafting.length, router]);
+    try {
+      const saved = localStorage.getItem(SORT_KEY);
+      if (isApplicationSortKey(saved)) setSortState(saved);
+    } catch {
+      // Blocked storage: best match.
+    }
+  }, []);
+  const setSort = (v: ApplicationSortKey) => {
+    setSortState(v);
+    try {
+      localStorage.setItem(SORT_KEY, v);
+    } catch {
+      // A private window or blocked storage: the choice lasts until the page is left.
+    }
+  };
+  const ready = sortApplications(apps.filter((a) => a.status === "ready_for_review"), sort);
+  const approved = sortApplications(apps.filter((a) => a.status === "approved"), sort);
+
+  // Drafts advance on the server; poll the list until they land (4 Dec). It was a whole-page refresh
+  // every 2 s: each took ~7 s, the next replaced it before it finished, and a draft done in 20 s sat
+  // "halfway" for minutes while the renders piled up on the agent. Now the list alone, one call at a
+  // time and not while the tab is hidden; the page is refreshed only when a status changes, for the
+  // nav badge and everything else the server drew.
+  usePoll(
+    async () => {
+      const items = (await api.listApplications()).items.filter((a) => SHOWN.includes(a.status));
+      const before = new Map(apps.map((a) => [a.id, a.status]));
+      setPolled({ for: served, items });
+      if (items.length !== apps.length || items.some((a) => before.get(a.id) !== a.status)) router.refresh();
+    },
+    2000,
+    // A failed draft parked as `changes_requested` waits for the person; only a running one moves.
+    apps.some((a) => a.status === "drafting"),
+  );
 
   return (
     <div className="mx-auto max-w-[920px]">
@@ -45,7 +85,7 @@ export function ReviewList({ apps }: { apps: Item[] }) {
               <div className="min-w-0 flex-1 basis-64">
                 <h3 className="text-h2">{a.job.title}</h3>
                 <p className="text-small text-ink-2">
-                  {employerLine(a.job)} · {formatLocation(a.job)}
+                  {employerLine(a.job)} · <span title={locationTitle(a.job)}>{formatLocation(a.job)}</span>
                   {a.changeNote ? ` · redrafting with your note` : ""}
                 </p>
                 <div className="mt-3">{a.draft ? <DraftProgress step={a.draft.step} progress={a.draft.progress} /> : null}</div>
@@ -73,7 +113,10 @@ export function ReviewList({ apps }: { apps: Item[] }) {
         </Section>
       ) : null}
 
-      <Section title="Needs your approval">
+      <Section
+        title="Needs your approval"
+        aside={ready.length + approved.length > 1 ? <SortSwitch label="Sort packs" value={sort} options={APPLICATION_SORTS} onChange={setSort} /> : null}
+      >
         {ready.map((a) => (
           <PackRow key={a.id} app={a} primary />
         ))}
@@ -99,10 +142,14 @@ export function ReviewList({ apps }: { apps: Item[] }) {
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="mt-8">
-      <h2 className="mb-3 text-[13px] font-bold tracking-[0.08em] text-forest-700 uppercase">{title}</h2>
+      {/* 4 Dec (M14): the sort switch sits beside the first sorted section's heading, and wraps under it on a phone. */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h2 className="text-[13px] font-bold tracking-[0.08em] text-forest-700 uppercase">{title}</h2>
+        {aside}
+      </div>
       <div className="flex flex-col gap-3">{children}</div>
     </section>
   );
@@ -122,8 +169,8 @@ function PackRow({ app, primary }: { app: Item; primary?: boolean }) {
           </Link>
         </h3>
         <p className="text-small text-ink-2">
-          {employerLine(app.job)} · {formatLocation(app.job)} · {app.status === "approved" ? `approved ${formatAgo(app.approvedAt)}` : `drafted ${formatAgo(draftedAt)}`}
-          {app.coverage != null ? ` · ATS ${pct(app.coverage)}` : ""}
+          {employerLine(app.job)} · <span title={locationTitle(app.job)}>{formatLocation(app.job)}</span> · {app.status === "approved" ? `approved ${formatAgo(app.approvedAt)}` : `drafted ${formatAgo(draftedAt)}`}
+          <AtsLabel app={app} />
         </p>
         <JobLinks job={app.job} className="mt-1" />
       </div>
@@ -133,5 +180,16 @@ function PackRow({ app, primary }: { app: Item; primary?: boolean }) {
         {primary ? "Review pack" : "Open pack"}
       </ButtonLink>
     </Card>
+  );
+}
+
+/** " · ATS 40%", or " · ATS not measured" with the report's reason when the post named no keywords (3 Dec). */
+function AtsLabel({ app }: { app: Item }) {
+  const label = coverageLabel(app.coverage, app.coverageUnmeasured);
+  if (!label) return null;
+  return label.title ? (
+    <span title={label.title}>{` · ATS ${label.text.toLowerCase()}`}</span>
+  ) : (
+    <>{` · ATS ${label.text}`}</>
   );
 }

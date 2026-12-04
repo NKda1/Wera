@@ -422,6 +422,31 @@ class TestAPartiallyDraftedPack:
         assert store._load_pack(app_id) is None
         assert any(a.id == app_id for a in store.list_applications())
 
+    def test_the_list_reads_in_a_fixed_number_of_queries_with_each_packs_coverage(self, store):
+        # 4 Dec: six round trips per application (114 for 18) made the Review poll take 6 s.
+        from sqlalchemy import event
+
+        from wera_agent.db.session import engine
+
+        apps = store.list_applications()
+        assert len(apps) >= 2
+        statements: list[str] = []
+        listen = lambda *args: statements.append(args[2])  # noqa: E731 — (conn, cursor, statement, …)
+        event.listen(engine(), "before_cursor_execute", listen)
+        try:
+            listed = store.list_applications()
+        finally:
+            event.remove(engine(), "before_cursor_execute", listen)
+        assert len(statements) <= 10, statements
+        for item in listed:
+            pack = store._load_pack(item.id) if item.status != "drafting" else None
+            assert item.coverage == (pack.ats.coverage if pack else None)
+
+    def test_a_pack_missing_its_cv_has_no_coverage_in_the_list(self, store):
+        app_id = self.ready(store)
+        self.drop(store, app_id, "cv")
+        assert next(a for a in store.list_applications() if a.id == app_id).coverage is None
+
     def test_an_application_with_no_documents_at_all_still_lists(self, store):
         app_id = self.ready(store)
         for kind in ("cv", "letter", "ats", "answers"):
@@ -492,12 +517,15 @@ class TestTheCvChoice:
         assert len(store.s.scalars(select(JobRow)).all()) == jobs
         assert len(store.s.scalars(select(ApplicationRow)).all()) == apps
 
-    def test_starting_fresh_is_refused_while_clearing_is_off(self, store):
-        from wera_agent.errors import ApiError
+    def test_starting_fresh_is_the_accounts_own_choice_while_clearing_is_off(self, store):
+        # 4 Dec: it clears only this account's jobs, so `allow_clear_jobs` no longer gates it.
+        from sqlalchemy import select
 
-        with pytest.raises(ApiError) as refused:
-            store.put_cv(store.cv(), replace=True, fresh=True, rescore=False)
-        assert refused.value.code == "CLEAR_JOBS_OFF"
+        from wera_agent.db.models import JobRow
+
+        assert store.s.scalars(select(JobRow)).all()
+        store.put_cv(store.cv(), replace=True, fresh=True)
+        assert store.s.scalars(select(JobRow)).all() == []
 
     def test_starting_fresh_clears_when_clearing_is_allowed(self, store, clearing_allowed):
         from sqlalchemy import select

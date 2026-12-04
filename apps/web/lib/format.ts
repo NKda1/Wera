@@ -1,3 +1,4 @@
+import { regionName } from "./regions";
 import type { Ats, Channel, Job, Role, ScoredJob } from "./types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -158,9 +159,228 @@ export function roleDates(role: Pick<Role, "start" | "end">): string {
   return year(role.start) === end ? end : `${year(role.start)} – ${end}`;
 }
 
-export function formatLocation(job: Pick<Job, "location" | "remote">): string {
-  const place = job.location.city ?? job.location.raw;
-  return job.remote && job.remote !== "onsite" ? `${place}, ${job.remote}` : place;
+// 4 Dec (M12): every country by its region, as the agent's `places` groups them (GeoNames
+// continents; the Americas split at the US–Mexico border; the Gulf and the Levant their own group;
+// Turkey and Cyprus in Europe). Only what a location label needs: the code, a name and the region.
+// `lib/regions.ts` names the regions and the countries boards cover; it has no membership table.
+const REGION_COUNTRIES: Record<string, string> = {
+  europe:
+    "AD Andorra|AL Albania|AT Austria|AX Aland Islands|BA Bosnia and Herzegovina|BE Belgium|BG Bulgaria|BY Belarus|CH Switzerland|CY Cyprus|CZ Czechia|DE Germany|DK Denmark|EE Estonia|ES Spain|FI Finland|FO Faroe Islands|FR France|GB United Kingdom|GG Guernsey|GI Gibraltar|GR Greece|HR Croatia|HU Hungary|IE Ireland|IM Isle of Man|IS Iceland|IT Italy|JE Jersey|LI Liechtenstein|LT Lithuania|LU Luxembourg|LV Latvia|MC Monaco|MD Moldova|ME Montenegro|MK North Macedonia|MT Malta|NL Netherlands|NO Norway|PL Poland|PT Portugal|RO Romania|RS Serbia|RU Russia|SE Sweden|SI Slovenia|SJ Svalbard and Jan Mayen|SK Slovakia|SM San Marino|TR Turkey|UA Ukraine|VA Vatican|XK Kosovo",
+  middle_east:
+    "AE United Arab Emirates|BH Bahrain|IL Israel|IQ Iraq|IR Iran|JO Jordan|KW Kuwait|LB Lebanon|OM Oman|PS Palestine|QA Qatar|SA Saudi Arabia|SY Syria|YE Yemen",
+  apac: "AF Afghanistan|AM Armenia|AS American Samoa|AU Australia|AZ Azerbaijan|BD Bangladesh|BN Brunei|BT Bhutan|CC Cocos Islands|CK Cook Islands|CN China|CX Christmas Island|FJ Fiji|FM Micronesia|GE Georgia|GU Guam|HK Hong Kong|ID Indonesia|IN India|IO British Indian Ocean Territory|JP Japan|KG Kyrgyzstan|KH Cambodia|KI Kiribati|KP North Korea|KR South Korea|KZ Kazakhstan|LA Laos|LK Sri Lanka|MH Marshall Islands|MM Myanmar|MN Mongolia|MO Macao|MP Northern Mariana Islands|MV Maldives|MY Malaysia|NC New Caledonia|NF Norfolk Island|NP Nepal|NR Nauru|NU Niue|NZ New Zealand|PF French Polynesia|PG Papua New Guinea|PH Philippines|PK Pakistan|PN Pitcairn|PW Palau|SB Solomon Islands|SG Singapore|TH Thailand|TJ Tajikistan|TK Tokelau|TL Timor Leste|TM Turkmenistan|TO Tonga|TV Tuvalu|TW Taiwan|UZ Uzbekistan|VN Vietnam|VU Vanuatu|WF Wallis and Futuna|WS Samoa",
+  latin_america:
+    "AG Antigua and Barbuda|AI Anguilla|AR Argentina|AW Aruba|BB Barbados|BL Saint Barthelemy|BO Bolivia|BQ Caribbean Netherlands|BR Brazil|BS Bahamas|BZ Belize|CL Chile|CO Colombia|CR Costa Rica|CU Cuba|CW Curacao|DM Dominica|DO Dominican Republic|EC Ecuador|FK Falkland Islands|GD Grenada|GF French Guiana|GP Guadeloupe|GT Guatemala|GY Guyana|HN Honduras|HT Haiti|JM Jamaica|KN Saint Kitts and Nevis|KY Cayman Islands|LC Saint Lucia|MF Saint Martin|MQ Martinique|MS Montserrat|MX Mexico|NI Nicaragua|PA Panama|PE Peru|PR Puerto Rico|PY Paraguay|SR Suriname|SV El Salvador|SX Sint Maarten|TC Turks and Caicos Islands|TT Trinidad and Tobago|UY Uruguay|VC Saint Vincent and the Grenadines|VE Venezuela|VG British Virgin Islands|VI U.S. Virgin Islands",
+  africa:
+    "AO Angola|BF Burkina Faso|BI Burundi|BJ Benin|BW Botswana|CD Democratic Republic of the Congo|CF Central African Republic|CG Republic of the Congo|CI Ivory Coast|CM Cameroon|CV Cabo Verde|DJ Djibouti|DZ Algeria|EG Egypt|EH Western Sahara|ER Eritrea|ET Ethiopia|GA Gabon|GH Ghana|GM Gambia|GN Guinea|GQ Equatorial Guinea|GW Guinea-Bissau|KE Kenya|KM Comoros|LR Liberia|LS Lesotho|LY Libya|MA Morocco|MG Madagascar|ML Mali|MR Mauritania|MU Mauritius|MW Malawi|MZ Mozambique|NA Namibia|NE Niger|NG Nigeria|RE Reunion|RW Rwanda|SC Seychelles|SD Sudan|SH Saint Helena|SL Sierra Leone|SN Senegal|SO Somalia|SS South Sudan|ST Sao Tome and Principe|SZ Eswatini|TD Chad|TG Togo|TN Tunisia|TZ Tanzania|UG Uganda|YT Mayotte|ZA South Africa|ZM Zambia|ZW Zimbabwe",
+  north_america: "BM Bermuda|CA Canada|GL Greenland|PM Saint Pierre and Miquelon|US United States",
+};
+
+// The other ways a posting writes a country (the agent's `places.ALIASES`, plus a few feeds use).
+const COUNTRY_ALIASES: Record<string, string[]> = {
+  GB: ["uk", "u.k.", "england", "scotland", "wales", "northern ireland", "britain", "great britain"],
+  IE: ["republic of ireland", "eire"],
+  NL: ["the netherlands", "holland"],
+  CZ: ["czech republic"],
+  US: ["usa", "u.s.", "u.s.a.", "us", "united states of america"],
+  AE: ["uae", "u.a.e.", "emirates"],
+  KR: ["korea", "republic of korea"],
+  RU: ["russian federation"],
+  TR: ["turkiye"],
+  MD: ["republic of moldova"],
+  MK: ["macedonia"],
+  VA: ["vatican city", "holy see"],
+  BA: ["bosnia & herzegovina"],
+  CI: ["cote d'ivoire"],
+  CD: ["dr congo", "drc"],
+  PS: ["palestinian territory", "palestinian territories"],
+  TL: ["timor-leste", "east timor"],
+  CV: ["cape verde"],
+  SZ: ["swaziland"],
+  MM: ["burma"],
+  VN: ["viet nam"],
+  MO: ["macau"],
+};
+
+/** Lower case without accents, single-spaced, as the agent's `places.fold`: "Åland Islands" and
+ *  "aland islands" are one name. */
+function foldName(text: string): string {
+  return text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+}
+
+type CountryInfo = { code: string; region: string };
+
+const COUNTRIES: Map<string, CountryInfo> = (() => {
+  const out = new Map<string, CountryInfo>();
+  for (const [region, list] of Object.entries(REGION_COUNTRIES)) {
+    for (const entry of list.split("|")) {
+      const code = entry.slice(0, 2);
+      out.set(foldName(entry.slice(3)), { code, region });
+      for (const alias of COUNTRY_ALIASES[code] ?? []) out.set(alias, { code, region });
+    }
+  }
+  return out;
+})();
+
+const CODE_REGION = new Map([...COUNTRIES.values()].map((c) => [c.code, c.region]));
+
+function countryOf(place: string): CountryInfo | undefined {
+  return COUNTRIES.get(foldName(place).replace(/^the /, "")) ?? COUNTRIES.get(foldName(place));
+}
+
+/** A person's country as a code: "GB", "gb" and "United Kingdom" are all GB. */
+function homeCode(home: string | null | undefined): string | undefined {
+  const h = (home ?? "").trim();
+  if (!h) return undefined;
+  if (/^[a-z]{2}$/i.test(h) && CODE_REGION.has(h.toUpperCase())) return h.toUpperCase();
+  return countryOf(h)?.code;
+}
+
+/** 4 Dec (M12): the places a location lists, when it lists too many to read. Himalayas and
+ *  Arbeitnow write "Remote (Albania, Andorra, … Åland Islands)" — every country a job is open to —
+ *  and `raw` stays as the feed wrote it (it is part of the score cache's hash). Null for a
+ *  location short enough to show as it is. */
+function placeList(raw: string): { places: string[]; wrapped: boolean } | null {
+  const wrapped = /^\s*remote\s*\((.*)\)\s*$/is.exec(raw);
+  const inner = wrapped ? wrapped[1] : raw;
+  const places = inner
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (wrapped) return { places, wrapped: true };
+  if (places.length <= 3) return null;
+  // A bare list folds only when it reads as countries (or is very long): "London, Greater London,
+  // England, United Kingdom" is one place written out, not four.
+  const countries = places.filter((p) => countryOf(p)).length;
+  return countries * 2 > places.length || places.length > 6 ? { places, wrapped: false } : null;
+}
+
+/** 4 Dec (M12): the short form of a long list of places. The person's own country first when it
+ *  is among them ("United Kingdom + 34 countries"), else their region when every one is in it
+ *  ("Europe (35 countries)"), else a count ("35 countries", or "12 places" when not all are
+ *  countries). */
+function shortPlaces(places: string[], home?: string): string {
+  const known = places.map(countryOf);
+  const allCountries = known.every(Boolean);
+  const noun = (n: number) => (allCountries ? plural(n, "country", "countries") : plural(n, "place"));
+  const code = homeCode(home);
+  const mine = code ? places.findIndex((_, i) => known[i]?.code === code) : -1;
+  if (mine >= 0) return `${places[mine]} + ${noun(places.length - 1)}`;
+  const regions = new Set(known.map((k) => k?.region));
+  if (allCountries && regions.size === 1) return `${regionName([...regions][0]!)} (${noun(places.length)})`;
+  return noun(places.length);
+}
+
+/** Where a job is: "London, hybrid", "Remote · United Kingdom", "Remote · Europe (35 countries)".
+ *  4 Dec (M12): a long list of countries is shortened (`shortPlaces`, with `home` the person's
+ *  country as a code or name), and a "Remote (…)" location no longer repeats ", remote". */
+export function formatLocation(job: Pick<Job, "location" | "remote">, opts: { home?: string | null } = {}): string {
+  const mode = job.remote && job.remote !== "onsite" ? job.remote : null;
+  const list = job.location.city ? null : placeList(job.location.raw);
+  if (!list) {
+    const place = job.location.city ?? job.location.raw;
+    return mode ? `${place}, ${mode}` : place;
+  }
+  const where = list.places.length > 3 ? shortPlaces(list.places, opts.home ?? undefined) : list.places.join(", ");
+  // "Remote (…)" says remote itself, whatever `remote` holds; a bare list takes the job's mode.
+  const label = list.wrapped ? "Remote" : mode ? mode[0]!.toUpperCase() + mode.slice(1) : "";
+  if (!where) return label || job.location.raw;
+  return label ? `${label} · ${where}` : where;
+}
+
+/** 4 Dec (M12): the whole list behind a shortened location, for the label's `title` tooltip.
+ *  Undefined when `formatLocation` showed the location as it is. */
+export function locationTitle(job: Pick<Job, "location">): string | undefined {
+  if (job.location.city) return undefined;
+  const list = placeList(job.location.raw);
+  return list && list.places.length > 3 ? list.places.join(", ") : undefined;
+}
+
+// Any country name or alias, longest first, for finding one at the edge of a sentence.
+const COUNTRY_PATTERN = [...COUNTRIES.keys()]
+  .sort((a, b) => b.length - a.length)
+  .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .join("|");
+const ENDS_IN_COUNTRY = new RegExp(`^(.*?)(?<![\\p{L}])(${COUNTRY_PATTERN})\\s*$`, "iu");
+const STARTS_WITH_COUNTRY = new RegExp(`^(\\s*)(${COUNTRY_PATTERN})(?![\\p{L}])(.*)$`, "isu");
+const TWO_COUNTRIES = new RegExp(`^(\\s*)(${COUNTRY_PATTERN})(\\s+(?:and|or|&)\\s+)(${COUNTRY_PATTERN})(?![\\p{L}])(.*)$`, "isu");
+
+/** A list item that is one country exactly, less an Oxford comma's "and"/"or". */
+function exactCountry(part: string): string | null {
+  const bare = part.trim().replace(/^(?:and|or|&)\s+/i, "").replace(/[.;:]$/, "").trim();
+  return bare && countryOf(bare) ? bare : null;
+}
+
+/** The text with its accents dropped letter by letter, so the country patterns (written without
+ *  accents) find "Åland Islands" and a match's offsets still point into the original. */
+function plain(s: string): string {
+  return Array.from(s, (ch) => Array.from(ch.normalize("NFD"))[0] ?? ch).join("");
+}
+
+/** A run's first item: the words before it, and the country it ends in ("… in Albania"). */
+function leadOf(part: string): { before: string; name: string } | null {
+  const m = ENDS_IN_COUNTRY.exec(plain(part));
+  if (!m) return null;
+  const at = m[1]!.length;
+  return { before: part.slice(0, at), name: part.slice(at).trim() };
+}
+
+/** A run's last item, when it carries the rest of the sentence: "Sweden and Switzerland only." or
+ *  "Åland Islands." — the countries in it and the words after them. */
+function tailOf(part: string): { names: string[]; after: string } | null {
+  const text = plain(part);
+  const two = TWO_COUNTRIES.exec(text);
+  if (two) {
+    const a = two[1]!.length;
+    const b = a + two[2]!.length + two[3]!.length;
+    return { names: [part.slice(a, a + two[2]!.length), part.slice(b, b + two[4]!.length)], after: part.slice(b + two[4]!.length) };
+  }
+  const one = STARTS_WITH_COUNTRY.exec(text);
+  if (one && /^\s*(?:[.;:)!?]|$|\s+(?:only|and|or)\b)/i.test(one[3]!)) {
+    const a = one[1]!.length;
+    return { names: [part.slice(a, a + one[2]!.length)], after: part.slice(a + one[2]!.length) };
+  }
+  return null;
+}
+
+/** 4 Dec (M12): a job ad's run of more than ten countries ("open to candidates in Albania,
+ *  Andorra, Austria, …"), folded to "Albania, Andorra, Austria … and 32 more countries". The words
+ *  either side of the run stay. Line by line, so a list never runs across paragraphs. Names are
+ *  matched as the agent's `places` writes them, accents ignored ("Åland Islands"). */
+export function foldCountryLists(text: string, { over = 10, keep = 3 }: { over?: number; keep?: number } = {}): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      if ((line.match(/,/g) ?? []).length < over - 1) return line;
+      const parts = line.split(",");
+      const out: string[] = [];
+      let i = 0;
+      while (i < parts.length) {
+        // A run starts where a part ends in a country ("… in Albania") and the next is one.
+        const lead = i + 1 < parts.length && exactCountry(parts[i + 1]!) ? leadOf(parts[i]!) : null;
+        if (!lead) {
+          out.push(parts[i]!);
+          i += 1;
+          continue;
+        }
+        const names = [lead.name];
+        let j = i + 1;
+        while (j < parts.length && exactCountry(parts[j]!)) {
+          names.push(exactCountry(parts[j]!)!);
+          j += 1;
+        }
+        const tail = j < parts.length ? tailOf(parts[j]!) : null;
+        if (tail) {
+          names.push(...tail.names);
+          j += 1;
+        }
+        if (names.length <= over) out.push(...parts.slice(i, j));
+        else out.push(`${lead.before}${names.slice(0, keep).join(", ")} … and ${names.length - keep} more countries${tail?.after ?? ""}`);
+        i = j;
+      }
+      return out.join(",");
+    })
+    .join("\n");
 }
 
 const SITE_NAMES: Record<string, string> = {

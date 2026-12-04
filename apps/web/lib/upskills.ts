@@ -5,7 +5,7 @@
 // and then scopes it — by category, and by which statuses the reader wants to see — without asking
 // the agent again. Only the window (`?days=`) needs a new report.
 
-import type { CategoryCoverage, Coverage, EducationDemand, MasterCV, NextMove, QuickWin, SkillDemand, Upskill, UpskillsReport } from "./types";
+import type { CategoryCoverage, Coverage, EducationDemand, MasterCV, NextMove, QuickWin, Role, SkillDemand, Upskill, UpskillsLine, UpskillsReport } from "./types";
 
 export type Status = "covered" | "quick_win" | "missing";
 /** One order everywhere, so the colours read the same on every chart. */
@@ -283,6 +283,26 @@ export function withSkill(cv: MasterCV, term: string): MasterCV {
   return { ...cv, skills: [...cv.skills, { name }] };
 }
 
+/** 4 Dec (M7): several skills at once — the AI summary's "Add all quick wins" — in one CV save.
+ *  Each as `withSkill` adds it (none the list names already, none twice); the same CV back when
+ *  nothing is new. */
+export function withSkills(cv: MasterCV, terms: string[]): MasterCV {
+  return terms.reduce(withSkill, cv);
+}
+
+/** 4 Dec (M7): the CV with `text` as a new bullet at the end of the experience role `roleId` — the
+ *  line Luna suggested, as the person edited it. `nextId` is the CV editor's own bullet id
+ *  (`nextBulletId`), so an added line looks like one typed there. The same CV back when the text is
+ *  blank or the role is gone; nothing else changes. */
+export function withLine(cv: MasterCV, roleId: string, text: string, nextId: (role: Role) => string): MasterCV {
+  const line = text.trim();
+  const at = cv.experience.findIndex((r) => r.id === roleId);
+  if (!line || at < 0) return cv;
+  const role = cv.experience[at];
+  const experience = cv.experience.map((r, i) => (i === at ? { ...r, bullets: [...r.bullets, { id: nextId(role), text: line, tags: [] }] } : r));
+  return { ...cv, experience };
+}
+
 /** What the confirm before the first add says (23 Nov): a CV save re-scores the review list now
  *  (CV-08), within the day's scoring limit; the rest of the board is offered on Jobs. */
 export function rescoreNote(jobs: number, allowance: number | null | undefined): string {
@@ -296,4 +316,59 @@ export function rescoreNote(jobs: number, allowance: number | null | undefined):
           : " That's within today's scoring limit.";
   const what = jobs ? `about ${jobs} job${jobs === 1 ? "" : "s"} you're acting on` : "the jobs you're acting on, if any";
   return `Adding a skill changes your CV, so WERA re-scores your shortlist: ${what}.${within} The rest of your jobs are offered for re-scoring on the Jobs screen.`;
+}
+
+// ---- 4 Dec (M11): compact quick wins ----
+
+/** "Where to start"'s quick wins as a short ranked list (the user: "just one massive big list"):
+ *  the first six in view, the rest behind "Show all". */
+export const WINS_SHOWN = 6;
+
+/** Most important first — the agent's weight (`importance`, a poorly matched job's ask counting
+ *  more), then the plain count. Stable: equal weights keep the agent's order. */
+export function rankWins(wins: QuickWin[]): QuickWin[] {
+  return [...wins].sort((a, b) => (b.importance ?? 0) - (a.importance ?? 0) || b.jobs - a.jobs);
+}
+
+/** The wins in view: the top `n`, or every one once "Show all" is pressed — or when `focus` (a
+ *  chart's quick-win click) is one the top `n` leaves out. `more` is how many the button adds. */
+export function winsInView(wins: QuickWin[], all: boolean, n = WINS_SHOWN, focus?: string | null): { shown: QuickWin[]; more: number; total: number } {
+  const ranked = rankWins(wins);
+  const open = all || (!!focus && ranked.findIndex((w) => w.term === focus) >= n);
+  return { shown: open ? ranked : ranked.slice(0, n), more: open ? 0 : Math.max(ranked.length - n, 0), total: ranked.length };
+}
+
+/** "Add all (n)": the wins not on the skills list and not added on this page yet. */
+export const winsToAdd = (wins: QuickWin[], added: Set<string>) => rankWins(wins).filter((w) => !w.inSkills && !added.has(w.term)).map((w) => w.term);
+
+// ---- 4 Dec (M7, shared in M11): "I have this" — Luna's line for a skill the person has ----
+// Moved here from the Upskills page's `summaryState` so the master CV's strength card asks the same way.
+
+export type RoleOption = { id: string; label: string };
+
+/** The "I have this" dialog for a new skill, step by step: asked ("Do you have X?"), Luna writing,
+ *  the line to edit with a role to put it under, or the line failed (the skill can still be added
+ *  alone). Nothing is saved in any step; only the dialog's Save or "Add skill only" saves. */
+export type HaveView =
+  | { step: "ask"; term: string }
+  | { step: "writing"; term: string }
+  | { step: "edit"; term: string; line: string; roleId: string; roles: RoleOption[]; model: string }
+  | { step: "failed"; term: string; message: string };
+
+export type LineDeps = { line: (term: string) => Promise<UpskillsLine>; getCv: () => Promise<MasterCV> };
+
+export const roleOptions = (cv: MasterCV): RoleOption[] => cv.experience.map((r) => ({ id: r.id, label: r.org ? `${r.title} at ${r.org}` : r.title }));
+
+/** After "Yes": Luna's line and the CV's roles, the line's role chosen when the CV still has it
+ *  (else the first). Reads only — `LineDeps` has no save — so a "Yes" alone never changes the CV. */
+export async function suggestLine(term: string, deps: LineDeps, show: (v: HaveView) => void): Promise<void> {
+  show({ step: "writing", term });
+  try {
+    const [line, cv] = await Promise.all([deps.line(term), deps.getCv()]);
+    const roles = roleOptions(cv);
+    const roleId = roles.some((r) => r.id === line.roleId) ? line.roleId : (roles[0]?.id ?? "");
+    show({ step: "edit", term, line: line.line, roleId, roles, model: line.model });
+  } catch (err) {
+    show({ step: "failed", term, message: err instanceof Error && err.message ? err.message : "Luna couldn't suggest a line." });
+  }
 }

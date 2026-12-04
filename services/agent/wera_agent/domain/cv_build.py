@@ -17,7 +17,7 @@ be read is repaired here and what can't becomes a blank the person fills in.
 
 import re
 
-from ..schemas.cv import Bullet, Education, Language, Link, MasterCV, Person, Role, Summary
+from ..schemas.cv import Bullet, Education, Language, Link, MasterCV, Person, Role, Skill, Summary
 from ..schemas.llm_outputs import ParsedCv, ParsedRole
 from .text import slug
 
@@ -27,10 +27,21 @@ MONTHS = {
 }  # fmt: skip
 
 PRESENT = re.compile(r"(?i)^\s*(present|current|now|ongoing|to date)\s*\.?\s*$")
-ISO = re.compile(r"^(\d{4})-(\d{1,2})$")
-SLASH = re.compile(r"^(\d{1,2})[/.](\d{4})$")  # 09/2024
-NAMED = re.compile(r"(?i)^([a-z]+)\.?\s+(\d{4})$")  # Sept 2024
+ISO = re.compile(r"^(\d{4})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?$")  # 2024-09, 2024/09, 2024-09-15
+SLASH = re.compile(r"^(\d{1,2})[-/.](\d{4})$")  # 09/2024, 09-2024
+DAY_FIRST = re.compile(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$")  # 01/09/2024
 YEAR = re.compile(r"^(\d{4})$")
+# 3 Dec: "Oct 2023 – Jan 2024" in one field. A hyphen only counts with spaces round it, so
+# "2024-09" and "Sep-2024" stay one date.
+RANGE = re.compile(r"(?i)\s+(?:-|to|until)\s+|\s*[–—]\s*")
+# A named month and a year, whatever sits between or around them: "Sept 2024", "Sep-2024",
+# "Jan2024", "September, 2024", "1 Sep 2024", "Sep 1st, 2024", "Sep '24".
+NAMED = re.compile(r"(?i)^(?:\d{1,2}(?:st|nd|rd|th)?\s+)?([a-z]+)\.?(?:\s*\d{1,2}(?:st|nd|rd|th)?)?[\s,.\-/]*(\d{4}|'\d{2})$")
+
+
+def _month_named(word: str) -> int:
+    word = word.lower()
+    return MONTHS.get(word[:4], 0) or MONTHS.get(word[:3], 0) if len(word) >= 3 else 0
 
 
 def year_month(raw: str | None, *, default_month: int = 1) -> str | None:
@@ -38,19 +49,31 @@ def year_month(raw: str | None, *, default_month: int = 1) -> str | None:
 
     A bare year becomes January — or December for an end date, via `default_month`, so a role
     written as "2022 – 2024" spans the whole period rather than collapsing to a month.
+
+    3 Dec: a CS CV's project failed to save twice because its start came through blank, and the
+    blank only showed as "projects.0.start" on save. So more of the ways a CV writes a month are
+    read, as long as each has one reading: a full date ("01/09/2024", day first as UK CVs write it,
+    unless the first number can't be a month), "1 Sep 2024", "Sep-2024", "September, 2024",
+    "Sep '24", and a whole range in one field (its first date for a start, its last for an end).
+    A season or a quarter still arrives blank: "Summer 2024" names no month, and guessing one would
+    feed freshness a date nobody wrote.
     """
-    value = (raw or "").strip()
+    value = (raw or "").strip().rstrip(".,;")
     if not value or PRESENT.match(value):
         return None
+    if len(parts := [p for p in RANGE.split(value) if p.strip()]) > 1:
+        return year_month(parts[-1] if default_month == 12 else parts[0], default_month=default_month)
 
     if m := ISO.match(value):
         year, month = int(m.group(1)), int(m.group(2))
     elif m := SLASH.match(value):
         month, year = int(m.group(1)), int(m.group(2))
+    elif m := DAY_FIRST.match(value):
+        first, second, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        month = first if second > 12 else second  # "09/25/2024" can only be American
     elif m := NAMED.match(value):
-        month, year = MONTHS.get(m.group(1).lower()[:4].rstrip("."), 0), int(m.group(2))
-        if not month:
-            month = MONTHS.get(m.group(1).lower()[:3], 0)
+        month = _month_named(m.group(1))
+        year = int(m.group(2)) if len(m.group(2)) == 4 else 2000 + int(m.group(2)[1:])
         if not month:
             return None
     elif m := YEAR.match(value):
@@ -147,18 +170,58 @@ def to_master_cv(parsed: ParsedCv, *, version: int) -> MasterCV:
         experience=experience,
         projects=projects,
         education=education,
-        skills=_skills(parsed.skills),
-        languages=[Language(name=x.name.strip(), level=x.level.strip()) for x in parsed.languages if x.name.strip()],
+        **_skills_and_languages(
+            _skills(parsed.skills),
+            [Language(name=x.name.strip(), level=x.level.strip()) for x in parsed.languages if x.name.strip()],
+        ),
     )
 
 
-def _skills(names: list[str]) -> list:
+def _skills_and_languages(skills: list[Skill], languages: list[Language]) -> dict[str, list]:
+    """Skills split inside a bracket put back together, and spoken languages moved out of them
+    (3 Dec, `repair_skills`). A no-op for a list that was read whole."""
+    from . import cv_extract
+
+    out: list[Skill] = []
+    spoken = list(languages)
+    seen: set[str] = set()
+    for group in cv_extract.rejoin_items([s.name for s in skills]):
+        first = skills[group[0]]
+        name = cv_extract.tidy_skill(", ".join(skills[i].name.strip() for i in group))
+        if not name:
+            continue
+        if language := cv_extract.spoken_language(name):
+            if language.name.casefold() not in {x.name.casefold() for x in spoken}:
+                spoken.append(Language(name=language.name, level=language.level))
+            continue
+        if name.casefold() not in seen:
+            seen.add(name.casefold())
+            out.append(first.model_copy(update={"name": name}))
+    return {"skills": out, "languages": spoken}
+
+
+def repair_skills(cv: MasterCV) -> MasterCV:
+    """3 Dec: a saved CV's skills as an import today would read them — for one read before 1 Dec.
+
+    The law CV's v13 came in as "Legal Research (Lexis+", "Westlaw UK", "Practical Law)", …,
+    "English (Native)": split at the commas inside its brackets, with its languages among its
+    skills. Those names match nothing a post asks for (a parser looks for "Legal Research", not
+    "Legal Research (Lexis+"), so every pack drafted from it reported its skills as gaps. Fragments
+    are joined back while a bracket is open, a stub whose pair was lost is trimmed ("PowerPoint)"
+    → "PowerPoint"), and a spoken language with its level moves to `languages`. One skill keeps its
+    tools in brackets — "Legal Research (Lexis+, Westlaw UK, Practical Law)" — rather than putting
+    them in `aliases`, because the export prints a skill's name and never its aliases: the tools
+    would leave the page a parser reads. Level and aliases are the first fragment's. Nothing else
+    on the CV changes; the caller saves it as a new version.
+    """
+    return cv.model_copy(update=_skills_and_languages(list(cv.skills), list(cv.languages)))
+
+
+def _skills(names: list[str]) -> list[Skill]:
     """De-duplicated, order kept, each registered as proficient (18 Nov): a skill on a CV is one
     the person claims, and leaving the level unset made an uploaded CV's skills count for nothing
     in the editor. Never "expert" — a guessed expert is a claim the person never made; they can
     raise or lower any of them."""
-    from ..schemas.cv import Skill
-
     seen: set[str] = set()
     out = []
     for name in names:

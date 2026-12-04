@@ -99,25 +99,21 @@ test("Filters: a dropdown per group", async ({ page }) => {
   await expect(where).toHaveText("Where");
 });
 
-test("Urgency grouping files jobs by how old the posting is, and hedges where the date is a guess", async ({ page }) => {
+test("Each sort reorders the shortlist without dropping a job, and dates that are guesses are hedged", async ({ page }) => {
   await page.goto("/jobs");
   const region = page.getByRole("region", { name: "Shortlisted jobs" });
   // The route streams behind a skeleton (`app/jobs/loading.tsx`), so wait for the list itself.
   await expect(region.getByRole("heading", { level: 3 }).first()).toBeVisible();
   const cardCount = await region.getByRole("heading", { level: 3 }).count();
 
-  // Default: one flat list, no group headers.
-  await expect(region.getByRole("heading", { level: 2 })).toHaveCount(0);
-
-  await page.getByRole("radiogroup", { name: "Sort" }).getByRole("radio", { name: "By urgency" }).click();
-  const groups = region.getByRole("heading", { level: 2 });
-  await expect(groups.first()).toHaveText("Today and yesterday");
-  // Grouping is a view, not a filter: every job is still on the page, just under a header.
-  await expect(region.getByRole("heading", { level: 3 })).toHaveCount(cardCount);
-  // An empty bucket gets no header — "Over two weeks old (0)" is noise, not information.
-  for (let i = 0; i < (await groups.count()); i++) {
-    await expect(groups.nth(i)).not.toHaveText("No date given");
+  // 4 Dec (M14): "By urgency" grouped by posted date, which repeated "Newest"; it is gone. A sort
+  // is a view, not a filter: every job stays on the page under each.
+  const sorts = page.getByRole("radiogroup", { name: "Sort" });
+  for (const name of ["Newest posted", "Recently found", "Closing soon", "Company A–Z", "Best match"]) {
+    await sorts.getByRole("radio", { name }).click();
+    await expect(region.getByRole("heading", { level: 3 })).toHaveCount(cardCount);
   }
+  await expect(region.getByRole("heading", { level: 2 })).toHaveCount(0);
 
   // Only the employer's own feed gives a real timestamp; a board or alert says "3 days ago",
   // and the card has to say so rather than quietly rounding it into a claim.

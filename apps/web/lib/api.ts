@@ -3,13 +3,17 @@
 
 import type {
   ApplicationStatus,
+  ApplicationListItem,
   ApplicationWithJob,
   AtsCompare,
+  AtsReport,
   Contact,
   CvFile,
   CvFileSaved,
   CvInsights,
   CvPreview,
+  CvReview,
+  CvStrength,
   Estimate,
   FormatCheck,
   IntakeChannel,
@@ -27,9 +31,16 @@ import type {
   SettingsResponse,
   SiteOption,
   SuggestionList,
+  UpskillsAiSummary,
+  UpskillsAiSummaryState,
+  UpskillsLine,
   UpskillsVersion,
   WritingReport,
 } from "./types";
+
+/** 4 Dec (M7): `POST /upskills/summary/line`'s body (the agent's `UpskillsLineIn`; request bodies
+ *  aren't generated). */
+export type UpskillsLineIn = { term: string; roleId?: string };
 
 export class ApiRequestError extends Error {
   constructor(
@@ -127,6 +138,15 @@ export const api = {
   clearPreview: () => call<JobsCleared>("/api/jobs/clear"),
   /** 22 Nov: what the Upskills report is built from; the page refreshes when it moves. */
   upskillsVersion: () => call<UpskillsVersion>("/api/upskills/version"),
+  /** 3 Dec: the kept AI summary for the current Upskills report, or none yet, and whether it's stale. Free. */
+  upskillsSummary: () => call<UpskillsAiSummaryState>("/api/upskills/summary"),
+  /** 3 Dec: writes the AI summary for the current report with the model — a paid call, so the page asks once per version. */
+  writeUpskillsSummary: (force = false) =>
+    call<UpskillsAiSummary>(`/api/upskills/summary${force ? "?force=true" : ""}`, { method: "POST", body: {} }),
+  /** 4 Dec (M7): Luna's suggested CV line for a skill the person says they have — a paid call that
+   *  saves nothing. `roleId` asks for a line for that role; left out, Luna picks one. */
+  upskillsLine: (term: string, roleId?: string) =>
+    call<UpskillsLine>("/api/upskills/summary/line", { method: "POST", body: { term, ...(roleId ? { roleId } : {}) } satisfies UpskillsLineIn }),
   clearJobs: () => call<JobsCleared>("/api/jobs/clear", { method: "POST", body: {} }),
   importJob: (body: { url: string } | { text: string }) => call<ScoredJob>("/api/jobs/import", { method: "POST", body }),
 
@@ -155,7 +175,7 @@ export const api = {
   reviewSite: (domain: string, action: "approve" | "decline") =>
     call<SiteOption[]>(`/api/sites/${encodeURIComponent(domain)}/review`, { method: "POST", body: { action } }),
 
-  listApplications: () => call<{ items: (ApplicationWithJob & { coverage?: number })[] }>("/api/applications"),
+  listApplications: () => call<{ items: ApplicationListItem[] }>("/api/applications"),
   getApplication: (id: string) => call<ApplicationWithJob>(`/api/applications/${id}`),
   /** Tracker updates (TRK-02/04): `submittedAt` is the day they applied (with `status: "submitted"`,
    *  or a correction); `followUpAt` and `interviewAt` clear on an explicit null. */
@@ -189,6 +209,8 @@ export const api = {
   // Exports are plain <a download> links to /api/documents/:id/export (EXP-01).
   /** ATSC-08: the job ad beside the CV, with each keyword's place on both. Read only. */
   getCompare: (appId: string) => call<AtsCompare>(`/api/applications/${encodeURIComponent(appId)}/compare`),
+  /** 3 Dec: the pack's ATS report measured again against the current master CV, and kept. Code only, no model call. */
+  recheckAts: (appId: string) => call<AtsReport>(`/api/applications/${encodeURIComponent(appId)}/ats/recheck`, { method: "POST", body: {} }),
   /** ATSC-09: verbs, numbers, summary length and skills count. Suggestions only. */
   getWriting: (appId: string) => call<WritingReport>(`/api/applications/${encodeURIComponent(appId)}/writing`),
   /** ATSC-05/06: the format lint, run on the PDF as it renders now. Works before approval. */
@@ -215,6 +237,10 @@ export const api = {
     call<MasterCvPreview>(`/api/cv/preview${opts.pages === false ? "?pages=false" : ""}`, { method: "POST", body: cv }),
   /** CV-11: how the saved CV performs against the recent jobs, by line id and by skill. */
   getCvInsights: () => call<CvInsights>("/api/cv/insights"),
+  /** 4 Dec (M9): the CV reviewed against every job its searches scored, with the kept review. Free. */
+  cvStrength: () => call<CvStrength>("/api/cv/strength"),
+  /** 4 Dec (M9): Luna's review of those numbers — a paid call, so the card asks on a click; `force` rewrites. */
+  writeCvReview: (force = false) => call<CvReview>(`/api/cv/strength/review${force ? "?force=true" : ""}`, { method: "POST", body: {} }),
 
   putSettings: (patch: Partial<Omit<Settings, "inbox">> & { inbox?: { senders: string[] } }) =>
     call<SettingsResponse>("/api/settings", { method: "PUT", body: patch }),

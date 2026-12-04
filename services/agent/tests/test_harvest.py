@@ -5,6 +5,7 @@ Firecrawl last; what is stored as the description is the posting's own text; and
 fails a check is refused, remembered for a week, and never saved.
 """
 
+import dataclasses
 from types import SimpleNamespace
 
 import fakeredis
@@ -129,6 +130,13 @@ class TestTheChecks:
         out, _ = read([target()], queue)
         assert out.jobs == [] and out.rejected == {reason: 1}
         assert queue.is_rejected(URL)  # not queued again for a week
+
+    def test_a_job_apis_lead_found_on_the_employers_page_is_not_refused_for_its_age(self, queue, monkeypatch, no_firecrawl):
+        # 4 Dec: the API listed it as live; the employer's page keeps the date it first went up.
+        monkeypatch.setattr(extract, "_get", lambda _u: posting_page(posted=iso(NOW - 40 * DAY)))
+        lead = dataclasses.replace(target(), source="open", via="adzuna")
+        out, _ = read([lead], queue)
+        assert len(out.jobs) == 1 and out.rejected == {}
 
     def test_an_undated_posting_is_kept(self, queue, monkeypatch, no_firecrawl):
         monkeypatch.setattr(extract, "_get", lambda _u: posting_page())

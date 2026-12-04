@@ -134,4 +134,12 @@ describe("the list view's sort", () => {
     expect(ids(sortRows([a, b, c], { key: "ats", dir: "desc" }))).toEqual(["Birch", "alder", "Cedar"]);
     expect(ids(sortRows([a, b, c], { key: "status", dir: "asc" }))).toEqual(["alder", "Birch", "Cedar"]);
   });
+
+  it("puts a pack whose ATS report counted no keywords with the empty cells, not at 0% (3 Dec)", () => {
+    const a = app("ready_for_review", { coverage: 0.1 }, { company: "Birch" });
+    const b = app("ready_for_review", { coverage: 0, coverageUnmeasured: "Not measured: the post names no keywords." }, { company: "Dentons" });
+    const ids = (rows: ApplicationListItem[]) => rows.map((r) => r.job.company);
+    expect(ids(sortRows([b, a], { key: "ats", dir: "asc" }))).toEqual(["Birch", "Dentons"]);
+    expect(ids(sortRows([b, a], { key: "ats", dir: "desc" }))).toEqual(["Birch", "Dentons"]);
+  });
 });

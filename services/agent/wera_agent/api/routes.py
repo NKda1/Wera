@@ -44,15 +44,23 @@ from ..schemas.cv import Contact, CvLine, MasterCV
 from ..schemas.cv_file import CvFile, CvFileIn, CvPreview
 from ..schemas.cv_insights import CvInsights, MasterCvPreview
 from ..schemas.cv_profile import CvProfile
+from ..schemas.cv_strength import CvReview, CvStrength
 from ..schemas.jobs import Job, ScoredJob
 from ..schemas.learning import SuggestionList
-from ..schemas.pack import AtsCompare, WritingReport
+from ..schemas.pack import AtsCompare, AtsReport, WritingReport
 from ..schemas.persona import JobPreferences, PersonaOptions
 from ..schemas.profile import SavedProfile, SearchProfile
 from ..schemas.runs import Estimate, IntakeRun, RunIds
 from ..schemas.settings import SettingsPatch, SettingsResponse
 from ..schemas.strategy import TargetMatrix
-from ..schemas.upskills import UpskillsReport, UpskillsVersion
+from ..schemas.upskills import (
+    UpskillsAiSummary,
+    UpskillsAiSummaryState,
+    UpskillsLine,
+    UpskillsLineIn,
+    UpskillsReport,
+    UpskillsVersion,
+)
 from ..services.accounts import ensure_account
 from ..services.store import Store
 
@@ -150,9 +158,12 @@ def list_jobs(
     st = status_ if status_ in STATUSES else "new"
     which = {"only": True, "all": None}.get(possibly_closed or "", False)
     filters = {"min_score": min_score, "channel": channel, "location": location, "remote": remote}
+    # 3 Dec: the list built once, with both kinds, and split here. It was built twice, the second
+    # time only to count the possibly closed, and each build reads and scores every job.
+    both = s.list_jobs(st, "date" if sort == "date" else "score", **filters, possibly_closed=None)
     return JobList(
-        items=s.list_jobs(st, "date" if sort == "date" else "score", **filters, possibly_closed=which),
-        possibly_closed=len(s.list_jobs(st, "score", **filters, possibly_closed=True)) if which is False else 0,
+        items=both if which is None else [j for j in both if j.possibly_closed == which],
+        possibly_closed=sum(1 for j in both if j.possibly_closed is True) if which is False else 0,
     )
 
 
@@ -325,11 +336,26 @@ def regenerate(s: S, app_id: str, body: RegenerateIn) -> ApplicationWithJob:
     note = body.note[:1000]
     job_id = s.application_job_id(app_id)
     out = s.regenerate(app_id, note)
-    s.defer(
-        lambda: advance(job_id, {"action": "request_changes", "note": note}, application_id=app_id),
-        name=f"gate2:{job_id}",
-    )
+    s.defer(lambda: _redraft(job_id, note, app_id), name=f"gate2:{job_id}")
     return out
+
+
+async def _redraft(job_id: str, note: str, app_id: str) -> None:
+    """4 Dec (M10): keywords read before today's extraction are read again first, then the pack is
+    drafted. A failed refresh drafts with the keywords already held, as before."""
+    import asyncio
+
+    import logfire
+
+    def refresh() -> None:
+        with transaction() as session:
+            Store(session).refresh_keywords(job_id)
+
+    try:
+        await asyncio.to_thread(refresh)
+    except Exception as exc:  # noqa: BLE001 — a stale list is better than no redraft
+        logfire.warn("Couldn't refresh the keywords of {job_id} before redrafting: {error}", job_id=job_id, error=str(exc))
+    await advance(job_id, {"action": "request_changes", "note": note}, application_id=app_id)
 
 
 @router.post("/applications/{app_id}/approve")
@@ -368,6 +394,13 @@ def compare_application(s: S, app_id: str) -> AtsCompare:
 
     pack, job, _, text = s.ats_view(app_id)
     return compare(job, pack.ats.keywords, text, master=master_cv_text(s.cv()))
+
+
+@router.post("/applications/{app_id}/ats/recheck")
+def recheck_ats(s: S, app_id: str) -> AtsReport:
+    """3 Dec: the pack's ATS report measured again against the current master CV, for a pack drafted
+    for an older one. Code only — the job's stored keywords, no model call; kept as a new version."""
+    return s.recheck_ats(app_id)
 
 
 @router.get("/applications/{app_id}/writing")
@@ -481,6 +514,43 @@ def get_upskills_version(s: S) -> UpskillsVersion:
     from ..services import upskills
 
     return UpskillsVersion(version=upskills.version(s.s, s.cv(), titles=s.get_profile().titles))
+
+
+@router.get("/upskills/summary")
+def get_upskills_summary(s: S) -> UpskillsAiSummaryState:
+    """3 Dec: the AI summary kept for the current report version; else the newest older one,
+    marked stale; else none. Free: never a model call."""
+    from ..services import upskills, upskills_summary
+
+    return upskills_summary.state(s.s, upskills.version(s.s, s.cv(), titles=s.get_profile().titles))
+
+
+@router.post("/upskills/summary")
+def write_upskills_summary(s: S, force: bool = False) -> UpskillsAiSummary:
+    """3 Dec: the AI summary for the current report version — the kept one, unless `force`; else
+    written now with one `upskills.summary` call (budget, key and reply errors as usual)."""
+    from ..services import upskills, upskills_summary
+    from ..services.store import get_kv
+
+    cv, titles = s.cv(), s.get_profile().titles
+    field = (get_kv(s.s, "target_matrix") or {}).get("field")
+    report = upskills.report(s.s, cv, now=s.now, field=field, titles=titles)
+    version = upskills.version(s.s, cv, titles=titles)
+    return upskills_summary.write(s.s, cv, report, version=version, now=s.now, force=force)
+
+
+@router.post("/upskills/summary/line")
+def suggest_upskills_line(s: S, body: UpskillsLineIn) -> UpskillsLine:
+    """4 Dec (M7): Luna's suggested CV bullet for a skill the person says they have — one
+    `upskills.line` call, held to the CV. Saves nothing: the page saves the line, as edited, with
+    the skill in one CV save when the person presses Save. 422 when the CV has no role for it."""
+    from ..services import upskills, upskills_summary
+    from ..services.store import get_kv
+
+    cv, titles = s.cv(), s.get_profile().titles
+    field = (get_kv(s.s, "target_matrix") or {}).get("field")
+    report = upskills.report(s.s, cv, now=s.now, field=field, titles=titles)
+    return upskills_summary.suggest_line(s.s, cv, report, body.term, body.role_id)
 
 
 @router.get("/learning/suggestions")
@@ -619,6 +689,27 @@ def get_cv_insights(s: S) -> CvInsights:
     from ..services import cv_insights
 
     return cv_insights.for_store(s)
+
+
+@router.get("/cv/strength")
+def get_cv_strength(s: S) -> CvStrength:
+    """4 Dec (M9): the master CV reviewed against every job its searches scored in the window — the
+    mean fit, its parts, each search title and the top gaps — with the review kept for this version
+    (else the last one, marked stale). No model call."""
+    from ..services import cv_strength
+
+    return cv_strength.for_store(s)
+
+
+@router.post("/cv/strength/review")
+def write_cv_review(s: S, force: bool = False) -> CvReview:
+    """4 Dec (M9): Luna's review of the strength numbers — the kept one for this version unless
+    `force`, else written now with one `cv.review` call (budget, key and reply errors as usual)."""
+    from ..services import cv_strength
+
+    cv = s.cv()
+    strength = cv_strength.build(s.s, cv, s.get_profile(), s.now)
+    return cv_strength.write_review(s.s, strength, s.now, force=force, cv=cv)
 
 
 @router.get("/cv/lines")

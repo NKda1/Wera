@@ -8,6 +8,7 @@ import {
   attribution,
   formatDate,
   formatLocation,
+  locationTitle,
   formatPostedAge,
   PREVIEW_READ_MAX,
   PREVIEW_READ_SIZES,
@@ -24,8 +25,11 @@ import { Card } from "@/lib/ui/Card";
 import { cn } from "@/lib/ui/cn";
 import { Checkbox, Select } from "@/lib/ui/Field";
 import { Menu } from "@/lib/ui/Menu";
-import { ReasonDialog } from "@/lib/ui/ReasonDialog";
 import { useToast } from "@/lib/ui/Toast";
+import dynamic from "next/dynamic";
+
+// 4 Dec (M4): opened on a click, so loaded on one, like the shortlist's dialogs.
+const ReasonDialog = dynamic(() => import("@/lib/ui/ReasonDialog").then((m) => m.ReasonDialog));
 
 // How many preview cards render before "Show more": a search can keep a hundred or more.
 const PAGE = 20;
@@ -360,7 +364,7 @@ function PreviewCard({
           <h3 id={titleId} className="text-[17px] font-bold tracking-[-0.01em]">
             {job.title}
           </h3>
-          <p className="mt-0.5 text-small text-ink-2">{meta}</p>
+          <p className="mt-0.5 text-small text-ink-2" title={locationTitle(job)}>{meta}</p>
           {job.descriptionMd ? <p className="mt-2 line-clamp-3 text-[14px] leading-relaxed text-ink">{job.descriptionMd}</p> : null}
           {reading ? (
             <p role="status" className="mt-2 rounded-none bg-mint-50 px-3 py-2 text-small text-forest-900">

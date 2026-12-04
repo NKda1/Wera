@@ -20,6 +20,9 @@ models:
   # bullets to carry keywords the CV already backs. Cheap and without thinking; the default is
   # to be chosen from `python -m wera_agent.evaluate optimise` (qwen3.7-flash vs glm-5.3-flash).
   optimise: qwen/qwen3.7-flash
+  # 3 Dec: the Upskills page's AI summary (`upskills.summary`) — picks the easiest wins from
+  # candidates code chose and says where each goes on the CV. Every number in it is code's.
+  summary: openai/gpt-6-luna
 
 # Tried in order when the tier's model fails with a transport or server error. A different
 # vendor first, so a provider outage doesn't take every attempt with it.
@@ -29,6 +32,7 @@ fallbacks:
   scoring: [qwen/qwen3.7-flash]
   writing: [deepseek/deepseek-v4.1-flash-1017]
   optimise: [z-ai/glm-5.3-flash]
+  summary: [qwen/qwen3.8-27b]
 
 # USD per million tokens, used to price llm_calls rows and enforce the weekly budget (COST-01).
 # Read from OpenRouter's /models on 2026-10-17 — re-check after changing a model id, because a
@@ -44,6 +48,8 @@ prices:
   google/gemini-2.5-flash-lite: { in: 0.10, out: 0.40 }
   # 22 Nov, from the user's figures for the optimiser A/B (ATSC-10): re-check on OpenRouter /models.
   z-ai/glm-5.3-flash: { in: 0.028, out: 0.208 }
+  # 3 Dec, from OpenRouter's /models: the Upskills summary's model.
+  openai/gpt-6-luna: { in: 0.10, out: 0.50 }
 
 # SPEC §9.3, one row per task. No task has tools.
 tasks:
@@ -76,6 +82,17 @@ tasks:
   # 22 Nov, live: 1200 cut the reply off at 40 terms (a note is ~30–40 tokens). 2400 fits 40 with room;
   # only what is generated is billed (qwen3.7-flash: 2400 × $0.13/M ≈ $0.0003 at most).
   upskills.analyse: { tier: fast, max_tokens: 2400, reasoning: "off" }
+  # 3 Dec: the Upskills page's AI summary, once per report version, when the person has it on or
+  # asks. Picks 3–5 wins from at most 8 candidates code ranked and measured (`upskills.ats_uplift`),
+  # with a line each on what to add and where; an overview of two sentences. Code overwrites every
+  # number afterwards. ~900 tokens at most: about $0.0005 a summary at gpt-6-luna's $0.50/M out.
+  upskills.summary: { tier: summary, max_tokens: 900, reasoning: "off" }
+  # 4 Dec (M7): one suggested CV bullet for a skill the person says they have, on their click. One
+  # sentence of at most 30 words and a role id; held to the CV in code (`llm_outputs.UpskillsLineReply`).
+  upskills.line: { tier: summary, max_tokens: 200, reasoning: "off" }
+  # 4 Dec (M9): the CV-strength review on the master CV, on the person's click, once per strength
+  # version. Up to three sentences on numbers code measured; held to them (`llm_outputs.CvReviewReply`).
+  cv.review: { tier: summary, max_tokens: 250, reasoning: "off" }
   # A job's summary, on click (18 Nov). Short phrases, each held to the post in code
   # (`llm_outputs.JobSummaryOutput`); no thinking, because it is reading, not judging.
   job.summary: { tier: fast, max_tokens: 700, reasoning: "off" }
@@ -382,11 +399,12 @@ crawl_cache:
   max_entries: 500
   max_payload_bytes: 200000
 
-# ATS-05: how many searches one board-discovery pass may run, one per watch title. Its own
-# budget rather than a share of the run's, because discovery happens weekly and the daily cap
-# above is sized for a daily run — taking it out of there would mean the week's discovery
-# quietly ate a morning's board search. 8 searches is 16 credits, about a tenth of a run.
-discovery_max_queries: 8
+# ATS-05: how many searches one board-discovery pass may run. Its own budget rather than a
+# share of the run's, because discovery happens weekly and the daily cap above is sized for a
+# daily run — taking it out of there would mean the week's discovery quietly ate a morning's
+# board search. 3 Dec: two searches a title now (the original three vendors, then the newer
+# six), so 16 searches covers eight watch titles, at 32 credits a week.
+discovery_max_queries: 16
 
 # MATCH-05: how many jobs a day reach the scoring tier. The day's ceiling, across every run and
 # every "score more" — batching below changes *when* a job is paid for, never how many are.

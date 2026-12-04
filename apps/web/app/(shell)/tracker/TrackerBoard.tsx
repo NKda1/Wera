@@ -8,10 +8,16 @@ import { formatDate, formatTime } from "@/lib/format";
 import type { ApplicationListItem, ApplicationStatus } from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
 import { useToast } from "@/lib/ui/Toast";
+import { usePoll } from "@/lib/poll";
 import { CLOSED, COLUMNS, dropOn, dueThisWeek, relDay, type DropZone, type Sort } from "./board";
-import { MoveDialogs, type Ask } from "./MoveDialogs";
+import type { Ask } from "./MoveDialogs";
 import { TrackerCard, type CardActions } from "./TrackerCard";
 import { TrackerList } from "./TrackerList";
+import dynamic from "next/dynamic";
+
+// 4 Dec (M4): the move dialogs (and the reason dialog inside them) open only when a move needs a
+// word from you, so they load then, as the shortlist's dialogs do.
+const MoveDialogs = dynamic(() => import("./MoveDialogs").then((m) => m.MoveDialogs));
 
 const DRAG_TYPE = "text/x-wera-application";
 const VIEW_KEY = "wera.tracker.view";
@@ -60,12 +66,18 @@ export function TrackerBoard({ apps: served }: { apps: ApplicationListItem[] }) 
     setSort(readPref<Sort>(SORT_KEY, { key: "status", dir: "asc" }, (v) => !!v && typeof v === "object" && "key" in v && "dir" in v));
   }, []);
 
+  // A draft lands on the server: poll the list, one call at a time and not while the tab is hidden,
+  // and refresh the page only once a draft has finished (4 Dec). A whole-page refresh every 2 s took
+  // ~7 s each, and the next replaced it before it finished, so a finished draft never showed.
   const drafting = apps.some((a) => a.status === "drafting");
-  useEffect(() => {
-    if (!drafting) return;
-    const t = setInterval(() => router.refresh(), 2000);
-    return () => clearInterval(t);
-  }, [drafting, router]);
+  usePoll(
+    async () => {
+      const now = new Map((await api.listApplications()).items.map((a) => [a.id, a.status]));
+      if (apps.some((a) => a.status === "drafting" && now.get(a.id) !== "drafting")) router.refresh();
+    },
+    2000,
+    drafting,
+  );
 
   const settle = (app: ApplicationListItem, next: Partial<ApplicationListItem>) => {
     setMoved((m) => ({ for: served, map: { ...(m.for === served ? m.map : {}), [app.id]: { ...app, ...next } } }));
@@ -308,7 +320,7 @@ export function TrackerBoard({ apps: served }: { apps: ApplicationListItem[] }) 
         </>
       )}
 
-      <MoveDialogs ask={ask} onClose={() => setAsk(undefined)} onApprove={approve} onMove={doMove} />
+      {ask ? <MoveDialogs ask={ask} onClose={() => setAsk(undefined)} onApprove={approve} onMove={doMove} /> : null}
     </div>
   );
 }

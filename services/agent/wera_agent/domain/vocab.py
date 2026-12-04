@@ -22,7 +22,9 @@ from ..schemas.cv import Education, MasterCV, Role, Skill
 SYNONYMS: dict[str, list[str]] = {
     "postgresql": ["postgresql", "postgres", "psql"],
     "llms": ["llm", "llms", "large language model", "large language models"],
-    "agents": ["agent", "agents", "agentic"],
+    # 4 Dec (M10): "agentic AI" and "AI agents" are how posts write it; the CV says "built agentic
+    # workflows". Without them the post's own phrase matched nothing but itself.
+    "agents": ["agent", "agents", "agentic", "agentic ai", "ai agents"],
     "pii": ["pii", "personal data"],
     "rest apis": ["rest api", "rest apis", "rest", "restful", "restful apis"],
     "guardrails": ["guardrail", "guardrails"],
@@ -171,6 +173,15 @@ SYNONYMS: dict[str, list[str]] = {
     "scikit-learn": ["scikit-learn", "sklearn", "scikit learn"],
     # Naming the tool is how a CV claims the practice, as with CI/CD above.
     "observability": ["observability", "monitoring", "prometheus", "grafana", "opentelemetry", "datadog"],
+    # 3 Dec, from the law CV's packs: compliance work is written as its abbreviation on a CV ("ran
+    # AML and KYC checks") and in full in a post ("anti-money laundering checks").
+    "anti-money laundering": ["anti-money laundering", "anti money laundering", "aml"],
+    "know your customer": ["know your customer", "know-your-customer", "kyc"],
+    # 4 Dec (M10), from the agentic-AI post that came back as six vendor names: the capabilities it
+    # asked for around them. "Orchestrating" is how a CV line says it ("orchestrating LLM calls").
+    "orchestration": ["orchestration", "orchestrating", "workflow orchestration"],
+    "context engineering": ["context engineering"],
+    "cloud-native": ["cloud-native", "cloud native"],
 }
 
 # Aliases that are also ordinary English, and so only count written as the proper noun. `Go` is
@@ -201,6 +212,19 @@ CASE_SENSITIVE_ALIASES: dict[str, str] = {
     "oop": "OOP",
     "dsa": "DSA",
     "torch": "Torch",
+    # 3 Dec: the compliance check, counted only as the acronym a CV writes it as — three lower-case
+    # letters inside a word list or a file name are not a claim.
+    "aml": "AML",
+    # 4 Dec (M10): `EQUIVALENTS` members that are ordinary words in lower case — a wind, an animal,
+    # a verb, a philosophy term, a star sign, rock — and only name the product capitalised.
+    "claude": "Claude",
+    "gemini": "Gemini",
+    "mistral": "Mistral",
+    "llama": "Llama",
+    "cohere": "Cohere",
+    "anthropic": "Anthropic",
+    "bedrock": "Bedrock",
+    "oracle": "Oracle",
 }
 
 # Aliases that are ordinary words with no cased form to tell them apart, so they count only when
@@ -219,7 +243,9 @@ AMBIGUOUS_ALIASES = frozenset({"tests", "containers", "threads", "threading", "c
 # they missed the synonym map entirely and then matched nothing but themselves.
 QUALIFIER_TAIL = re.compile(
     r"\s+(?:pipelines?|experience|skills?|knowledge|tools?|tooling|development|practices?|"
-    r"frameworks?|libraries|stack|expertise|proficiency|fundamentals|principles|techniques?)$"
+    r"frameworks?|libraries|stack|expertise|proficiency|fundamentals|principles|techniques?|"
+    # 4 Dec (M10): "agentic solutions" asks for agentic work, not for a thing called a solution.
+    r"solutions)$"
 )
 
 
@@ -393,6 +419,125 @@ def text_has_term(text: str, term: str) -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------
+# 3 Dec: backing by meaning. A post outside engineering asks in verb phrases — "draft legal
+# documents", "file opening", "maintain client records" — and a CV says the same thing in its own
+# words: "Drafted share purchase agreements and ancillary legal documents". `text_has_term` wants
+# the phrase whole, so the law CV's packs reported every one of those as a skill to go and get
+# (0 of 19 backed on one pack). `backs_term` is the question "does the CV evidence this?", and it
+# is only ever used for that — `matched` stays `text_has_term`, because that is what a parser reads.
+
+# Words that carry no requirement of their own: grammar, and the verbs and qualifiers a post wraps
+# around the thing it wants ("ensure accurate client records", "proven experience of drafting").
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "or", "of", "the", "to", "in", "on", "for", "with", "at", "by", "from", "as", "into",
+        "within", "across", "via", "per", "your", "our", "their", "its", "this", "that", "these", "those", "any",
+        "all", "other", "etc",
+    }
+)  # fmt: skip
+_GENERIC = frozenset(
+    {
+        "experience", "experienced", "knowledge", "understanding", "ability", "able", "skill", "skills", "strong",
+        "excellent", "good", "great", "proven", "solid", "demonstrable", "demonstrated", "relevant", "related",
+        "general", "various", "including", "work", "working", "use", "using", "support", "supporting", "assist",
+        "assisting", "help", "handle", "ensure", "provide", "perform", "undertake", "carry", "conduct", "deliver",
+        "maintain", "make", "take", "effective", "effectively", "accurate", "accurately", "efficient",
+        "efficiently", "timely", "proficiency", "proficient", "familiarity", "familiar", "day", "daily", "basic",
+        "advanced", "confident", "comfortable", "keen",
+    }
+)  # fmt: skip
+# One suffix off, at most twice, leaving at least three letters: drafted/drafting → draft,
+# documents/documentation → docu, prepare/preparation/prepared → prepar, filings/files → fil,
+# compliance/complied/comply → compli. Crude on purpose — both sides go through the same steps,
+# so all it has to do is send a word's forms to one place.
+_SUFFIXES = ("ations", "ation", "ments", "ment", "ings", "ing", "ions", "ion", "ances", "ance", "ences", "ence",
+             "ies", "ied", "ed", "es", "s", "e")  # fmt: skip
+_WORD = re.compile(r"[a-z0-9][a-z0-9+#]*")
+# A sentence break inside a line: a summary is several claims, and the words for one requirement
+# have to be in one of them.
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
+
+
+def _strip_once(word: str) -> str:
+    for suffix in _SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            if suffix == "s" and word.endswith("ss"):
+                continue  # "process", "business"
+            return word[: -len(suffix)] + ("i" if suffix in ("ies", "ied") else "")
+    return word
+
+
+def stem(word: str) -> str:
+    """A word's base for `backs_term`: lower case, one spelling, a suffix or two off."""
+    w = _one_spelling(word.lower()).removesuffix("'s")
+    if len(w) <= 3:
+        return w
+    w = _strip_once(_strip_once(w))
+    return w[:-1] + "i" if w.endswith("y") and len(w) > 3 else w
+
+
+_GENERIC_STEMS = frozenset(stem(w) for w in _GENERIC)
+# Every spelling with a synonym group, longest first, for finding a known phrase inside a term.
+_PHRASES = tuple(sorted((a for a in _GROUPS if a not in AMBIGUOUS_ALIASES), key=len, reverse=True))
+
+
+@lru_cache(maxsize=4096)
+def term_parts(term: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """`(phrases, stems)`: what a CV line has to carry to back `term`.
+
+    A known phrase inside the term stays whole and keeps its synonym group — "anti-money
+    laundering checks" is the phrase "anti-money laundering" (which AML counts as) plus "check" —
+    and the rest is its content words, stemmed, with stopwords and generic verbs dropped. A
+    proper-noun spelling (`CASE_SENSITIVE_ALIASES`) only counts as a phrase where the post
+    capitalised it: "go-to-market" holds no Go.
+    """
+    raw = normalise_text(term)
+    rest = normalise_term(term)
+    phrases: list[str] = []
+    for alias in _PHRASES:
+        if alias not in rest:
+            continue
+        if alias in CASE_SENSITIVE_ALIASES and not _proper_noun_re(alias).search(raw):
+            continue
+        if found := _alias_re(alias).search(rest):
+            phrases.append(alias)
+            rest = f"{rest[: found.start()]} {rest[found.end() :]}"
+    stems = [stem(w) for w in _WORD.findall(rest) if w not in _STOPWORDS]
+    return tuple(phrases), tuple(dict.fromkeys(s for s in stems if s not in _GENERIC_STEMS))
+
+
+@lru_cache(maxsize=32)
+def _claims(text: str) -> tuple[tuple[str, frozenset[str]], ...]:
+    """The text's lines — split at sentence breaks — each with its words' stems."""
+    out: list[tuple[str, frozenset[str]]] = []
+    for line in text.splitlines():
+        for claim in _SENTENCE_BREAK.split(normalise_text(line)):
+            if claim:
+                out.append((claim, frozenset(stem(w) for w in _WORD.findall(_one_spelling(claim.lower())))))
+    return tuple(out)
+
+
+def backs_term(text: str, term: str) -> bool:
+    """Whether `text` — a CV, one line per bullet, summary, skill and so on (`master_cv_text`) —
+    evidences `term`: `text_has_term`, or every part of the term (`term_parts`) inside **one** line.
+
+    One line is the guard. Words scattered over a CV prove nothing — a corporate CV says "court"
+    in one place and "data protection" in another and has never worked in the Court of
+    Protection — while one bullet holding draft, legal and documents is a person saying they
+    drafted legal documents. A term that is all stopwords and generic verbs has nothing to look
+    for, so only the literal match can back it.
+    """
+    if not text:
+        return False
+    if text_has_term(text, term):
+        return True
+    phrases, stems = term_parts(term)
+    if not phrases and not stems:
+        return False
+    return any(all(s in have for s in stems) and all(text_has_term(claim, p) for p in phrases) for claim, have in _claims(text))
+
+
 class _Term(Protocol):
     term: str
 
@@ -409,10 +554,206 @@ def in_post[K: _Term](keywords: list[K], post: str | None) -> list[K]:
     Applied where keywords are made (`KeywordList`) and where they are read back
     (`fit.cached_evidence`, `Store`), so a score cached before this rule existed is corrected
     without being paid for again. No post means nothing to check against, and nothing to cover.
+
+    4 Dec (M10): a grouped ask ("LLM platforms", `any_of` Anthropic, OpenAI…) keeps only the
+    members the post names, and stays when the post names its label or any member — the label is
+    the model's short name for the list, so it need not be the post's own words. A member the post
+    doesn't name is dropped like an invented term.
     """
     if not post:
         return []
-    return [k for k in keywords if text_has_term(post, k.term)]
+    out: list[K] = []
+    for k in keywords:
+        members: list[str] = list(getattr(k, "any_of", None) or [])
+        kept = list(dict.fromkeys(m for m in members if m.strip() and text_has_term(post, m)))
+        if not kept and not text_has_term(post, k.term):
+            continue
+        if kept != members:
+            k = k.model_copy(update={"any_of": kept})  # type: ignore[attr-defined] — only reached with an `any_of`
+        out.append(k)
+    return out
+
+
+def text_has_ask(text: str | None, term: str, any_of: list[str] | None = None) -> bool:
+    """4 Dec (M10): `text_has_term` for a whole ask — the term, or any alternative the post listed
+    for it. Still literal, as `matched` must be: a CV naming "Anthropic" meets "LLM platforms"
+    any_of [Anthropic, OpenAI], the word a parser searching the post's list would find."""
+    if not text:
+        return False
+    return text_has_term(text, term) or any(text_has_term(text, m) for m in any_of or [])
+
+
+# ---------------------------------------------------------------------------
+# 4 Dec (M10): equivalence classes — "one stands in for another for *backing*, not the same
+# requirement for an ATS". Kept apart from `SYNONYMS` on purpose: a synonym is something a
+# recruiter's search would accept as the same word, so it counts as `matched`. Claude is not the
+# word "OpenAI", and a parser looking for OpenAI won't find it; but a person who builds on Claude
+# has shown what a post asking for "LLM platforms such as Anthropic, OpenAI, Google" wants, and
+# telling them they "need new experience" for it was the bug (a 0% match on a post they fit).
+# So these only ever decide `in_master_cv` / `backed_by` — never `matched`.
+#
+# Modest and product-named on purpose. A class holds things a hiring manager would treat as
+# interchangeable with a week's ramp-up; bare company names that make many things ("Google",
+# "Microsoft", "Amazon") are not members — "Vertex AI", "Azure OpenAI", "Amazon Bedrock" are.
+# Each member is written as a CV writes it, since it is shown as "on your CV via …".
+EQUIVALENTS: dict[str, tuple[str, ...]] = {
+    "llm_providers": (
+        "Claude", "Anthropic", "OpenAI", "GPT", "ChatGPT", "GPT-4", "Gemini", "Google Gemini", "Vertex AI",
+        "Azure OpenAI", "Mistral", "Llama", "Cohere", "Amazon Bedrock", "Bedrock",
+    ),
+    "agent_frameworks": (
+        "LangChain", "LangGraph", "CrewAI", "AutoGen", "LlamaIndex", "OpenAI Agents SDK", "Claude Agent SDK",
+        "Semantic Kernel",
+    ),
+    "cloud_providers": ("AWS", "Amazon Web Services", "Azure", "Microsoft Azure", "GCP", "Google Cloud"),
+    "sql_databases": ("PostgreSQL", "MySQL", "SQL Server", "Oracle", "SQLite"),
+}  # fmt: skip
+
+# The names a post gives a class as a whole — "LLM platforms such as …" — which the class's members
+# back but which are not members themselves (a CV saying "AI platforms" names no product).
+# Written out rather than reached through `SYNONYMS`, because a group can be wider than the class:
+# "relational databases" holds "sql", and SQL is a language, not one of these products.
+EQUIVALENT_LABELS: dict[str, tuple[str, ...]] = {
+    "llm_providers": (
+        "llm platforms", "llm platform", "llm providers", "llm provider", "llm apis", "llm api", "ai platforms",
+        "ai platform", "ai providers", "ai models", "ai model providers", "foundation models", "frontier models",
+        "genai platforms", "generative ai platforms", "llm", "llms", "large language models", "large language model",
+    ),
+    "agent_frameworks": ("agent frameworks", "agent framework", "agentic frameworks", "ai agent frameworks", "llm frameworks"),
+    "cloud_providers": ("cloud providers", "cloud provider", "cloud platforms", "cloud platform", "public cloud", "hyperscalers"),
+    "sql_databases": ("sql databases", "sql database", "relational databases", "relational database", "rdbms"),
+}  # fmt: skip
+
+
+def _class_keys() -> dict[str, frozenset[str]]:
+    return {
+        name: frozenset(normalise_term(w) for w in (*members, *EQUIVALENT_LABELS.get(name, ())))
+        for name, members in EQUIVALENTS.items()
+    }
+
+
+_CLASS_KEYS = _class_keys()
+_CLASS_MEMBERS = {name: frozenset(normalise_term(m) for m in members) for name, members in EQUIVALENTS.items()}
+_MEMBER_KEYS = frozenset().union(*_CLASS_MEMBERS.values())
+# Every synonym → its group's canonical name, so "Postgres" finds the class "PostgreSQL" is in.
+# Only followed where the canonical name is itself a class *member*: "sql" is in the "relational
+# databases" group, and following that group to the label would put the language SQL in a class
+# of database products.
+_CANONICAL = {alias: canonical for canonical, aliases in SYNONYMS.items() for alias in (*aliases, canonical)}
+
+
+def equivalence_classes(word: str) -> list[str]:
+    """The `EQUIVALENTS` classes `word` names — as a member, as a label, or as a synonym of a
+    member — under any qualifier tail ("LLM platforms experience")."""
+    out: list[str] = []
+    for form in _reductions(normalise_term(word))[:2]:
+        canonical = _CANONICAL.get(form)
+        for name, keys in _CLASS_KEYS.items():
+            if name not in out and (form in keys or canonical in _CLASS_MEMBERS[name]):
+                out.append(name)
+    return out
+
+
+def backed_by(term: str, any_of: list[str] | None, cv_text: str | None) -> str | None:
+    """4 Dec (M10): the CV's word that backs an ask, or None when the CV doesn't.
+
+    In order: the term itself, in the CV's words or its own (`backs_term`, synonyms included) —
+    returned as the term; then any alternative the post listed (`any_of`) that the CV names; then
+    any member of an `EQUIVALENTS` class the term or one of those alternatives belongs to. So a CV
+    building on Claude backs "LLM platforms" any_of [Anthropic, OpenAI] with "Claude", and backs a
+    bare "OpenAI" too — but not "Salesforce", which is in no class, nor a bare "Google" in a list,
+    which is backed only by a CV naming Google itself.
+    """
+    if not cv_text:
+        return None
+    if backs_term(cv_text, term):
+        return term
+    members = [m for m in any_of or [] if m.strip()]
+    for m in members:
+        if text_has_term(cv_text, m):
+            return m
+    classes = list(dict.fromkeys(c for w in (term, *members) for c in equivalence_classes(w)))
+    for name in classes:
+        for member in EQUIVALENTS[name]:
+            if text_has_term(cv_text, member):
+                return member
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 4 Dec (M10): lists of names in a post. "AI platforms such as Anthropic, OpenAI, Microsoft,
+# Google, Salesforce, SAP and Palantir" came back as six keywords — the whole list, nothing else —
+# and the applicant was told they needed new experience for all six. `KeywordList` refuses that
+# shape with a reason, and these find it.
+
+# Company names a post lists as examples. Only used to spot a vendor list without a "such as";
+# never to match or back anything.
+VENDOR_NAMES = frozenset(
+    {
+        "anthropic", "openai", "microsoft", "google", "salesforce", "sap", "palantir", "amazon", "meta", "ibm",
+        "oracle", "nvidia", "databricks", "snowflake", "servicenow", "workday", "apple", "hugging face",
+        "mistral", "cohere", "deepmind", "xai",
+    }
+)  # fmt: skip
+_LIST_MARK = re.compile(r"\b(?:such as|e\.g\.|including|for example|for instance|i\.e\.)\s*:?\s*", re.I)
+_LIST_END = re.compile(r"[;:()\[\]\n!?]|\.(?=\s|$)")
+_LIST_SPLIT = re.compile(r",|/|&|\band\b|\bor\b", re.I)
+
+
+def _known_name(key: str) -> bool:
+    return key in VENDOR_NAMES or key in _MEMBER_KEYS
+
+
+def names_a_product(term: str) -> bool:
+    """Whether the term is a vendor or product name WERA knows (`VENDOR_NAMES`, an `EQUIVALENTS`
+    member), under any qualifier tail — so the tailor never writes it for a CV backed through
+    another member: "OpenAI (Claude)" would claim OpenAI."""
+    return any(_known_name(form) for form in _reductions(normalise_term(term))[:2])
+
+
+def _named_in(post: str, term: str) -> bool:
+    """Whether the term is a name: a known vendor or class member, or — not being a skill WERA
+    knows — written capitalised where the post writes it ("Palantir", not "microservices")."""
+    key = normalise_term(term)
+    if _known_name(key):
+        return True
+    if _GROUPS.get(key) or not term[:1].isupper():
+        return False
+    return re.search(rf"(?<!\w){re.escape(normalise_text(term))}(?!\w)", post) is not None
+
+
+def listed_names(post: str | None, terms: list[str]) -> list[str]:
+    """The most of `terms` that are names (`_named_in`) in one list of the post.
+
+    A list is the run after "such as", "e.g.", "including" and the like, up to the end of its
+    clause, or any clause of three or more comma-separated items — the latter counting only known
+    vendor and product names (`VENDOR_NAMES`, `EQUIVALENTS`), so "Python, Django and Flask" is a
+    stack, not a list of examples.
+    """
+    if not post:
+        return []
+    # Line by line: `normalise_text` folds newlines into spaces, and a post's bullets are separate
+    # lists — read as one, "including LangGraph-based runs" ran on through every bullet below it.
+    text = "\n".join(normalise_text(line) for line in post.splitlines())
+    runs: list[tuple[str, bool]] = []
+    for m in _LIST_MARK.finditer(text):
+        rest = text[m.end() :]
+        end = _LIST_END.search(rest)
+        runs.append((rest[: end.start()] if end else rest, True))
+    runs.extend((clause, False) for clause in _LIST_END.split(text))
+    best: list[str] = []
+    for run, examples in runs:
+        items = [i.strip() for i in _LIST_SPLIT.split(run) if i.strip()]
+        if len(items) < 3:
+            continue
+        found = [
+            t
+            for t in terms
+            if any(text_has_term(i, t) for i in items) and (_named_in(text, t) if examples else _known_name(normalise_term(t)))
+        ]
+        if len(found) > len(best):
+            best = found
+    return best
 
 
 def skill_text(skill: Skill) -> str:

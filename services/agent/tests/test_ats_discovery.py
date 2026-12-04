@@ -205,6 +205,316 @@ class TestDiscoveryPass:
         assert outcome.checked == 1
 
 
+class TestAllNineVendors:
+    """3 Dec: WERA reads nine vendors' feeds, but discovery searched and read only the first three's
+    boards, so the shared table held no Recruitee, Personio, Workable, SmartRecruiters, Teamtailor or
+    BambooHR board at all. Each token must be the one its feed is fetched by (`ats_feeds.URLS`)."""
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            # The tenant in the host: one label in front of the vendor's parent domain.
+            ("https://acme.recruitee.com/o/data-analyst", ("recruitee", "acme")),
+            ("https://acme.recruitee.com/", ("recruitee", "acme")),
+            ("https://acme.jobs.personio.de/job/1234567?language=en", ("personio", "acme")),
+            ("https://acme.jobs.personio.com/job/1234567", ("personio", "acme")),
+            ("https://acme.teamtailor.com/jobs/4471023-data-analyst", ("teamtailor", "acme")),
+            ("https://acme-robotics.teamtailor.com/jobs", ("teamtailor", "acme-robotics")),
+            ("https://acme.bamboohr.com/careers/42", ("bamboohr", "acme")),
+            ("https://acme.bamboohr.com/careers", ("bamboohr", "acme")),
+            ("https://acme.workable.com/jobs/123", ("workable", "acme")),  # Workable's older hosts
+            # The tenant in the path.
+            ("https://apply.workable.com/acme/j/AB12CD34EF/", ("workable", "acme")),
+            ("https://apply.workable.com/acme/", ("workable", "acme")),
+            ("https://jobs.smartrecruiters.com/AcmeGroup/744000012345678-data-analyst", ("smartrecruiters", "AcmeGroup")),
+            ("https://careers.smartrecruiters.com/AcmeGroup", ("smartrecruiters", "AcmeGroup")),
+            # The original three, unchanged.
+            ("https://job-boards.greenhouse.io/monzo/jobs/4471023", ("greenhouse", "monzo")),
+            ("https://jobs.lever.co/monzo/8f3c1a2b-0000", ("lever", "monzo")),
+            ("https://jobs.ashbyhq.com/partly.com/8f3c1a2b", ("ashby", "partly.com")),
+        ],
+    )
+    def test_each_vendor_s_token_is_read_where_it_puts_it(self, url, expected):
+        assert ats_discovery.board_from_url(url) == expected
+
+    @pytest.mark.parametrize(
+        ("vendor", "token"),
+        [
+            ("recruitee", "acme"),
+            ("personio", "acme"),
+            ("teamtailor", "acme"),
+            ("bamboohr", "acme"),
+            ("workable", "acme"),
+            ("smartrecruiters", "AcmeGroup"),
+            ("greenhouse", "monzo"),
+            ("lever", "monzo"),
+            ("ashby", "monzo"),
+        ],
+    )
+    def test_the_careers_page_reads_back_to_the_same_board(self, vendor, token):
+        """The careers page and the feed take the same `{token}`, so a board read from either fetches the right feed."""
+        from wera_agent.sources import ats_feeds
+
+        assert ats_discovery.board_from_url(ats_feeds.CAREERS[vendor].format(token=token)) == (vendor, token)
+        assert "{token}" in ats_feeds.URLS[vendor]
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            # The vendors' own sites, apps, help and job search, on their parent domains.
+            "https://www.recruitee.com/",
+            "https://app.recruitee.com/login",
+            "https://recruitee.com/pricing",
+            "https://jobs.personio.de/",
+            "https://www.personio.de/",
+            "https://www.teamtailor.com/en/",
+            "https://app.teamtailor.com/companies/x",
+            "https://support.teamtailor.com/en/articles/1",
+            "https://help.bamboohr.com/s/article/1",
+            "https://www.bamboohr.com/careers/",
+            "https://marketplace.bamboohr.com/",
+            "https://www.workable.com/pricing",
+            "https://jobs.workable.com/search?query=analyst",  # Workable's own job search
+            "https://workable.com/acme",
+            "https://apply.workable.com/j/AB12CD34EF",  # a job's short link names no employer
+            "https://apply.workable.com/",
+            "https://jobs.smartrecruiters.com/",
+            "https://jobs.smartrecruiters.com/oneclick-ui/company/x",
+            "https://www.smartrecruiters.com/acme",
+            # Two labels deep: refused rather than guessed at.
+            "https://acme.eu.teamtailor.com/jobs",
+            # Look-alikes.
+            "https://acme.recruitee.com.evil.example/o/x",
+            "https://notrecruitee.com/acme",
+            "https://acme.myworkdayjobs.com/en-US/External",  # no feed for Workday
+        ],
+    )
+    def test_the_vendors_own_pages_are_never_boards(self, url):
+        assert ats_discovery.board_from_url(url) is None
+
+    @pytest.mark.parametrize(
+        "token",
+        [
+            "demo",
+            "teamtailor-demo",
+            "recruiteedemo",
+            "personio_demo2",
+            "workabletest",
+            "smartrecruitersdemo",
+            "bamboohr-sandbox",
+            "demo-company",
+        ],
+    )
+    def test_the_new_vendors_demo_boards_are_left_out(self, token):
+        assert ats_discovery.DEMO_TOKEN.search(token)
+        assert ats_discovery.boards_from_urls([f"https://{token.replace('_', '-')}.teamtailor.com/jobs"]) == []
+
+    @pytest.mark.parametrize("token", ["acme", "demosthenes", "testudo-labs", "lunar"])
+    def test_a_real_board_is_not_taken_for_a_demo(self, token):
+        assert not ats_discovery.DEMO_TOKEN.search(token)
+
+    def test_the_hunt_and_discovery_share_one_tenant_table(self):
+        """The hunt's looser any-host reading is derived from the same table, and reads as it always did."""
+        from wera_agent.sources import ats_tenants, hunt
+
+        assert set(hunt._TENANT_IN_HOST) == {
+            "myworkdayjobs.com", "teamtailor.com", "recruitee.com", "personio.de", "personio.com", "bamboohr.com",
+            "workable.com", "breezy.hr",
+        }  # fmt: skip
+        assert set(hunt._TENANT_IN_PATH) == {"smartrecruiters.com", "workable.com", "greenhouse.io", "lever.co", "ashbyhq.com"}
+        assert hunt._NOT_A_TENANT is ats_tenants.NOT_A_TENANT
+        assert ats_tenants.NOT_A_TENANT <= ats_tenants.RESERVED
+
+
+class TestSearchingAllNineVendors:
+    """At most two searches per title, still cut at `max_queries`, and every one paid for."""
+
+    def test_the_original_three_and_the_newer_six_are_searched_apart(self):
+        old, new = ats_discovery.SEARCH_GROUPS
+        assert old == ["job-boards.greenhouse.io", "boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com"]
+        # Host-tenant vendors are searched on the parent their tenants sit under.
+        assert {"recruitee.com", "jobs.personio.de", "jobs.personio.com", "teamtailor.com", "bamboohr.com"} <= set(new)
+        assert {"apply.workable.com", "jobs.smartrecruiters.com", "careers.smartrecruiters.com"} <= set(new)
+        assert "workable.com" not in new  # mostly Workable's own pages
+        from wera_agent.sources import ats_feeds
+
+        searched = {v for group in ats_discovery.VENDOR_GROUPS for v in group}
+        assert searched == set(ats_feeds.URLS) == set(ats_discovery.VENDOR_DOMAINS)
+
+    def test_every_search_domain_reads_back_as_its_vendor(self):
+        """A result on any searched domain parses to the vendor it was searched for."""
+        for vendor, domains in ats_discovery.VENDOR_DOMAINS.items():
+            for domain in domains:
+                url = f"https://{domain}/acme/1" if domain in ats_discovery.HOST_VENDOR else f"https://acme.{domain}/jobs/1"
+                assert ats_discovery.board_from_url(url) == (vendor, "acme"), url
+
+    def test_two_searches_per_title_title_by_title_cut_at_max_queries(self):
+        plan = ats_discovery.search_plan(["AI Engineer", "ML Engineer", "Data Scientist"], ["London"], max_queries=5)
+        assert [(title, domains is ats_discovery.SEARCH_GROUPS[1]) for title, _q, domains in plan] == [
+            ("AI Engineer", False),
+            ("AI Engineer", True),
+            ("ML Engineer", False),
+            ("ML Engineer", True),
+            ("Data Scientist", False),
+        ]
+        assert ats_discovery.search_plan(["AI Engineer"], [], max_queries=0) == []
+        assert ats_discovery.search_plan(["  "], [], max_queries=8) == []
+
+    def test_credits_are_counted_per_search_failed_or_not(self, monkeypatch):
+        calls: list[tuple[str, list[str]]] = []
+
+        class Client:
+            def search(self, query, **kw):
+                calls.append((query, kw["include_domains"]))
+                if "bamboohr.com" in kw["include_domains"] and "ML" in query:
+                    raise RuntimeError("timed out")
+                url = (
+                    "https://acme.bamboohr.com/careers/1"
+                    if "bamboohr.com" in kw["include_domains"]
+                    else "https://jobs.lever.co/acme/8f3c1a2b"
+                )
+                return type("R", (), {"web": [type("Item", (), {"url": url})()]})()
+
+        monkeypatch.setattr(ats_discovery, "_client", lambda: Client())
+        candidates, outcome = ats_discovery.search_boards(
+            ["AI Engineer", "ML Engineer", "Data Scientist"], [], max_queries=4, credits_per_search=2
+        )
+        assert len(calls) == 4  # two titles' worth: the third never searched
+        assert (outcome.queries, outcome.credits_used) == (4, 8)
+        assert len(outcome.errors) == 1
+        assert [(c.vendor, c.token, c.matched) for c in candidates] == [
+            ("lever", "acme", "AI Engineer"),
+            ("bamboohr", "acme", "AI Engineer"),
+        ]
+
+
+class TestBoardsFromSavedJobs:
+    """3 Dec: a job found by a Google search or the hunt on a vendor's board names that board, even
+    with no `ats` identity of its own; it is confirmed by a fetch and kept as a `jobs` board."""
+
+    NEWER = [
+        ("https://acme.recruitee.com/o/data-analyst", "recruitee", "acme"),
+        ("https://acme.jobs.personio.de/job/1234567", "personio", "acme"),
+        ("https://apply.workable.com/acme/j/AB12CD34EF/", "workable", "acme"),
+        ("https://jobs.smartrecruiters.com/AcmeGroup/744000012345678", "smartrecruiters", "AcmeGroup"),
+        ("https://acme.teamtailor.com/jobs/4471023-data-analyst", "teamtailor", "acme"),
+        ("https://acme.bamboohr.com/careers/42", "bamboohr", "acme"),
+    ]
+
+    @pytest.fixture
+    def feeds(self, monkeypatch):
+        """The confirming fetch, stubbed: every board answers with one job, except `ghost`, which doesn't."""
+        from wera_agent.schemas.jobs import Ats, Location
+        from wera_agent.sources import ats_feeds
+
+        calls: list[str] = []
+
+        def fetch_one(company, *, redis=None):
+            calls.append(f"{company.vendor}:{company.token}")
+            if company.token == "ghost":
+                return ats_feeds.Fetched([], "didn't answer (HTTP 404)")
+            job = ats_feeds.FeedJob(
+                ats=Ats(vendor=company.vendor, board_token=company.token, job_id="1"),
+                title="Analyst",
+                company=company.name,
+                location=Location(raw="London"),
+                apply_url="https://x",
+                description="",
+                posted_at=None,
+            )
+            return ats_feeds.Fetched([job])
+
+        monkeypatch.setattr(ats_feeds, "fetch_one", fetch_one)
+        return calls
+
+    @pytest.mark.parametrize(("url", "vendor", "token"), NEWER)
+    def test_an_apply_link_on_a_newer_vendor_seeds_its_board(self, migrated, feeds, url, vendor, token):
+        from wera_agent.services import company_import
+
+        report = company_import.adopt_from_jobs([{"title": "Analyst", "applyUrl": url}], today=TODAY)
+        assert feeds == [f"{vendor}:{token}"]
+        assert report.written == 1
+        found = row(vendor, token)
+        assert found is not None and found.enabled and found.source == watchlist.SOURCE_JOBS
+
+    def test_a_saved_job_model_is_read_too(self, migrated, feeds):
+        from wera_agent.services import company_import
+
+        saved = job(apply_url="https://acme.teamtailor.com/jobs/1-x")  # a search result: no `ats` of its own
+        company_import.adopt_from_jobs([saved], today=TODAY)
+        assert feeds == ["teamtailor:acme"]
+
+    def test_a_board_that_doesn_t_answer_is_not_written(self, migrated, feeds):
+        from wera_agent.services import company_import
+
+        report = company_import.adopt_from_jobs([{"applyUrl": "https://ghost.teamtailor.com/jobs/1"}], today=TODAY)
+        assert report.written == 0
+        assert row("teamtailor", "ghost") is None
+
+    def test_a_board_in_service_is_not_fetched_again(self, migrated, feeds):
+        from wera_agent.services import company_import
+
+        add_to_watchlist(company("acme", "teamtailor"))
+        company_import.adopt_from_jobs([{"applyUrl": "https://acme.teamtailor.com/jobs/1"}], today=TODAY)
+        assert feeds == []
+
+    def test_at_most_the_cap_of_link_only_boards_is_fetched_a_pass(self, migrated, feeds):
+        """A search saving hundreds of jobs must not mean hundreds of fetches; the rest wait for the next pass."""
+        from wera_agent.services import company_import
+
+        jobs = [{"applyUrl": f"https://employer{n}.teamtailor.com/jobs/1"} for n in range(30)]
+        jobs += [{"applyUrl": "https://employer0.teamtailor.com/jobs/2"}]  # the same board twice is one candidate
+        report = company_import.adopt_from_jobs(jobs, today=TODAY)
+        assert len(feeds) == company_import.JOB_URL_LIMIT == 20
+        assert report.held_back == 10
+        assert report.written == 20
+
+        feeds.clear()
+        second = company_import.adopt_from_jobs(jobs, today=TODAY)
+        assert len(feeds) == 10  # the ones held back, now that the first twenty are in service
+        assert second.held_back == 0
+
+    def test_the_cap_covers_boards_an_ats_identity_named_too(self, migrated, feeds):
+        """From a search's saved jobs every fetch counts: resolved Greenhouse links can be just as many."""
+        from wera_agent.services import company_import
+
+        jobs = [{"ats": {"vendor": "lever", "boardToken": "wise", "jobId": "1"}}]
+        jobs += [{"applyUrl": f"https://employer{n}.teamtailor.com/jobs/1"} for n in range(3)]
+        report = company_import.adopt_from_jobs(jobs, today=TODAY, limit=2)
+        assert feeds == ["lever:wise", "teamtailor:employer0"]
+        assert report.held_back == 2
+
+    def test_every_account_s_open_jobs_can_be_read_in_one_call(self, migrated, feeds):
+        from wera_agent.services import company_import
+        from wera_agent.services.store import save_job
+
+        with transaction() as session:
+            save_job(session, job(id="j1", apply_url="https://acme.bamboohr.com/careers/42"), created_at=iso(now_ms()))
+            save_job(
+                session,
+                job(id="j2", dedupe_key="x:j2", apply_url="https://shut.teamtailor.com/jobs/1", status="closed"),
+                created_at=iso(now_ms()),
+            )
+        report = company_import.adopt_saved(today=TODAY)
+        assert feeds == ["bamboohr:acme"]  # a closed job's board is not chased
+        assert report.written == 1
+
+    def test_links_that_name_no_board_cost_nothing(self, migrated, feeds):
+        from wera_agent.services import company_import
+
+        jobs = [
+            {"applyUrl": "https://www.linkedin.com/jobs/view/1"},
+            {"applyUrl": "https://www.teamtailor.com/en/"},
+            {"applyUrl": "https://acme-demo.teamtailor.com/jobs/1"},
+            {"applyUrl": None},
+            {"title": "no link"},
+        ]
+        report = company_import.adopt_from_jobs(jobs, today=TODAY)
+        assert feeds == []
+        assert report.written == 0
+        assert report.demo_left_out == 1
+
+
 class TestTheSharedWatchlist:
     """The rules that keep one account's discovery from losing another's boards."""
 
@@ -514,10 +824,14 @@ class TestInsideAnIntakeRun:
                 type("Item", (), {"url": "https://www.linkedin.com/jobs/view/1"})(),
             ]
 
+        class NewerResult:
+            # The second search, over the six newer vendors' domains (3 Dec).
+            web = [type("Item", (), {"url": "https://lunar.teamtailor.com/jobs/12-ml-engineer"})()]
+
         class Client:
             def search(self, query, **kw):
                 found.append(query)
-                return Result()
+                return NewerResult() if "teamtailor.com" in kw["include_domains"] else Result()
 
         monkeypatch.setattr(ats_discovery, "_client", lambda: Client())
         monkeypatch.setattr(
@@ -544,10 +858,10 @@ class TestInsideAnIntakeRun:
         out = intake.from_watchlist(profile(titles=["ML Engineer"]), now_ms(), discover=True)
 
         assert watchlist_run, "no search was run"
-        assert out.queries == 1
-        assert out.credits_used == 2  # one search, at Firecrawl's own rate
-        assert out.discovered == 2  # monzo and wise; the LinkedIn result was never a candidate
-        assert sorted(self.watched_tokens()) == ["mine", "monzo", "wise"]
+        assert out.queries == 2  # one title, two vendor groups (3 Dec)
+        assert out.credits_used == 4  # two searches, at Firecrawl's own rate
+        assert out.discovered == 3  # monzo, wise and lunar; the LinkedIn result was never a candidate
+        assert sorted(self.watched_tokens()) == ["lunar", "mine", "monzo", "wise"]
 
     def test_linkedin_can_never_become_a_watched_board(self, watchlist_run, monkeypatch):
         """SRCH-03/SEC-07: not a preference, and not something a search result can change."""

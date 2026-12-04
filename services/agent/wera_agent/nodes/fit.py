@@ -11,6 +11,9 @@ shows a stale score for a CV the person has since rewritten.
 """
 
 import hashlib
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import ContextVar
 from typing import NamedTuple
 
 import logfire
@@ -18,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..clock import iso
 from ..db.models import FitReportRow
-from ..db.session import owned
+from ..db.session import owned, transaction
 from ..domain.degrees import looks_like_degree
 from ..domain.scoring import build_fit_report, rough_only
 from ..domain.vocab import in_post, text_has_term
@@ -28,11 +31,27 @@ from ..llm.prompts import cv_text, untrusted
 from ..schemas.cv import MasterCV
 from ..schemas.jobs import EducationAsk, FitEvidence, FitReport, FitWeights, Job, JobKeyword
 from ..schemas.llm_outputs import CULTURE_LIMIT, KEYWORD_LIMIT, FitScoreOutput, KeywordList
+from ..settings import get_settings
+from ..tenancy import carried
 
 # The scoring rubric's version (MATCH-04). Bump it when `FIT_SCORE` changes what a score means, and
 # every stored score is re-scored by the next rescore run — keywords are still reused, since what a
 # post asks for doesn't change with the rubric. 2026-11-16: location left `eligibility`.
 RUBRIC = "2026-11-18"  # 18 Nov: skill levels reach the scorer (MATCH-04)
+
+# 4 Dec (M10): the version of what `keywords.extract` returns, stored beside the evidence as
+# `extract` (`save_evidence`). Keywords from an older version are not reused (`known_keywords`), so
+# a job is read again on its next score — not all at once, and without re-scoring anything that
+# is still current. 2: capabilities first, and a list of examples is one term with `any_of`.
+# Evidence with no `extract` (before this, or seeded through `Store.save_job`) counts as 1.
+EXTRACT_VERSION = 2
+
+# 3 Dec: the scoring batch's call slots (`intake.judge`), one per database connection it may hold.
+# `keywords.extract` doesn't read `fit.score`'s answer — it reads the ad — so a job's two calls can
+# run at once, ~2.4 s and ~2.1 s, instead of one after the other. The extract runs beside the score
+# only when a slot is free, in a transaction of its own; else after it in the job's own, as before.
+# None (the default, and on SQLite or in the demo) is always one after the other.
+CALL_SLOTS: ContextVar[threading.BoundedSemaphore | None] = ContextVar("fit_call_slots", default=None)
 
 
 def job_hash(job: Job) -> str:
@@ -81,6 +100,12 @@ def cached_evidence(session: Session, job: Job, *, cv_version: int, model: str, 
     return with_posted_keywords(FitEvidence.model_validate(row.evidence), job)
 
 
+def current_extract(evidence: dict) -> bool:
+    """Whether stored evidence's keywords were read by today's `keywords.extract` (`EXTRACT_VERSION`)."""
+    version = evidence.get("extract")
+    return isinstance(version, int) and version >= EXTRACT_VERSION
+
+
 def current_rubric(evidence: dict) -> bool:
     """Whether stored evidence was judged with today's rubric (`RUBRIC`)."""
     return evidence.get("rubric") == RUBRIC
@@ -102,6 +127,10 @@ def save_evidence(
 ) -> None:
     row = owned(session, FitReportRow, job.id)
     data = evidence.model_dump(mode="json")
+    # 4 Dec (M10): the keywords here are always today's extraction — `known_keywords` hands back
+    # only current ones — so the evidence is stamped with today's version. Not a `FitEvidence`
+    # field: nothing reads it but the reuse check, and the API never shows it.
+    data["extract"] = EXTRACT_VERSION
     if row is None:
         session.add(
             FitReportRow(
@@ -155,7 +184,11 @@ def keywords_for(session: Session, job: Job, cv: MasterCV) -> PostAsks:
     )
     checkable = [k for k in out.keywords if k.category != "soft_skill" and not looks_like_degree(k.term)]
     culture = [k.term for k in out.keywords if k.category == "soft_skill"]
-    keywords = [JobKeyword(term=k.term, weight=k.weight, category=k.category) for k in checkable[:KEYWORD_LIMIT]]
+    keywords = [
+        # 4 Dec (M10): a grouped ask keeps its alternatives, which ATS matching and backing read.
+        JobKeyword(term=k.term, weight=k.weight, category=k.category, any_of=k.any_of)
+        for k in checkable[:KEYWORD_LIMIT]
+    ]
     return PostAsks(keywords, culture[:CULTURE_LIMIT], out.education)
 
 
@@ -166,9 +199,16 @@ def known_keywords(session: Session, job: Job) -> PostAsks | None:
     rides along only as validation context, and the validator checks against the post). So a
     re-score after a CV edit, or with another model, reuses them instead of paying to read the ad
     again — the old report's `job_hash` says whether the ad is the one it read.
+
+    4 Dec (M10): and only when they were read by today's extraction (`EXTRACT_VERSION`). Keywords
+    read before vendor lists were grouped are the post read wrongly, and reusing them would keep
+    reporting "Anthropic, OpenAI, Google…" as six gaps for as long as the post stays up.
     """
     row = owned(session, FitReportRow, job.id)
     if row is None or (row.job_hash or "") != job_hash(job):
+        return None
+    if not current_extract(row.evidence):
+        logfire.info("Keywords for {job_id} read again: extracted before version {v}", job_id=job.id, v=EXTRACT_VERSION)
         return None
     stored = FitEvidence.model_validate(row.evidence)
     if not stored.keywords:
@@ -177,16 +217,54 @@ def known_keywords(session: Session, job: Job) -> PostAsks | None:
     return PostAsks(in_post(stored.keywords, job.description_md), stored.culture, stored.education)
 
 
+def refresh_keywords(session: Session, job: Job, cv: MasterCV) -> bool:
+    """4 Dec (M10): a fit report whose keywords were read before today's extraction gets them read
+    again — one `keywords.extract` call on the fast tier — and keeps its sub-scores, which judged
+    the CV, not the keyword list. For a pack about to be redrafted (`Store.refresh_keywords`).
+    False when the keywords are current, or there is no report or no ad to read."""
+    row = owned(session, FitReportRow, job.id)
+    if row is None or current_extract(row.evidence or {}) or not job.description_md:
+        return False
+    asks = keywords_for(session, job, cv)
+    row.evidence = {
+        **row.evidence,
+        "keywords": [k.model_dump(mode="json") for k in asks.keywords],
+        "culture": asks.culture,
+        "education": asks.education.model_dump(mode="json") if asks.education else None,
+        "extract": EXTRACT_VERSION,
+    }
+    logfire.info("Keywords for {job_id} read again before a redraft", job_id=job.id)
+    return True
+
+
 def score(session: Session, job: Job, cv: MasterCV, *, model: str) -> FitEvidence:
-    """One job, judged by the scoring tier. The total is not asked for and not accepted."""
-    verdict = structured(
-        session,
-        "fit.score",
-        FitScoreOutput,
-        {"cv": cv_text(cv, home=False), "job": _job_block(job)},
-        context={"cv": cv},
-    )
-    asks = known_keywords(session, job) or (keywords_for(session, job, cv) if job.description_md else PostAsks([], []))
+    """One job, judged by the scoring tier. The total is not asked for and not accepted.
+
+    What the post asks for (`keywords_for`) is read beside the score when a call slot is free
+    (`CALL_SLOTS`, 3 Dec). Either way each call checks the weekly budget before it is sent and
+    records its own `llm_calls` row, and a failure of either fails the job as it did in series —
+    the score's first, as the score was asked first."""
+    asks = known_keywords(session, job)
+    beside = _keywords_beside(session, job, cv) if asks is None and job.description_md else None
+    try:
+        verdict = structured(
+            session,
+            "fit.score",
+            FitScoreOutput,
+            {"cv": cv_text(cv, home=False), "job": _job_block(job)},
+            context={"cv": cv},
+        )
+    except BaseException:
+        if beside is not None:
+            # Finished before the job is: nothing of a failed job is left running behind it. Its
+            # own result is dropped — the score's failure is the job's.
+            beside.exception()
+        raise
+    if asks is None:
+        if beside is not None:
+            asks = beside.result()  # raises its `ApiError`, as the call in series would have
+        else:
+            asks = keywords_for(session, job, cv) if job.description_md else PostAsks([], [])
     return FitEvidence(
         core=verdict.core,
         adjacent=verdict.adjacent,
@@ -201,6 +279,42 @@ def score(session: Session, job: Job, cv: MasterCV, *, model: str) -> FitEvidenc
         model=model,
         rubric=RUBRIC,
     )
+
+
+def _keywords_beside(session: Session, job: Job, cv: MasterCV) -> "Future[PostAsks] | None":
+    """`keywords_for` on a thread of its own, in its own transaction, when a slot is free (3 Dec).
+
+    Never waits for a slot: the job's own call already holds one, and waiting for a second while
+    holding the first is how a full batch deadlocks. None means "read them after the score"."""
+    slots = CALL_SLOTS.get()
+    if slots is None or not _beside_allowed(session):
+        return None
+    if not slots.acquire(blocking=False):
+        return None
+
+    def own() -> PostAsks:
+        try:
+            with transaction() as s:
+                return keywords_for(s, job, cv)
+        finally:
+            slots.release()
+
+    try:
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="keywords")
+        # `carried`: the account's context, so its `llm_calls` row is the account's (2 Dec).
+        future = pool.submit(carried(own))
+    except BaseException:
+        slots.release()
+        raise
+    pool.shutdown(wait=False)
+    return future
+
+
+def _beside_allowed(session: Session) -> bool:
+    """Not on SQLite, where a second writer waits on the first's lock — held here until the job's
+    transaction ends, so the two would wait on each other — and not in the demo, which answers
+    from code with no wait to overlap (as `tailor._in_parallel`)."""
+    return session.get_bind().dialect.name != "sqlite" and not get_settings().wera_demo_mode
 
 
 def evidence_for(

@@ -21,6 +21,7 @@ from .models import (
     IntakeRunRow,
     JobPreferencesRow,
     JobRow,
+    JobSignalRow,
     LlmCallRow,
     MasterCvRow,
     ProfileRow,
@@ -80,6 +81,8 @@ ACCOUNT_OWNED = (
     SkillNoteRow,
     AccountWatchRow,
     JobPreferencesRow,
+    # 3 Dec (0024): near misses are one account's, read from its searches against its CV.
+    JobSignalRow,
 )
 
 

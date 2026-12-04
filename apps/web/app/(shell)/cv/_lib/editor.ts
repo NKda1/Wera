@@ -233,3 +233,13 @@ export function savedText(saved: MasterCV, id: string): string | undefined {
 
 /** A share as the strip prints it. */
 export const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+/** The value at an error path like `projects.1.start`, or undefined when the path isn't in the CV. */
+export function valueAt(cv: MasterCV | null, path: string): unknown {
+  let at: unknown = cv;
+  for (const key of path.split(".")) {
+    if (at === null || typeof at !== "object") return undefined;
+    at = (at as Record<string, unknown>)[key];
+  }
+  return at;
+}

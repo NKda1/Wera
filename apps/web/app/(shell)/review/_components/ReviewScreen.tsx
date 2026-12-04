@@ -3,21 +3,20 @@
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { type ComponentProps, Suspense, use, useEffect, useState } from "react";
 import { api, ApiRequestError } from "@/lib/api";
 import { summaryBanner } from "@/lib/fullAd";
-import { employerLine, formatAgo, formatDate, formatLocation } from "@/lib/format";
+import { employerLine, formatAgo, formatDate, formatLocation, locationTitle } from "@/lib/format";
 import type { ApplicationWithJob, MasterCV } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { Dialog } from "@/lib/ui/Dialog";
-import { FullAdDialog } from "@/lib/ui/FullAdDialog";
 import { Help, Label, Textarea } from "@/lib/ui/Field";
 import { JobLinks } from "@/lib/ui/JobLinks";
 import { Pill } from "@/lib/ui/Pill";
-import { ReasonDialog } from "@/lib/ui/ReasonDialog";
 import { Tabs } from "@/lib/ui/Tabs";
 import { useToast } from "@/lib/ui/Toast";
+import { usePoll } from "@/lib/poll";
 import { cn } from "@/lib/ui/cn";
 import { CompanyPanel } from "./CompanyPanel";
 import { CvFileEditor } from "./CvFileEditor";
@@ -26,6 +25,11 @@ import { DraftProgress } from "./DraftProgress";
 import { JobVsCv } from "./JobVsCv";
 import { ReviewRail } from "./ReviewRail";
 import type { CvLines } from "./SourceTag";
+// 4 Dec (M4): imported, not `next/dynamic` like the shortlist's dialogs. Both are small and share
+// Dialog, Field and fullAd with this screen, so the lazy loader cost more than it saved: measured,
+// /review/[id] first load was 1.6 kB larger with them dynamic.
+import { FullAdDialog } from "@/lib/ui/FullAdDialog";
+import { ReasonDialog } from "@/lib/ui/ReasonDialog";
 
 type Tab = "cv" | "compare" | "letter" | "answers" | "company";
 type CvView = "lines" | "file";
@@ -35,7 +39,19 @@ const LETTER_REWRITE = "Rewriting the letter with the company brief";
 
 const NOTE_IDEAS = ["Make it shorter", "More about Python", "Focus on the agent work", "Keep it to one page"];
 
-export function ReviewScreen({ initial, cv, lines, vendor }: { initial: ApplicationWithJob; cv: MasterCV; lines: CvLines; vendor?: string }) {
+export function ReviewScreen({
+  initial,
+  cv,
+  lines,
+  vendor,
+}: {
+  initial: ApplicationWithJob;
+  cv: MasterCV;
+  lines: CvLines;
+  /** 4 Dec (M4): the ATS vendor's name, streamed — it waits on the job, which waits on the pack,
+   *  and only the Answers tab shows it. `undefined` when the job has no ATS or couldn't be read. */
+  vendor: Promise<string | undefined>;
+}) {
   const router = useRouter();
   const toast = useToast();
   const [app, setApp] = useState(initial);
@@ -50,20 +66,17 @@ export function ReviewScreen({ initial, cv, lines, vendor }: { initial: Applicat
 
   useEffect(() => setApp(initial), [initial]);
 
-  // While drafting, poll until the pack is ready, then refresh so the nav badge updates.
-  useEffect(() => {
-    if (app.status !== "drafting") return;
-    const t = setInterval(async () => {
-      try {
-        const next = await api.getApplication(app.id);
-        setApp(next);
-        if (next.status !== "drafting") router.refresh();
-      } catch {
-        /* keep polling */
-      }
-    }, 1500);
-    return () => clearInterval(t);
-  }, [app.status, app.id, router]);
+  // While drafting, poll until the pack is ready, then refresh so the nav badge updates. One call at
+  // a time and not while the tab is hidden (4 Dec, `usePoll`): a `setInterval` stacked slow answers.
+  usePoll(
+    async () => {
+      const next = await api.getApplication(app.id);
+      setApp(next);
+      if (next.status !== "drafting") router.refresh();
+    },
+    1500,
+    app.status === "drafting",
+  );
 
   const pack = app.pack;
   const editable = app.status === "ready_for_review";
@@ -114,6 +127,21 @@ export function ReviewScreen({ initial, cv, lines, vendor }: { initial: Applicat
     }
   };
 
+  /** 3 Dec: the ATS report measured again against the CV as it is now; the pack's CV and letter stay. */
+  const recheckAts = async () => {
+    setBusy("recheck");
+    try {
+      const ats = await api.recheckAts(app.id);
+      setApp((a) => (a.pack ? { ...a, pack: { ...a.pack, ats } } : a));
+      toast({ tone: "ok", message: `ATS re-checked against your CV v${ats.cvVersion ?? cv.version}.` });
+      router.refresh();
+    } catch (err) {
+      toast({ tone: "error", message: err instanceof Error ? err.message : "That didn't work." });
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
   const save = (kind: "cv" | "letter" | "answers") => (target: string, text: string) =>
     run(`edit-${target}`, () => api.editDocument(`${app.id}.${kind}`, { target, text }), "Saved. Marked as edited by you.");
 
@@ -135,7 +163,7 @@ export function ReviewScreen({ initial, cv, lines, vendor }: { initial: Applicat
           <StatusPill app={app} />
           <h1 className="mt-3 text-[30px] leading-[1.1] font-bold tracking-[-0.02em] sm:text-h1">{app.job.title}</h1>
           <p className="mt-1.5 text-[15px] text-ink-2">
-            {employerLine(app.job)} · {formatLocation(app.job)} · fit {app.job.fitTotal.toFixed(1)} ·{" "}
+            {employerLine(app.job)} · <span title={locationTitle(app.job)}>{formatLocation(app.job)}</span> · fit {app.job.fitTotal.toFixed(1)} ·{" "}
             {app.status === "drafting" ? "drafting now" : `drafted ${formatAgo(draftedAt)}`}
           </p>
           <JobLinks job={app.job} className="mt-2" />
@@ -285,7 +313,9 @@ export function ReviewScreen({ initial, cv, lines, vendor }: { initial: Applicat
               ) : tab === "letter" ? (
                 <LetterPaper letter={pack.letter} name={cv.person.name} lines={lines} editable={editable} onSave={save("letter")} />
               ) : (
-                <AnswerPack answers={pack.answers} lines={lines} editable={editable} onSave={save("answers")} vendor={vendor} />
+                <Suspense fallback={<AnswerPack answers={pack.answers} lines={lines} editable={editable} onSave={save("answers")} />}>
+                  <AnswersWithVendor answers={pack.answers} lines={lines} editable={editable} onSave={save("answers")} vendor={vendor} />
+                </Suspense>
               )}
             </div>
             <aside aria-label="Checks">
@@ -298,6 +328,7 @@ export function ReviewScreen({ initial, cv, lines, vendor }: { initial: Applicat
                 editable={editable}
                 busy={busy}
                 onUndo={(target, text) => void run(`edit-${target}`, () => api.editDocument(`${app.id}.cv`, { target, text }), "Change undone. The original line is back.")}
+                onRecheck={() => void recheckAts()}
               />
             </aside>
           </div>
@@ -376,6 +407,11 @@ function StatusPill({ app }: { app: ApplicationWithJob }) {
     default:
       return <Pill tone="neutral">{app.status.replace(/_/g, " ")}</Pill>;
   }
+}
+
+/** The Answers tab once the vendor's name has arrived (4 Dec, M4). */
+function AnswersWithVendor({ vendor, ...props }: Omit<ComponentProps<typeof AnswerPack>, "vendor"> & { vendor: Promise<string | undefined> }) {
+  return <AnswerPack {...props} vendor={use(vendor)} />;
 }
 
 function RequestChanges({ onClose, onSubmit, busy, rewritten }: { onClose: () => void; onSubmit: (note: string) => void; busy: boolean; rewritten: boolean }) {

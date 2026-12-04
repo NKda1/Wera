@@ -1,13 +1,16 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { api } from "@/lib/api";
 import { formatTime, upskillAnchor } from "@/lib/format";
 import type { SkillDemand, UpskillsReport } from "@/lib/types";
+import { buttonClass } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { cn } from "@/lib/ui/cn";
+import { useToast } from "@/lib/ui/Toast";
 import {
   CATEGORIES,
   WINDOWS,
@@ -24,10 +27,15 @@ import {
   type Filters,
   type Status,
 } from "@/lib/upskills";
+import { notSearchedYet, saveSummaryAuto } from "./summaryState";
 import { EducationCard } from "./EducationCard";
 import { GapTable } from "./GapTable";
 import { StartCard } from "./StartCard";
 import { CategoryBars, CoverageDonut, DemandBars, STATUS, StatusLegend } from "./SkillCharts";
+import { SummarySwitch } from "./SummarySwitch";
+
+// 3 Dec: the AI summary panel is only downloaded once the switch is on.
+const AiSummary = dynamic(() => import("./AiSummary").then((m) => m.AiSummary));
 
 const chip = (on: boolean) =>
   cn("inline-flex items-center rounded-none px-2.5 py-1 pointer-coarse:min-h-10", on ? "bg-accent text-white" : "bg-mint-100 text-forest-900 hover:bg-mint-200");
@@ -41,8 +49,11 @@ const winAnchor = (term: string) => `win-${upskillAnchor(term).slice("skill-".le
  * view can be shared and survives a reload. Only the window asks the agent again, as a link. The
  * filters sit in one row above the charts and scope every chart, figure and list below them, so
  * the numbers always agree (the user, 20 Nov: the charts didn't move with the near misses). */
-export function UpskillsBoard({ report, initial }: { report: UpskillsReport; initial: Filters }) {
+export function UpskillsBoard({ report, initial, summaryAuto = false }: { report: UpskillsReport; initial: Filters; summaryAuto?: boolean }) {
   const fresh = useFollowsSearches(report.version);
+  const toast = useToast();
+  const [auto, setAuto] = useState(summaryAuto);
+  const unsearched = notSearchedYet(report);
   const [filters, setFilters] = useState<Filters>(initial);
   const [highlight, setHighlight] = useState<{ term: string; at: number } | null>(null);
   const [win, setWin] = useState<string | null>(null);
@@ -90,7 +101,10 @@ export function UpskillsBoard({ report, initial }: { report: UpskillsReport; ini
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-5">
       <header>
-        <h1 className="text-h1">Upskills</h1>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <h1 className="text-h1">Upskills</h1>
+          <SummarySwitch on={auto} onChange={(next) => void saveSummaryAuto(next, { set: setAuto, save: api.putSettings, toast })} />
+        </div>
         <p className="mt-1.5 max-w-3xl text-ink-2">
           What the {jobs} job{jobs === 1 ? "" : "s"} WERA scored for you in the last {days} days ask for, against what your CV shows — the skills
           worth learning first, and the ones you could already claim.
@@ -170,10 +184,22 @@ export function UpskillsBoard({ report, initial }: { report: UpskillsReport; ini
         </p>
       </header>
 
-      {jobs === 0 ? (
+      {unsearched ? (
+        // 3 Dec: Upskills follows the current CV — after an import it counts only jobs scored since.
+        <Card className="flex flex-col items-start gap-3 p-5">
+          <p className="text-ink-2">Your new CV hasn&apos;t been searched yet. Run a search and Upskills fills in from the jobs it finds.</p>
+          <Link href="/jobs" className={buttonClass("primary")}>
+            Go to Jobs
+          </Link>
+        </Card>
+      ) : jobs === 0 ? (
         <Card className="p-5 text-ink-2">No scored jobs in this window yet. Run a search and this fills in from what those posts ask for.</Card>
       ) : (
         <>
+          {auto ? (
+            <AiSummary version={report.version} rescoreJobs={report.rescoreJobs ?? 0} allowance={report.scoreAllowance} />
+          ) : null}
+
           {/* UPSK-08 (23 Nov): where to start — the summary, next moves and quick wins to add. */}
           <StartCard
             summary={report.summary}

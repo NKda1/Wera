@@ -21,7 +21,8 @@ call, USAJOBS' card — free); else the API's snippet, which is short but is the
 extraction keeps only terms the text contains, so a snippet gives fewer keywords, never invented
 ones: on 20 Nov, 23 of 40 snippets gave none, which is why Reed's are read in full.
 
-**Stored once** in `job_signals`, one row a posting: a key already there is not read again.
+**Stored once** in `job_signals`, one row a posting per account (0024): a key already there is not
+read again for that account.
 """
 
 import hashlib
@@ -36,7 +37,7 @@ from sqlalchemy import select
 from ..clock import iso
 from ..config import wera
 from ..db.models import JobRow, JobSignalRow
-from ..db.session import engine, transaction
+from ..db.session import account_of, engine, transaction
 from ..domain.filters import NEAR_MISS
 from ..errors import ApiError
 from ..schemas.cv import MasterCV
@@ -196,6 +197,8 @@ def capture(near: list["NearMiss"], *, cv: MasterCV, rank: "Ranker | None", now:
                 asks = fit.keywords_for(session, job, cv)
                 session.merge(
                     JobSignalRow(
+                        # The whole key, so a posting read again replaces this account's row (0024).
+                        user_id=account_of(session),
                         key=c.key,
                         url=c.url,
                         job_id=c.job_id,

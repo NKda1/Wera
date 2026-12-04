@@ -159,6 +159,7 @@ export interface AtsReport {
   backedCoverage: number;
   bestScore?: number;
   coverage: number;
+  cvVersion?: number;
   formatChecks: FormatCheck[];
   keywords: AtsKeyword[];
   letterCoverage?: number;
@@ -173,6 +174,8 @@ export interface FormatCheck {
   pass: boolean;
 }
 export interface AtsKeyword {
+  anyOf: string[];
+  backedBy?: string;
   category?: KeywordCategory;
   inLetter?: boolean;
   inMasterCv: boolean;
@@ -380,6 +383,7 @@ export interface ApplicationListItem {
   approvedAt?: string;
   changeNote?: string;
   coverage?: number;
+  coverageUnmeasured?: string;
   createdAt: string;
   draft?: DraftProgress;
   draftStartedAt?: string;
@@ -462,6 +466,8 @@ export interface AtsCompare {
  * resume-matcher's "injectable" and "non-injectable".
  */
 export interface CompareKeyword {
+  anyOf: string[];
+  backedBy?: string;
   cvSpans: AtsSpan[];
   jobSpans: AtsSpan[];
   status: "matched" | "in_cv" | "missing";
@@ -708,6 +714,63 @@ export interface ImpliedAchievement {
   bulletId: string;
   phrase: string;
 }
+/**
+ * Luna's 2–3 sentence read of the numbers (`cv.review`), kept per CV and strength version.
+ */
+export interface CvReview {
+  createdAt: string;
+  model: string;
+  text: string;
+  version: string;
+}
+/**
+ * `GET /cv/strength`. `jobs` 0 means no scored jobs in the window yet: nothing to review.
+ */
+export interface CvStrength {
+  cvVersion: number;
+  gaps: StrengthGap[];
+  jobs: number;
+  parts: StrengthPart[];
+  previousCvVersion?: number;
+  previousScore?: number;
+  review?: CvReview;
+  reviewStale: boolean;
+  score?: number;
+  searches: StrengthSearch[];
+  strongAt: number;
+  strongShare?: number;
+  version: string;
+  windowDays: number;
+}
+/**
+ * A keyword the jobs ask for and the CV doesn't show, from the Upskills report.
+ */
+export interface StrengthGap {
+  jobs: number;
+  status: "quick_win" | "missing";
+  term: string;
+}
+/**
+ * One fit sub-score averaged over the jobs (0–10). `weakest` marks the lowest.
+ */
+export interface StrengthPart {
+  label: string;
+  part: "core" | "adjacent" | "experience" | "eligibility";
+  score: number;
+  weakest: boolean;
+}
+/**
+ * One search title's jobs: how the CV does on what that search finds.
+ */
+export interface StrengthSearch {
+  bestJobId?: string;
+  bestJobTitle?: string;
+  bestScore?: number;
+  jobs: number;
+  score: number;
+  strongShare: number;
+  title: string;
+}
 export interface CvVersion {
   clearedJobs: number;
   version: number;
@@ -843,6 +906,7 @@ export interface SubScore {
   score: number;
 }
 export interface JobKeyword {
+  anyOf: string[];
   category?: KeywordCategory;
   term: string;
   weight: "required" | "nice";
@@ -1512,6 +1576,7 @@ export interface Settings {
   searchSchedule: SearchSchedule;
   showPreviewsOutsidePlaces: boolean;
   spentThisWeekUsd: number;
+  upskillsSummaryAuto: boolean;
   weeklyBudgetUsd: number;
   weights: FitWeights;
 }
@@ -1539,6 +1604,7 @@ export interface SettingsResponse {
   secrets: SecretsStatus;
   showPreviewsOutsidePlaces: boolean;
   spentThisWeekUsd: number;
+  upskillsSummaryAuto: boolean;
   weeklyBudgetUsd: number;
   weights: FitWeights;
 }
@@ -1603,6 +1669,51 @@ export interface TestResult {
   code?: string;
   message: string;
   ok: boolean;
+}
+/**
+ * The Upskills page's AI summary (3 Dec): the easiest wins to add to the master CV and how far
+ * each would lift ATS coverage. Written once per report version and kept; showing it again costs
+ * nothing. Separate from `UpskillsReport.summary`, the analyst's overview.
+ */
+export interface UpskillsAiSummary {
+  baselinePct: number;
+  combinedUpliftPts: number;
+  createdAt: string;
+  model: string;
+  overview: string;
+  version: string;
+  wins: UpskillsWin[];
+}
+/**
+ * One of the AI summary's easiest wins (3 Dec). The model writes `action` and `where_on_cv`;
+ * `uplift_pts` is always code's (`upskills.ats_uplift`), never the model's guess.
+ */
+export interface UpskillsWin {
+  action: string;
+  jobs: number;
+  status: "quick_win" | "missing";
+  term: string;
+  upliftPts: number;
+  whereOnCv: string;
+}
+/**
+ * `GET /upskills/summary`: the kept summary for the current report, or none yet (3 Dec).
+ */
+export interface UpskillsAiSummaryState {
+  stale: boolean;
+  summary?: UpskillsAiSummary;
+}
+/**
+ * Luna's suggested bullet (4 Dec, M7): one line describing how the person used `term`, for the
+ * role `role_id` on the master CV. A suggestion only — the page shows it editable and saves it
+ * as a new bullet in the chosen role when the person presses Save. No metric, employer or tool
+ * the CV doesn't already name (the validator's rule).
+ */
+export interface UpskillsLine {
+  line: string;
+  model: string;
+  roleId: string;
+  term: string;
 }
 export interface UpskillsReport {
   byCategory: CategoryCoverage[];

@@ -91,16 +91,39 @@ class TestDates:
             ("Jan 2024", "2024-01"),
             ("Dec. 2024", "2024-12"),
             ("2024", "2024-01"),
+            # 3 Dec: more of the ways a CV writes a month, each with one reading.
+            ("2024/09", "2024-09"),
+            ("09-2024", "2024-09"),
+            ("2024-09-15", "2024-09"),
+            ("01/09/2024", "2024-09"),
+            ("09/25/2024", "2024-09"),
+            ("Sep-2024", "2024-09"),
+            ("Jan2024", "2024-01"),
+            ("September, 2024", "2024-09"),
+            ("1 Sep 2024", "2024-09"),
+            ("Sep 1st, 2024", "2024-09"),
+            ("Sep '24", "2024-09"),
+            ("March 2024.", "2024-03"),
+            ("Oct 2023 – Jan 2024", "2023-10"),
+            ("Jul 2026 - Present", "2026-07"),
         ],
     )
     def test_the_ways_a_cv_writes_a_date(self, raw, expected):
         assert cv_build.year_month(raw) == expected
 
+    def test_a_range_in_one_field_ends_on_its_last_date(self):
+        assert cv_build.year_month("Oct 2023 – Jan 2024", default_month=12) == "2024-01"
+        assert cv_build.year_month("2022–2024", default_month=12) == "2024-12"
+        cv = cv_build.to_master_cv(parsed(projects=[role(start="Jul 2026 - Present", end="Jul 2026 - Present")]), version=1)
+        assert (cv.projects[0].start, cv.projects[0].end) == ("2026-07", "present")
+
     def test_a_bare_year_as_an_end_date_is_december(self):
         """ "2022 – 2024" should span the period, not collapse into two Januaries."""
         assert cv_build.year_month("2024", default_month=12) == "2024-12"
 
-    @pytest.mark.parametrize("raw", ["", None, "Summer 2024", "whenever", "13/2024", "2024-13", "1200-01"])
+    @pytest.mark.parametrize(
+        "raw", ["", None, "Summer 2024", "Q3 2024", "Autumn '23", "whenever", "13/2024", "2024-13", "1200-01", "32/13/2024"]
+    )
     def test_something_unreadable_is_a_blank_not_a_guess(self, raw):
         assert cv_build.year_month(raw) is None
 
@@ -231,6 +254,10 @@ class TestTheRoute:
         assert "roles, projects or education" in body["error"]["message"]
 
 
+def store_cv_projects(api) -> list[dict]:
+    return api("GET", "/cv")[1]["projects"]
+
+
 class TestSavingRequiresRealDates:
     def test_a_blank_start_is_refused_on_save_and_names_the_row(self, api, store):
         """Allowed on import so one bad date can't sink a whole upload; refused on save
@@ -239,7 +266,27 @@ class TestSavingRequiresRealDates:
         cv["experience"][0]["start"] = ""
         status, body = api("PUT", "/cv", cv)
         assert status == 422
-        assert body["error"]["fields"] == {"experience.0.start": "Add the month this started, as YYYY-MM"}
+        assert body["error"]["fields"] == {"experience.0.start": "Add the month this started"}
+        # 3 Dec: the message names the entry and its section, not the path.
+        org = cv["experience"][0]["org"]
+        assert body["error"]["message"].startswith(f"Add the month “{org}” started, under Experience")
+
+    def test_several_blank_starts_are_all_marked_and_counted(self, api, store):
+        cv = store.cv().model_dump(by_alias=True)
+        cv["experience"] = [{**r, "start": ""} for r in cv["experience"]]
+        status, body = api("PUT", "/cv", cv)
+        assert status == 422
+        assert set(body["error"]["fields"]) == {f"experience.{i}.start" for i in range(len(cv["experience"]))}
+        if len(cv["experience"]) > 1:
+            assert f", and {len(cv['experience']) - 1} more:" in body["error"]["message"]
+
+    def test_a_project_may_stay_undated(self, api, store):
+        """4 Dec: nothing scores a project's dates, and CVs often list projects without them."""
+        cv = store.cv().model_dump(by_alias=True)
+        cv["projects"] = [{**cv["experience"][0], "id": "prj-x", "org": "EuroScout Pro", "start": "", "bullets": []}]
+        status, body = api("PUT", "/cv", cv)
+        assert status == 200, body
+        assert store_cv_projects(api)[0]["start"] == ""
 
     def test_a_real_date_saves(self, api, store):
         cv = store.cv().model_dump(by_alias=True)

@@ -24,8 +24,9 @@ import contextvars
 import hashlib
 import json
 import re
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -890,45 +891,71 @@ def discover(
         # its end, and "Search 1 of 108" then never gets near 108.
         room = getattr(serper, "max_queries", len(sending)) - getattr(serper, "sent", 0)
         shown_total = max(min(len(sending), room), 1)
-        for number, query in enumerate(sending, 1):
-            results = serper.search(query.q, gl=query.gl, hl=query.hl, page=query.page)
-            out.asked += 1
-            if results is None:
+        # 3 Dec: `SEARCHES_AT_ONCE` in flight on a client that can take it (`Serper.thread_safe`),
+        # each answer handled in the plan's order whatever order they land in — so what is queued,
+        # which copy of a duplicate is kept, and the rotation's memory never depend on timing. The
+        # cap, the day's share and the breaker are checked by the client under its lock as each
+        # query is sent; once it stops, nothing more is sent and what is in flight is drained.
+        at_once = SEARCHES_AT_ONCE if getattr(serper, "thread_safe", False) else 1
+        upcoming = iter(enumerate(sending, 1))
+        in_flight: deque[tuple[int, PlannedQuery, Future[Any]]] = deque()
+        with ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="serper") as pool:
+
+            def send_more() -> None:
+                while len(in_flight) < at_once and not getattr(serper, "stopped", None):
+                    nxt = next(upcoming, None)
+                    if nxt is None:
+                        return
+                    number, query = nxt
+                    future = pool.submit(carried(serper.search), query.q, gl=query.gl, hl=query.hl, page=query.page)
+                    in_flight.append((number, query, future))
+
+            send_more()
+            while in_flight:
+                number, query, future = in_flight.popleft()
+                results = future.result()
+                if at_once > 1:
+                    send_more()  # the next one goes out while this answer is sorted
+                out.asked += 1
+                if results is None:
+                    tell(
+                        number / len(sending),
+                        f"Search {number} of {len(sending)} · {shown(query)}: no answer",
+                        number,
+                        len(sending),
+                    )
+                    send_more()  # nothing, once the client has stopped
+                    continue
+                out.results += len(results)
+                postings = 0
+                for result in results:
+                    kind = classify(result.url, title=result.title, sites=sites)
+                    out.kinds[kind] += 1
+                    postings += kind == "posting"
+                    if kind in ("posting", "other") and hunt.is_copy(result.url, sites):
+                        # An aggregator's copy of one job: its original is looked for once the pass's
+                        # searches are sent (21 Nov). A copy it can't trace is a posting as before.
+                        copies.append((query, result, kind))
+                    elif kind == "posting":
+                        keep(query, result.url, result.title, result.snippet, result.date)
+                    elif kind == "listing" and hunter.cache(result.url):
+                        hunting.append((query, result.url))  # hunted once the pass's searches are sent
+                # Every page's count now, not only page 1's (21 Nov): tier 4 may follow a tier-1 search
+                # that rotation already sent at page 2 (`page_two_worth_asking`).
+                out.postings_by_query[page_key(query.q, query.page)] = postings
+                queue.note_postings(page_key(query.q, query.page), postings)
+                if on_asked is not None:
+                    on_asked(query, postings)  # SRCH-20's rotation: not asked again for a few days
+                out.queued += queue.push(found)
+                found.clear()
                 tell(
-                    number / len(sending), f"Search {number} of {len(sending)} · {shown(query)}: no answer", number, len(sending)
+                    min(number / shown_total, 1),
+                    f"Search {number} of {shown_total} · {shown(query)}: "
+                    f"{_count(len(results), 'result')}, {_count(postings, 'posting')}",
+                    number,
+                    shown_total,
                 )
-                if serper.stopped:
-                    break
-                continue
-            out.results += len(results)
-            postings = 0
-            for result in results:
-                kind = classify(result.url, title=result.title, sites=sites)
-                out.kinds[kind] += 1
-                postings += kind == "posting"
-                if kind in ("posting", "other") and hunt.is_copy(result.url, sites):
-                    # An aggregator's copy of one job: its original is looked for once the pass's
-                    # searches are sent (21 Nov). A copy it can't trace is a posting as before.
-                    copies.append((query, result, kind))
-                elif kind == "posting":
-                    keep(query, result.url, result.title, result.snippet, result.date)
-                elif kind == "listing" and hunter.cache(result.url):
-                    hunting.append((query, result.url))  # hunted once the pass's searches are sent
-            # Every page's count now, not only page 1's (21 Nov): tier 4 may follow a tier-1 search
-            # that rotation already sent at page 2 (`page_two_worth_asking`).
-            out.postings_by_query[page_key(query.q, query.page)] = postings
-            queue.note_postings(page_key(query.q, query.page), postings)
-            if on_asked is not None:
-                on_asked(query, postings)  # SRCH-20's rotation: not asked again for a few days
-            out.queued += queue.push(found)
-            found.clear()
-            tell(
-                min(number / shown_total, 1),
-                f"Search {number} of {shown_total} · {shown(query)}: "
-                f"{_count(len(results), 'result')}, {_count(postings, 'posting')}",
-                number,
-                shown_total,
-            )
+                send_more()
 
         _hunt_pass(
             hunter,
@@ -1122,6 +1149,11 @@ def api_lookups(total: int) -> int:
 # which lead takes a slot, and which copy of a duplicate is kept, never depends on which answered
 # first.
 LOOKUPS_AT_ONCE = 4
+# 3 Dec: a Google tier's searches, this many in flight at once on the search's one Serper client
+# (`discover`). On 2 Dec tier 2's 19 searches went one by one, ~3.1 s apart, ~80 s in all. Four,
+# like the lookups: Serper answers them in parallel, and a breaker that trips with three more in
+# flight costs at most those three — each was taken from the day's share before it was sent.
+SEARCHES_AT_ONCE = 4
 # 21 Nov: the waiting list (`wera:waiting:`, 20 Nov) is retired. Leads that passed but weren't
 # looked for are saved as previews instead (`FeedDiscovery.previews`), where the person can see
 # them and read any in full, rather than kept out of sight for a later search's lookups.

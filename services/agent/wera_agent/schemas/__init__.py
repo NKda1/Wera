@@ -32,6 +32,7 @@ from .cv import Contact, CvLine, MasterCV
 from .cv_file import CvFile, CvFileIn, CvPreview
 from .cv_insights import CvInsights, MasterCvPreview
 from .cv_profile import CvProfile
+from .cv_strength import CvReview, CvStrength
 from .jobs import FitEvidence, FitReport, FitWeights, Job, ScoredJob
 from .learning import SuggestionList
 from .pack import AnswerItem, AtsCompare, AtsReport, CoverLetter, JobAnalysis, Pack, TailoredCV, WritingReport
@@ -40,13 +41,16 @@ from .profile import SavedProfile, SearchProfile
 from .runs import ChannelSummary, Estimate, IntakeRun, PreviewReadTally, RunIds
 from .settings import Settings, SettingsPatch, SettingsResponse
 from .strategy import TargetMatrix
-from .upskills import UpskillsReport, UpskillsVersion
+from .upskills import UpskillsAiSummary, UpskillsAiSummaryState, UpskillsLine, UpskillsLineIn, UpskillsReport, UpskillsVersion
 
 # Responses describe what the web app receives; request bodies what it sends.
 RESPONSES = [
     MasterCV,
     UpskillsReport,
     UpskillsVersion,
+    UpskillsAiSummary,
+    UpskillsAiSummaryState,
+    UpskillsLine,
     SuggestionList,
     Contact,
     CvLine,
@@ -94,6 +98,8 @@ RESPONSES = [
     CvPreview,
     CvFileSaved,
     CvInsights,
+    CvStrength,
+    CvReview,
     MasterCvPreview,
     ApiErrorBody,
 ]
@@ -111,4 +117,5 @@ REQUESTS = [
     PreviewsReadIn,
     SiteReviewIn,
     SettingsPatch,
+    UpskillsLineIn,
 ]

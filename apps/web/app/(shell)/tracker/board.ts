@@ -176,7 +176,8 @@ const value = (a: ApplicationListItem, key: SortKey): string | number | undefine
     case "fit":
       return a.job.fitTotal;
     case "ats":
-      return a.coverage ?? undefined;
+      // 3 Dec: a report that counted no keywords has no coverage to rank, only an arithmetic 0.
+      return a.coverageUnmeasured ? undefined : (a.coverage ?? undefined);
     case "status":
       return PIPELINE.indexOf(a.status);
     case "applied":

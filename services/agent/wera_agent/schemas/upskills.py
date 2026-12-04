@@ -7,6 +7,8 @@ is as fresh as the last search. See `services.upskills`.
 
 from typing import Literal
 
+from pydantic import Field
+
 from .base import Model, Opt
 from .jobs import KeywordCategory
 
@@ -265,3 +267,56 @@ class UpskillsReport(Model):
 
 class UpskillsVersion(Model):
     version: str
+
+
+class UpskillsWin(Model):
+    """One of the AI summary's easiest wins (3 Dec). The model writes `action` and `where_on_cv`;
+    `uplift_pts` is always code's (`upskills.ats_uplift`), never the model's guess."""
+
+    term: str
+    status: Literal["quick_win", "missing"]  # the CV already backs it, or it doesn't yet
+    action: str  # what to add to the master CV, in a sentence
+    where_on_cv: str  # the section or line it belongs in
+    uplift_pts: float  # mean ATS coverage rise, in percentage points, across the jobs in the report
+    jobs: int  # jobs in the report asking for it
+
+
+class UpskillsAiSummary(Model):
+    """The Upskills page's AI summary (3 Dec): the easiest wins to add to the master CV and how far
+    each would lift ATS coverage. Written once per report version and kept; showing it again costs
+    nothing. Separate from `UpskillsReport.summary`, the analyst's overview."""
+
+    version: str  # the report version it was written for (`UpskillsVersion`)
+    overview: str
+    wins: list[UpskillsWin]
+    combined_uplift_pts: float  # all the wins added together, from code
+    baseline_pct: float  # the master CV's mean ATS coverage over the report's jobs today, 0–100
+    model: str
+    created_at: str
+
+
+class UpskillsAiSummaryState(Model):
+    """`GET /upskills/summary`: the kept summary for the current report, or none yet (3 Dec)."""
+
+    summary: Opt[UpskillsAiSummary] = None
+    stale: bool = False  # a summary exists, but for an older report version
+
+
+class UpskillsLineIn(Model):
+    """`POST /upskills/summary/line` (4 Dec, M7): Luna's suggested CV line for a skill the person
+    says they have. `role_id` asks for a line for that role; left out, Luna picks the likeliest."""
+
+    term: str = Field(min_length=1, max_length=80)
+    role_id: Opt[str] = Field(default=None, max_length=64)
+
+
+class UpskillsLine(Model):
+    """Luna's suggested bullet (4 Dec, M7): one line describing how the person used `term`, for the
+    role `role_id` on the master CV. A suggestion only — the page shows it editable and saves it
+    as a new bullet in the chosen role when the person presses Save. No metric, employer or tool
+    the CV doesn't already name (the validator's rule)."""
+
+    term: str
+    line: str
+    role_id: str  # one of the master CV's `experience[].id`
+    model: str

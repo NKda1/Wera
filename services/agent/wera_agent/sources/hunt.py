@@ -62,7 +62,7 @@ from ..domain.dedupe import canonical_url
 from ..errors import ApiError
 from ..http import host_of, is_denied, request
 from ..tenancy import carried
-from . import firecrawl_search, normalise
+from . import ats_tenants, firecrawl_search, normalise
 from .postings import links_from_urls, next_page, posting_links
 from .robots import USER_AGENT, Robots, refusal
 
@@ -522,10 +522,11 @@ def site_name(url: str, sites: "list[Site] | None" = None) -> str:
 
 # Employer job systems whose addresses name the employer, and where: the first label of the host
 # (`acme.wd3.myworkdayjobs.com`, `acme.teamtailor.com`) or the first part of the path
-# (`jobs.lever.co/acme/…`, `jobs.smartrecruiters.com/Acme/…`).
-_TENANT_IN_HOST = ("myworkdayjobs.com", "teamtailor.com", "recruitee.com", "personio.de", "personio.com", "bamboohr.com", "workable.com", "breezy.hr")  # fmt: skip
-_TENANT_IN_PATH = ("smartrecruiters.com", "workable.com", "greenhouse.io", "lever.co", "ashbyhq.com")
-_NOT_A_TENANT = {"www", "jobs", "careers", "apply", "boards", "job-boards", "embed", "api", "en", "uk", "us", "o", "j", "job"}
+# (`jobs.lever.co/acme/…`, `jobs.smartrecruiters.com/Acme/…`). 3 Dec: defined once in
+# `ats_tenants`, which board discovery reads too; the hunt keeps its looser, any-host reading.
+_TENANT_IN_HOST = ats_tenants.TENANT_IN_HOST
+_TENANT_IN_PATH = ats_tenants.TENANT_IN_PATH
+_NOT_A_TENANT = ats_tenants.NOT_A_TENANT
 
 
 def ats_employer(url: str) -> str | None:

@@ -253,6 +253,23 @@ class TestFindingTheOriginal:
         serper = FakeSerper({"TD Bank": [Result("https://td.wd3.myworkdayjobs.com/en-US/x/job/London/Senior-Risk-Analyst_R9", "Senior Risk Analyst", "TD Bank", None, 1)]})  # fmt: skip
         assert resource.original(self.LEAD, serper=serper, sites=[], gl="gb", hl="en", exclude=[]) is None
 
+    def test_the_title_is_quoted_in_pieces_where_sites_word_it_differently(self):
+        # 4 Dec: TwentyCi writes "Data & Machine Learning"; Adzuna wrote "Data and Machine Learning".
+        lead = feeds.Lead(url="https://www.adzuna.co.uk/jobs/land/ad/5", title="Junior Data and Machine Learning Engineer (Python) - London", company="TwentyCi", location="London", date=None, snippet="")  # fmt: skip
+        assert resource.query_for(lead, []).startswith(
+            '"Junior Data" "Machine Learning Engineer" "Python" "London" "TwentyCi" -site:'
+        )
+
+    def test_a_title_google_cut_short_is_the_lead_when_it_starts_the_leads_title(self):
+        # 4 Dec: Accenture's apprenticeship on Totaljobs, its title cut before "AI Engineer Apprenticeship 2027".
+        lead = feeds.Lead(url="https://www.adzuna.co.uk/jobs/land/ad/6", title="Manchester Career Changer Level 6 (Degree Equivalent) AI Engineer Apprenticeship 2027", company="Accenture", location="Manchester", date=None, snippet="")  # fmt: skip
+        url = "https://www.totaljobs.com/job/manchester-career-changer-level-6-degree-equivalent-ai-engineer-apprenticeship-2027/accenture-job106012345"
+        cut = FakeSerper({"Accenture": [Result(url, "Manchester Career Changer Level 6 (Degree Equivalent) ...", "Accenture, Manchester", None, 1)]})  # fmt: skip
+        hit = resource.original(lead, serper=cut, sites=[], gl="gb", hl="en", exclude=[])
+        assert hit is not None and hit.url == url
+        other = FakeSerper({"Accenture": [Result(url, "Manchester Career Changer Level 4 Data ...", "Accenture", None, 1)]})  # fmt: skip
+        assert resource.original(lead, serper=other, sites=[], gl="gb", hl="en", exclude=[]) is None
+
 
 def planned() -> list[PlannedQuery]:
     return [

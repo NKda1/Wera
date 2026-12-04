@@ -14,11 +14,13 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
     TypeDecorator,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -123,10 +125,28 @@ class SettingsRow(Base):
     data: Mapped[dict[str, Any]]
 
 
+# 4 Dec (0025): a job hidden as a near miss (`filters.NEAR_MISS`, whose text this repeats — a test
+# holds them equal), as SQL. Written out, not built with bound values, so Postgres can match it to
+# the partial index below: the Jobs screen's near-miss sample read every hidden job's JSON (~3,400
+# rows, 3.4 s) to find a handful.
+NEAR_MISS_SQL = "coalesce(data ->> 'hiddenReason', '') LIKE '%Close to your titles, but not one of them%'"
+
+
 class JobRow(Base):
     __tablename__ = "jobs"
     # Per account (M2): two accounts can find the same posting, so a job is the account's own row.
-    __table_args__ = (UniqueConstraint("user_id", "dedupe_key"),)  # REL-02, per account
+    __table_args__ = (
+        UniqueConstraint("user_id", "dedupe_key"),  # REL-02, per account
+        # 4 Dec (0025): one account's jobs of one status, newest first, read from the index.
+        Index("ix_jobs_user_status_seen", "user_id", "status", "first_seen"),
+        Index(
+            "ix_jobs_hidden_near",
+            "user_id",
+            "first_seen",
+            postgresql_where=text(f"status = 'hidden' AND {NEAR_MISS_SQL}"),
+            sqlite_where=text(f"status = 'hidden' AND {NEAR_MISS_SQL}"),
+        ),
+    )
     user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     dedupe_key: Mapped[str] = mapped_column(String(512))
@@ -359,9 +379,16 @@ class JobSignalRow(Base):
     are extracted once (`keywords.extract`, fast tier) and kept here; Upskills counts them at half
     a scored job's weight. One row per posting (`key`, the URL hash `targets.url_key` gives), so a
     posting two searches nearly matched is read once. Migration 0017.
+
+    3 Dec: one account's (migration 0024). A near miss is chosen by that account's CV similarity
+    from that account's searches and hidden jobs, and `job_id` names that account's job, so the
+    table was never a shared cache: without `user_id` every account's Upskills, title suggestions
+    and analyst vocabulary read every other account's near misses. Keyed (user_id, key), so two
+    accounts nearly matching one posting each keep their own row.
     """
 
     __tablename__ = "job_signals"
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     url: Mapped[str | None] = mapped_column(_Text)
     # The saved job it was read from, when it was one; None for an API lead.

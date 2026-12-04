@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Coverage, KeywordCategory, MasterCV, NextMove, SkillDemand, Upskill, UpskillsReport } from "./types";
+import type { Coverage, KeywordCategory, MasterCV, NextMove, QuickWin, SkillDemand, Upskill, UpskillsReport } from "./types";
 import {
   STATUSES,
   askCounts,
@@ -18,13 +18,19 @@ import {
   parseFilters,
   pickView,
   rankMoves,
+  rankWins,
   rescoreNote,
   scope,
   shareOf,
   toggleMissingOnly,
   toggleQuickWins,
+  WINS_SHOWN,
+  winsInView,
+  winsToAdd,
   weighted,
+  withLine,
   withSkill,
+  withSkills,
 } from "./upskills";
 
 const cov = (o: Partial<Coverage> = {}): Coverage => ({ covered: 0, quickWins: 0, missing: 0, nearCovered: 0, nearQuickWins: 0, nearMissing: 0, ...o });
@@ -302,5 +308,52 @@ describe("Add to my skills", () => {
     expect(rescoreNote(12, 5)).toMatch(/Today's limit allows 5 more; the rest wait\./);
     expect(rescoreNote(3, 0)).toMatch(/used up, so they wait for tomorrow/);
     expect(rescoreNote(1, null)).toMatch(/about 1 job you're acting on\. The rest/);
+  });
+});
+
+describe("adding several skills, and a line (4 Dec, M7)", () => {
+  const role = (id: string, n: number) => ({ id, title: `Role ${id}`, org: "Org", start: "2024-01", end: "present", bullets: Array.from({ length: n }, (_, i) => ({ id: `${id}-0${i + 1}`, text: `Line ${i + 1}`, tags: [] })) });
+  const cv = { version: 3, skills: [{ name: "Python" }], experience: [role("exp-a", 1), role("exp-b", 2)] } as unknown as MasterCV;
+  const nextId = (r: { id: string; bullets: unknown[] }) => `${r.id}-0${r.bullets.length + 1}`;
+
+  it("adds each new skill once, in order, and gives the same CV back when none is new", () => {
+    expect(withSkills(cv, ["SQL", "python", "Excel", "sql"]).skills).toEqual([{ name: "Python" }, { name: "SQL" }, { name: "Excel" }]);
+    expect(withSkills(cv, ["Python", " "])).toBe(cv);
+  });
+
+  it("appends the line to the chosen role only, with the editor's next id", () => {
+    const next = withLine(cv, "exp-b", "  Built dashboards in Tableau. ", nextId);
+    expect(next.experience[1].bullets.at(-1)).toEqual({ id: "exp-b-03", text: "Built dashboards in Tableau.", tags: [] });
+    expect(next.experience[0]).toBe(cv.experience[0]);
+    expect(cv.experience[1].bullets).toHaveLength(2); // the CV it was given is untouched
+  });
+
+  it("changes nothing for a blank line or a role the CV no longer has", () => {
+    expect(withLine(cv, "exp-b", "  ", nextId)).toBe(cv);
+    expect(withLine(cv, "exp-gone", "A line.", nextId)).toBe(cv);
+  });
+});
+
+describe("compact quick wins (4 Dec, M11)", () => {
+  const win = (term: string, importance: number, o: Partial<QuickWin> = {}) =>
+    ({ term, jobs: 2, share: 0.1, line: "", nearMisses: 0, importance, merged: [], inSkills: false, ...o }) as QuickWin;
+  const wins = ["A", "B", "C", "D", "E", "F", "G", "H"].map((t, i) => win(t, 10 - i));
+
+  it("ranks by importance, then jobs, keeping the agent's order on a tie", () => {
+    expect(rankWins([win("x", 1), win("y", 3), win("z", 1, { jobs: 5 })]).map((w) => w.term)).toEqual(["y", "z", "x"]);
+  });
+
+  it("shows six, the rest on Show all, and all of them when a chart points past the six", () => {
+    expect(WINS_SHOWN).toBe(6);
+    const top = winsInView(wins, false);
+    expect(top.shown.map((w) => w.term)).toEqual(["A", "B", "C", "D", "E", "F"]);
+    expect([top.more, top.total]).toEqual([2, 8]);
+    expect(winsInView(wins, true).shown).toHaveLength(8);
+    expect(winsInView(wins, false, WINS_SHOWN, "H").shown).toHaveLength(8);
+    expect(winsInView(wins, false, WINS_SHOWN, "B").shown).toHaveLength(6);
+  });
+
+  it("Add all takes the wins neither listed nor added on the page", () => {
+    expect(winsToAdd([win("A", 1), win("B", 2, { inSkills: true }), win("C", 3)], new Set(["A"]))).toEqual(["C"]);
   });
 });

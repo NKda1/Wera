@@ -1,39 +1,82 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 import { agent } from "@/lib/server/agent";
-import { onboarded } from "@/lib/server/onboarding";
+import { ApiError } from "@/lib/server/http";
+import type { SuggestionList } from "@/lib/types";
+import { NoticeToast } from "@/lib/ui/NoticeToast";
 import { JobsScreen } from "./_components/JobsScreen";
+import { LearningCard } from "./_components/LearningCard";
 
 export const metadata: Metadata = { title: "Today's shortlist" };
 
-export default async function JobsPage({ searchParams }: { searchParams: Promise<{ show?: string }> }) {
-  // A new account sets up its CV and profile first (onboarding, 30 Nov).
-  if (!(await onboarded())) redirect("/onboarding");
+/** A promise the page starts but may never read (a redirect to onboarding, or a section that
+ *  streams): its failure must not become an unhandled rejection. Reading it still throws. */
+function started<T>(p: Promise<T>): Promise<T> {
+  p.catch(() => {});
+  return p;
+}
+
+/**
+ * A new account sets up its CV and profile first (onboarding, 30 Nov). 4 Dec (M4): the same answer
+ * as `onboarded()`, read from the CV and profile this page loads anyway. `onboarded()` fetched them
+ * one after the other and the page then fetched them again, so three round trips ran in series
+ * before the shortlist; now there is one. The CV is still checked first, as there.
+ */
+async function seeded(cv: Promise<unknown>, profile: Promise<unknown>): Promise<boolean> {
+  for (const result of await Promise.allSettled([cv, profile])) {
+    if (result.status === "fulfilled") continue;
+    if (result.reason instanceof ApiError && result.reason.code === "NOT_SEEDED") return false;
+    throw result.reason;
+  }
+  return true;
+}
+
+export default async function JobsPage({ searchParams }: { searchParams: Promise<{ show?: string; notice?: string }> }) {
   // LIFE-03: `?show=possibly-closed` lists the jobs nothing has shown open for a week.
-  const possiblyClosedOnly = (await searchParams).show === "possibly-closed";
-  const [list, meta, profile, sites, places, cv, suggestions] = await Promise.all([
-    agent.jobList("new", possiblyClosedOnly ? "only" : undefined),
-    agent.shortlistMeta(),
-    agent.getProfile(),
-    agent.sites(),
-    agent.places(),
-    agent.getCv(),
-    // MATCH-13. Optional: the shortlist doesn't wait on, or fail for, what WERA learned.
-    agent.learningSuggestions().catch(() => undefined),
-  ]);
+  const { show, notice } = await searchParams;
+  const possiblyClosedOnly = show === "possibly-closed";
+  // 4 Dec (M4): every call starts now, together. The job list, its meta, the profile and the CV are
+  // the first paint, and the page waits for those. The boards and places (only the profile's edit
+  // dialogs and the Search dialog need them) and what WERA learned stream in behind it.
+  const cv = started(agent.getCv());
+  const profile = started(agent.getProfile());
+  const list = started(agent.jobList("new", possiblyClosedOnly ? "only" : undefined));
+  const meta = started(agent.shortlistMeta());
+  const sites = started(agent.sites());
+  const places = started(agent.places());
+  // MATCH-13. Optional: the shortlist doesn't wait on, or fail for, what WERA learned.
+  const suggestions = agent.learningSuggestions().catch(() => undefined);
+
+  if (!(await seeded(cv, profile))) redirect("/onboarding");
+  const [jobList, shortlistMeta, searchProfile, masterCv] = await Promise.all([list, meta, profile, cv]);
   const today = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long" }).format(new Date());
+  // `?notice=password` after a new password is saved (3 Dec).
   return (
-    <JobsScreen
-      jobs={list.items}
-      meta={meta}
-      profile={profile}
-      sites={sites}
-      places={places}
-      cvVersion={cv.version}
-      today={today}
-      possiblyClosed={list.possiblyClosed}
-      showingPossiblyClosed={possiblyClosedOnly}
-      suggestions={suggestions}
-    />
+    <>
+      <NoticeToast notice={notice} />
+      <JobsScreen
+        jobs={jobList.items}
+        meta={shortlistMeta}
+        profile={searchProfile}
+        sites={sites}
+        places={places}
+        cvVersion={masterCv.version}
+        today={today}
+        possiblyClosed={jobList.possiblyClosed}
+        showingPossiblyClosed={possiblyClosedOnly}
+        learning={
+          <Suspense fallback={null}>
+            <Learning suggestions={suggestions} />
+          </Suspense>
+        }
+      />
+    </>
   );
+}
+
+/** MATCH-13's card, once the suggestions arrive. Nothing while they're on their way, or if they fail. */
+async function Learning({ suggestions }: { suggestions: Promise<SuggestionList | undefined> }) {
+  const list = await suggestions;
+  return list ? <LearningCard suggestions={list} /> : null;
 }

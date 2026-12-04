@@ -41,6 +41,10 @@ def empty_analytics(conn: Connection) -> None:
         conn.exec_driver_sql(f'drop {"view" if kind == "VIEW" else "table"} if exists analytics."{name}" cascade')
     conn.exec_driver_sql("drop function if exists analytics.ts(text)")
     conn.exec_driver_sql("drop function if exists analytics.num(text)")
+    # 3 Dec: and the views beside the app's tables (0022's `provider_spend_daily` reads `llm_calls`),
+    # which stood in the way of `drop_all` in the same way. The migrations make them again.
+    for (name,) in conn.exec_driver_sql("select table_name from information_schema.views where table_schema = 'public'").all():
+        conn.exec_driver_sql(f'drop view if exists public."{name}" cascade')
 
 
 def upgrade(url: str | None = None) -> None:

@@ -1,7 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 import { proxy } from "./proxy";
+
+// A signed-in request needs a session `getClaims` will accept, and a real one needs a signed token.
+// `session.signedIn` swaps in claims for those tests (3 Dec); otherwise the real client answers.
+const session = vi.hoisted(() => ({ signedIn: false }));
+vi.mock("@supabase/ssr", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@supabase/ssr")>();
+  return {
+    ...actual,
+    createServerClient: ((...args: Parameters<typeof actual.createServerClient>) => {
+      const client = actual.createServerClient(...args);
+      if (session.signedIn) client.auth.getClaims = (async () => ({ data: { claims: { sub: "user-1" } }, error: null })) as never;
+      return client;
+    }) as typeof actual.createServerClient,
+  };
+});
 
 // Hosted sign-in (Phase 3, M2): with no session, a page sends the person to sign in and an API call
 // gets a 401. Self-hosted, the proxy does nothing. The Supabase project here is a stand-in: with no
@@ -20,6 +35,7 @@ describe("the proxy", () => {
     for (const key of [...Object.keys(HOSTED), "WERA_HOSTED"]) saved[key] = process.env[key];
   });
   afterEach(() => {
+    session.signedIn = false;
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -55,5 +71,45 @@ describe("the proxy", () => {
       const response = await proxy(request(path));
       expect(response.headers.get("location")).toBeNull();
     }
+  });
+
+  it("lets a signed-out visitor see the landing page, and only that exact path", async () => {
+    Object.assign(process.env, HOSTED);
+    const landing = await proxy(request("/"));
+    expect(landing.status).toBe(200);
+    expect(landing.headers.get("location")).toBeNull();
+    for (const path of ["/anything", "/jobs", "/loginx", "/auth"]) {
+      const response = await proxy(request(path));
+      expect(response.status).toBe(307);
+      expect(new URL(response.headers.get("location") ?? "").pathname).toBe("/login");
+    }
+  });
+
+  it("still sends a signed-out /jobs to sign in and answers a signed-out API call with 401", async () => {
+    Object.assign(process.env, HOSTED);
+    const jobs = await proxy(request("/jobs"));
+    expect(jobs.status).toBe(307);
+    expect(jobs.headers.get("location")).toBe("http://localhost:3000/login?next=%2Fjobs");
+    const api = await proxy(request("/api/x"));
+    expect(api.status).toBe(401);
+    expect(await api.json()).toMatchObject({ error: { code: "SIGN_IN_REQUIRED" } });
+  });
+
+  it("tells the browser not to keep a signed-in page, so Back after signing out can't show it", async () => {
+    Object.assign(process.env, HOSTED);
+    session.signedIn = true;
+    for (const path of ["/jobs", "/", "/review/app-1"]) {
+      const response = await proxy(request(path));
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+    }
+  });
+
+  it("leaves a signed-in API call's caching to its route", async () => {
+    Object.assign(process.env, HOSTED);
+    session.signedIn = true;
+    const response = await proxy(request("/api/jobs"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBeNull();
   });
 });

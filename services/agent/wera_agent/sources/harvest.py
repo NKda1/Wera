@@ -34,6 +34,7 @@ import contextlib
 import dataclasses
 import queue as queues
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -88,6 +89,11 @@ class HarvestOutcome:
     # Why each refused posting was refused.
     rejected: Counter = field(default_factory=Counter)
     put_back: int = 0
+    # Where the round's time went, in ms (3 Dec, timing only): `wall` is the round; the rest are
+    # summed over its readers — `gate` (robots.txt and the rules), `api` (a job API's details call),
+    # `page` (the free rungs' own fetches), `render` (the browser lane, waiting for it included),
+    # `parse` (the fast model reading a page), `firecrawl` (a paid scrape).
+    took: Counter = field(default_factory=Counter)
 
 
 def harvest(
@@ -115,6 +121,7 @@ def harvest(
     began, so three paid reads at once can pass a cap by two pages at most — as three scoring
     workers can pass the weekly budget by two calls. `fetch_html` must be safe to call from any
     thread (a `BrowserLane`'s is)."""
+    round_started = time.perf_counter()
     rules = robots or Robots()
     declined = {s.domain.lower().removeprefix("www.") for s in sites if s.declined_on is not None}
     out = HarvestOutcome()
@@ -122,20 +129,41 @@ def harvest(
     lock = threading.Lock()
 
     def read(target: Target) -> tuple[str | None, dict[str, Any] | None, str]:
+        spent: Counter = Counter()  # this read's ms by step (3 Dec, timing only)
+        started = time.perf_counter()
         reason = _gate(target, rules, declined, sites)
+        spent["gate"] += _ms_since(started)
         if reason is not None:
+            with lock:
+                out.took.update(spent)
             return reason, None, ""
         if on_read is not None:
             on_read(target)
         if target.source == "feed":
+            started = time.perf_counter()
             card, how = _from_feed(target, redis)
+            spent["api"] += _ms_since(started)
+            with lock:
+                out.took.update(spent)
             return None, card, how
         with lock:
             mine = dataclasses.replace(spend, errors=[])
         before = dataclasses.replace(mine)
-        card = scrape_card(target.url, CARD_SCHEMA, mine, caps, cache=cache, fetch_html=fetch_html, parse=parse)
+        started = time.perf_counter()
+        card = scrape_card(
+            target.url,
+            CARD_SCHEMA,
+            mine,
+            caps,
+            cache=cache,
+            fetch_html=_timed(fetch_html, spent, "render"),
+            parse=_timed(parse, spent, "parse"),
+        )
+        rest = _ms_since(started) - spent["render"] - spent["parse"]
+        spent["firecrawl" if mine.last_how == "firecrawl" else "page"] += max(rest, 0)
         with lock:
             _add(spend, mine, before)
+            out.took.update(spent)
         return None, card, mine.last_how
 
     workers = max(1, min(readers if readers is not None else _readers(), len(targets)))
@@ -165,6 +193,7 @@ def harvest(
 
     if unread and queue is not None:
         out.put_back = queue.put_back(unread)
+    out.took["wall"] += _ms_since(round_started)
     logfire.info(
         "Harvested {read} posting(s): {accepted} accepted",
         read=len(targets),
@@ -173,6 +202,26 @@ def harvest(
         rejected=dict(out.rejected),
     )
     return out
+
+
+def _ms_since(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)
+
+
+def _timed(call: Callable[[str], Any] | None, into: Counter, step: str) -> Callable[[str], Any] | None:
+    """`call`, adding the ms each call takes to `into[step]` (3 Dec, timing only). None stays None,
+    so a rung that is off is still off."""
+    if call is None:
+        return None
+
+    def timed(arg: str) -> Any:
+        started = time.perf_counter()
+        try:
+            return call(arg)
+        finally:
+            into[step] += _ms_since(started)
+
+    return timed
 
 
 def _readers() -> int:
@@ -306,7 +355,10 @@ def _checked(card: dict[str, Any], target: Target, now: int) -> tuple[Job | None
         return None, "description too short"
     if is_closed_page(job.title, description):
         return None, "closed"
-    if job.posted_at:
+    # 4 Dec: a job API's lead found where the employer posted it (`via`) is live by the API's own
+    # date, already checked (SRCH-24). The employer's page often keeps the date it first went up —
+    # AJ Bell's "Software Engineer (GenAI)", listed by Adzuna that day, was refused as 21 days old.
+    if job.posted_at and not (target.via and target.source == "open"):
         try:
             age = now - parse_ms(job.posted_at)
         except (ValueError, TypeError):

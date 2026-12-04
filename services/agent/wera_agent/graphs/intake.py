@@ -16,10 +16,13 @@ to wait for a model call they no longer want.
 """
 
 import contextvars
+import functools
 import threading
 import time
 from collections import Counter
+from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -44,6 +47,7 @@ from ..schemas.jobs import Job
 from ..schemas.llm_outputs import JobCardList
 from ..schemas.profile import SearchProfile
 from ..services import companies as watchlist
+from ..services import company_import
 from ..settings import get_settings
 from ..sources import (
     ats_discovery,
@@ -182,6 +186,14 @@ def run_discovery(profile: SearchProfile, now: int) -> tuple[ats_discovery.Disco
     with transaction() as session:
         watchlist.upsert_found(session, found, titles=titles, countries=profile.countries, today=today)
         watchlist.add_watches(session, found, cap=file.max_companies, source=watchlist.SOURCE_DISCOVERY, today=today)
+    # 3 Dec: and the boards saved jobs link to. A Teamtailor or Workable job found by a Google search
+    # names its board in the apply link; confirming it here (free feed fetches, at most
+    # `JOB_URL_LIMIT` a pass) puts it on the daily watchlist without a paid search for it.
+    try:
+        company_import.adopt_saved(today=today, redis=ats_feeds.shared_redis())
+    except Exception as exc:  # noqa: BLE001 — the searched boards are kept even when these aren't
+        logfire.exception("Adopting boards from saved jobs failed")
+        outcome.errors.append(f"Couldn't add boards from saved jobs ({type(exc).__name__}).")
     # Its own transaction: the model call is slow, and must not hold the boards' write open.
     try:
         with transaction() as session:
@@ -620,6 +632,124 @@ class Judged:
     unscored: int = 0
     # 23 Nov: hidden by the filters before any score (MATCH-01), for the bulk preview read's tally.
     hidden: int = 0
+    # 3 Dec, timing only: ms by step — `setup` (CV, profile, settings), `rules` (the free filters),
+    # `save` (`upsert_jobs`), `pool` (what waits for a score, and the day's allowance), `prefilter`
+    # (the embedding ranking, and the commit), `scoring`, `after` (fit bar, and analytics outside a
+    # pass), `waited` (the feeds' wait for the board search, only with something to score).
+    took: Counter = field(default_factory=Counter)
+
+
+@dataclass
+class _Pass:
+    """What one top-level pass — `run`, `rescore`, `find_more` — shares across its `judge` calls (3 Dec).
+
+    A board search judges every harvest round, and the feeds judge once beside it, so one pass is
+    many `judge` calls. Three things belong to the pass rather than to any one of them:
+
+    * **`probed`**: a `fit.score` call has answered this pass. The one-job probe (a refused key or
+      a spent budget is the same for every job, so it is learned from one call) is needed once a
+      pass, not once a round: on 2 Dec every batch waited a whole score alone before the rest.
+    * **`scored`**: something was scored, so `analytics.fit_totals` is refreshed once, as the pass
+      ends (OBS-03). It was refreshed after every round, 7–9 s each, 45–55 s of a search.
+    * **`saving`**: the feeds now save their jobs while the board search is still running (`run`),
+      and `Store.upsert_jobs` reads what is saved and then inserts what isn't. Two at once could
+      both find a job missing and save it twice, so a pass's saves take turns.
+    * **`saved`**: what the pass has saved so far, by NORM-05's key, the apply link and employer.
+      A job one channel found and another saved earlier in the pass is the same job (T-06): it is
+      saved under the earlier one's id, so it is one row with both sources, new once. That used to
+      come from merging every channel's finds before any were saved (`dedupe.collapse`), which the
+      feeds' save beside the board search can no longer wait for.
+
+    Outside a pass (`judge` called on its own, as the preview reads and the tests do) each call
+    probes, refreshes and saves for itself, as before.
+    """
+
+    probed: bool = False
+    scored: bool = False
+    saving: Any = field(default_factory=threading.RLock)  # a `threading.RLock`
+    saved_by_key: dict[str, Job] = field(default_factory=dict)
+    saved_by_employer: dict[str, list[Job]] = field(default_factory=dict)
+
+    def same_as_saved(self, jobs: list[Job]) -> list[Job]:
+        """`jobs`, each one this pass already saved under another id given that id (`saved`, 3 Dec).
+
+        `dedupe.collapse`'s two rules — the same key, or a near duplicate (NORM-06) — plus the same
+        apply link, which a board's copy and the employer's own feed share under different keys.
+        Called inside `saving`, so nothing is saved between the look and the save."""
+        out: list[Job] = []
+        for job in jobs:
+            prior = next((self.saved_by_key[k] for k in _keys_of(job) if k in self.saved_by_key), None)
+            if prior is None:
+                bucket = self.saved_by_employer.get(dedupe.employer_key(job.company, job.title), [])
+                prior = next((p for p in bucket if dedupe.is_near_duplicate(p, job)), None)
+            out.append(job if prior is None or prior.id == job.id else job.model_copy(update={"id": prior.id}))
+        return out
+
+    def remember(self, saved: list[Job]) -> None:
+        """What a save stored (`Store.upsert_jobs`' jobs, under the ids they were stored as)."""
+        for job in saved:
+            for key in _keys_of(job):
+                self.saved_by_key.setdefault(key, job)
+            self.saved_by_employer.setdefault(dedupe.employer_key(job.company, job.title), []).append(job)
+
+
+def _keys_of(job: Job) -> list[str]:
+    """A job's NORM-05 keys: its own, the one its fields make now, and its apply link's."""
+    canonical = dedupe.canonical_url(job.apply_url)
+    keys = [job.dedupe_key, dedupe.key_for(job), f"url:{canonical}" if canonical else ""]
+    return list(dict.fromkeys(k for k in keys if k))
+
+
+_PASS: contextvars.ContextVar[_Pass | None] = contextvars.ContextVar("intake_pass", default=None)
+
+
+@contextmanager
+def _one_pass() -> Iterator[_Pass]:
+    """The pass `judge` calls inside this block share (`_Pass`); a nested one joins the outer one.
+
+    Threads started with this context (the feeds' side pass, `carried` scoring) join it too: they
+    copy the context, and the `_Pass` in it is the same object."""
+    current = _PASS.get()
+    if current is not None:
+        yield current
+        return
+    this = _Pass()
+    token = _PASS.set(this)
+    try:
+        yield this
+    finally:
+        _PASS.reset(token)
+        if this.scored:
+            from ..services import analytics
+
+            # OBS-03, once a pass (3 Dec): the new totals, for anyone reading `analytics`. In a
+            # `finally`, so scores committed before a cancellation or a failure still reach it.
+            analytics.refresh_quietly()
+
+
+def _as_one_pass[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """`fn` as one pass (`_one_pass`): `run`, `rescore` and `find_more` are each one (3 Dec)."""
+
+    @functools.wraps(fn)
+    def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
+        with _one_pass():
+            return fn(*args, **kwargs)
+
+    return wrapped
+
+
+def saving() -> AbstractContextManager[object]:
+    """Held while a pass saves jobs (`_Pass.saving`, 3 Dec), committed inside it. Nothing outside a pass."""
+    current = _PASS.get()
+    return current.saving if current is not None else nullcontext()
+
+
+def _ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)
+
+
+def _s(ms: int) -> str:
+    return f"{ms / 1000:.1f} s"
 
 
 def judge(
@@ -633,8 +763,14 @@ def judge(
     only_these: bool = False,
     scope: str = "board",
     asked: bool = False,
+    log_steps: bool = False,
+    before_scoring: Callable[[], None] | None = None,
 ) -> Judged:
     """Filter, save, pre-filter, score, rank — in that order, and the order matters.
+
+    **`log_steps`** (3 Dec, timing only): each step's time goes into the run's log as well as
+    `Judged.took`. The shared pass asks for it; the search pipeline, which judges every round, adds
+    its rounds up into one line instead, so they don't push its own steps out of the log.
 
     The filters run first because they are free (MATCH-01). The jobs are **saved next**, before
     anything is scored: a fit report belongs to a job, so the job has to exist first, and it
@@ -664,6 +800,12 @@ def judge(
     re-running skips jobs that already have a valid fit report (SCH-02, COST-04), so a partially
     scored run is exactly what the next one expects. That is also what makes batching safe: a
     batch is just a pass that stopped early, which the pool already knew how to represent.
+
+    **`before_scoring`** (3 Dec) is called, and waited for, only when there is something to score:
+    the feeds' pass waits there for the board search (`run`). What waits for a score, and the day's
+    allowance, are read again after it, so a job the board search scored meanwhile isn't scored
+    twice and the allowance it spent isn't handed out again (MATCH-05). On 2 Dec the feeds waited
+    seven minutes before their filters, then had nothing to score.
     """
     from ..db import state
     from ..services.store import Store
@@ -675,16 +817,13 @@ def judge(
     # one — against 15 boards carrying 3,913 vacancies the filters alone are seconds, and the
     # pre-filter embeds every survivor locally — so it gets its own named stage rather than
     # looking like the first job taking an unexplained minute to score.
-    report(
-        runs,
-        phase="filtering",
-        progress=progress_from,
-        detail=f"Checking {len(jobs)} found against your profile's filters"
-        if jobs
-        else "Checking the shortlist for jobs still to score",
+    checking = (
+        f"Checking {len(jobs)} found against your profile's filters" if jobs else "Checking the shortlist for jobs still to score"
     )
+    report(runs, phase="filtering", progress=progress_from, detail=checking)
 
-    # Everything that is free, in one transaction: filter, store, pre-filter.
+    # Everything that is free: filter, store, pre-filter.
+    step = time.monotonic()
     with transaction() as session:
         store = Store(session, now)
         cv = store.cv()
@@ -693,62 +832,154 @@ def judge(
         weights = store.weights()
         model = saved["models"]["scoring"]
         demo_mode = get_settings().wera_demo_mode
+        out.took["setup"] += _ms(step)
 
+        step = time.monotonic()
         kept, hidden = filters.apply(jobs, profile, now, places=not asked)  # MATCH-01, before any model call
+        out.took["rules"] += _ms(step)
         out.hidden = len(hidden)
-        saved_jobs, out.new_ids = store.upsert_jobs([*kept, *hidden], run_ids=runs)
-        out.visible_new = out.new_ids & {j.id for j in saved_jobs[: len(kept)]}
-        # Everything still waiting for a score, not just what this run turned up. A board search
-        # skips URLs it already knows (SRCH-05), so a job left unscored by yesterday's cap was
-        # never found again and so never scored — and a CV change invalidates every stored score
-        # at once with nothing to recompute them. Both are the same omission, fixed in one place.
-        #
-        # Read from the database rather than unioned with `saved_jobs`, which is both simpler and
-        # more correct: `upsert_jobs` has already written this run's finds, so these rows *are*
-        # the merged jobs, and asking with `cached_evidence`'s own predicate means a re-sighting
-        # whose score is still valid can't take a slot under the day's cap from one that has none.
-        # `scope="review"` (18 Nov): after a CV edit, the jobs the person is acting on go first.
-        scoreable = store.jobs_needing_score(cv_version=cv.version, model=model, scope=scope)
-        if only_these:
-            mine = [j.id for j in saved_jobs[: len(kept)]]
-            waiting = {j.id: j for j in scoreable}
-            scoreable = [waiting[i] for i in dict.fromkeys(mine) if i in waiting]
-        cfg = wera()
-        # MATCH-05's 24-hour ceiling, minus what that window has already spent. Counted here rather
-        # than left to the batch arithmetic, because batching hands the cap out in instalments and
-        # three "score more" clicks must not add up to more than one old run was allowed. None when
-        # the person switched the limit off in Settings; the weekly budget still stops a call.
-        allowance = store.score_allowance()
-        per_run = cfg.scored_per_run if allowance is not None else cfg.surface.max
-        take = limit if limit is not None else per_run
-        if allowance is not None:
-            take = min(take, allowance)
-        # Ranked over the *whole* pool, then sliced. Ranking only the slice would mean each batch
-        # was the best of an arbitrary subset rather than the best of what's left.
-        ranked = (
-            scoreable if only_these else prefilter.shortlist(scoreable, cv, demo_mode=demo_mode, top_n=max(len(scoreable), 1))
+    # The save in a transaction of its own, committed inside the pass's turn (`saving`, 3 Dec): the
+    # feeds save beside the board search now, and each has to see what the other saved. It was one
+    # transaction with the filters and the pre-filter; saved first and committed, the jobs stay on
+    # the list even if what follows fails, which is what saving before scoring was for.
+    step = time.monotonic()
+    saved_jobs: list[Job] = []
+    if kept or hidden:
+        this_pass = _PASS.get()
+        with saving():
+            with transaction() as session:
+                if this_pass is not None:
+                    # T-06 across a pass's saves (`_Pass.saved`, 3 Dec): a job another channel saved
+                    # earlier in the pass is merged into it, not saved again.
+                    kept, hidden = this_pass.same_as_saved(kept), this_pass.same_as_saved(hidden)
+                saved_jobs, out.new_ids = Store(session, now).upsert_jobs([*kept, *hidden], run_ids=runs)
+            if this_pass is not None:
+                this_pass.remember(saved_jobs)  # once committed, and still in turn
+    out.took["save"] += _ms(step)
+    out.visible_new = out.new_ids & {j.id for j in saved_jobs[: len(kept)]}
+    if log_steps:
+        took = out.took
+        report(
+            runs,
+            phase="filtering",
+            progress=progress_from,
+            detail=checking,
+            note=f"Filters: {len(jobs)} checked, {len(kept)} kept, {out.hidden} hidden in {_s(took['rules'])} "
+            f"(CV and profile read in {_s(took['setup'])})",
+            took_ms=took["setup"] + took["rules"],
         )
-        chosen = ranked[:take]
-        out.pool = max(len(scoreable) - len(chosen), 0)
-        if scoreable and not chosen and allowance == 0:
-            out.errors.append(("DAILY_CAP", store.score_cap_message()))
+        report(
+            runs,
+            phase="filtering",
+            progress=progress_from,
+            detail=checking,
+            note=f"Saved {len(saved_jobs)} job(s), {len(out.new_ids)} new, in {_s(took['save'])}",
+            took_ms=took["save"],
+        )
+    cfg = wera()
+
+    def choose() -> tuple[list[Job], list[Job], int | None]:
+        """What waits for a score, ranked, and this pass's slice of it under the day's allowance:
+        `(waiting, chosen, allowance)`. Read again after `before_scoring` (3 Dec)."""
+        with transaction() as session:
+            store = Store(session, now)
+            # Everything still waiting for a score, not just what this run turned up. A board search
+            # skips URLs it already knows (SRCH-05), so a job left unscored by yesterday's cap was
+            # never found again and so never scored — and a CV change invalidates every stored score
+            # at once with nothing to recompute them. Both are the same omission, fixed in one place.
+            #
+            # Read from the database rather than unioned with `saved_jobs`, which is both simpler and
+            # more correct: `upsert_jobs` has already written this run's finds, so these rows *are*
+            # the merged jobs, and asking with `cached_evidence`'s own predicate means a re-sighting
+            # whose score is still valid can't take a slot under the day's cap from one that has none.
+            # `scope="review"` (18 Nov): after a CV edit, the jobs the person is acting on go first.
+            step = time.monotonic()
+            scoreable = store.jobs_needing_score(cv_version=cv.version, model=model, scope=scope)
+            if only_these:
+                mine = [j.id for j in saved_jobs[: len(kept)]]
+                waiting = {j.id: j for j in scoreable}
+                scoreable = [waiting[i] for i in dict.fromkeys(mine) if i in waiting]
+            # MATCH-05's 24-hour ceiling, minus what that window has already spent. Counted here rather
+            # than left to the batch arithmetic, because batching hands the cap out in instalments and
+            # three "score more" clicks must not add up to more than one old run was allowed. None when
+            # the person switched the limit off in Settings; the weekly budget still stops a call.
+            allowance = store.score_allowance()
+            per_run = cfg.scored_per_run if allowance is not None else cfg.surface.max
+            take = limit if limit is not None else per_run
+            if allowance is not None:
+                take = min(take, allowance)
+            out.took["pool"] += _ms(step)
+            step = time.monotonic()
+            # Ranked over the *whole* pool, then sliced. Ranking only the slice would mean each batch
+            # was the best of an arbitrary subset rather than the best of what's left. A second
+            # ranking (after `before_scoring`) reads its embeddings from the cache (`embed_cached`).
+            ranked = (
+                scoreable if only_these else prefilter.shortlist(scoreable, cv, demo_mode=demo_mode, top_n=max(len(scoreable), 1))
+            )
+        out.took["prefilter"] += _ms(step)  # 3 Dec, timing only: the ranking, and the commit
+        return scoreable, ranked[:take], allowance
+
+    scoreable, chosen, allowance = choose()
+    if chosen and before_scoring is not None:
+        # 3 Dec: only now, with something to score, does the pass wait (the feeds, for the board
+        # search). Then the pool and the allowance again: the board search may have scored some of
+        # these, and spent some of the day's allowance, while this pass filtered and saved.
+        step = time.monotonic()
+        before_scoring()
+        out.took["waited"] += _ms(step)
+        if log_steps and out.took["waited"] >= 1000:
+            report(
+                runs,
+                phase="filtering",
+                progress=progress_from,
+                detail=checking,
+                note=f"Waited {_s(out.took['waited'])} for the board search before scoring: its jobs are scored "
+                "first, and the day's scoring allowance is read after them",
+                took_ms=out.took["waited"],
+            )
+        scoreable, chosen, allowance = choose()
+    out.pool = max(len(scoreable) - len(chosen), 0)
+    if scoreable and not chosen and allowance == 0:
+        with transaction() as session:
+            out.errors.append(("DAILY_CAP", Store(session, now).score_cap_message()))
+    if log_steps:
+        took = out.took
+        report(
+            runs,
+            phase="filtering",
+            progress=progress_from,
+            detail=checking,
+            note=f"Pre-filter: {len(scoreable)} waiting for a score (read in {_s(took['pool'])}), ranked in "
+            f"{_s(took['prefilter'])}, {len(chosen)} to score",
+            took_ms=took["pool"] + took["prefilter"],
+        )
 
     scored: list[tuple[Job, Any]] = []
-
-    def score_one(job: Job) -> tuple[Any, bool, str | None]:
-        with transaction() as session:
-            _check_cancelled(session, list(runs.values()))
-            return fit.evidence_for(session, job, cv, model=model, now=now)
 
     # A few at once (`scoring_workers`): each job is its own transaction and its own model call,
     # so nothing is shared but the run's progress, which is reported from this thread only.
     workers = 1 if engine().dialect.name == "sqlite" else max(1, cfg.scoring_workers)
+    # 3 Dec: a job's `keywords.extract` runs beside its `fit.score` when a slot is free
+    # (`fit.CALL_SLOTS`). Each call holds a database connection while it waits on the model, so the
+    # batch's calls share `workers` slots: as many connections as before, never twice as many.
+    slots = threading.BoundedSemaphore(workers) if workers > 1 else None
+    this_pass = _PASS.get()  # 3 Dec: what this call shares with the rest of its pass (`_Pass`)
+
+    def score_one(job: Job) -> tuple[Any, bool, str | None]:
+        with slots if slots is not None else nullcontext():
+            # Set inside `carried`'s own copy of the context, so it lasts for this job only.
+            fit.CALL_SLOTS.set(slots)
+            with transaction() as session:
+                _check_cancelled(session, list(runs.values()))
+                return fit.evidence_for(session, job, cv, model=model, now=now)
+
     queue_ = iter(chosen)
     pending: dict[Future, Job] = {}
     done = 0
     stopped = False
     # 22 Nov (SPEC 3.30): one span a batch, so scoring's share of a search shows in Logfire.
     batch = logfire.span("score batch n={n} workers={workers}", n=len(chosen), workers=workers)
+    step = time.monotonic()  # 3 Dec, timing only
     with batch, ThreadPoolExecutor(max_workers=workers, thread_name_prefix="score") as pool:
 
         def start_next() -> None:
@@ -772,9 +1003,22 @@ def judge(
             # `carried`: a pool thread starts as `local`, and a score is the account's row (2 Dec).
             pending[pool.submit(carried(score_one), job)] = job
 
+        def widen() -> None:
+            while len(pending) < workers:
+                before = len(pending)
+                start_next()
+                if len(pending) == before:
+                    break
+
         # One first, then the rest: a refused key or a spent budget is the same for every job, so
-        # the run learns it from one call rather than from as many as there are workers.
-        start_next()
+        # the run learns it from one call rather than from as many as there are workers. Once a
+        # pass (3 Dec, `_Pass.probed`): a later batch of a pass whose provider has answered starts
+        # `workers` wide. On 2 Dec every round of a search waited a whole score alone first.
+        wide = this_pass is not None and this_pass.probed
+        if wide:
+            widen()
+        else:
+            start_next()
         while pending:
             finished, _ = wait(pending, return_when=FIRST_COMPLETED)
             for future in finished:
@@ -795,14 +1039,18 @@ def judge(
                 else:
                     out.scored += 1 if was_scored else 0
                     scored.append((job, fit.report_for(job, evidence, weights, now)))
-                    while len(pending) < workers - 1:  # widen once the provider has answered
-                        before = len(pending)
-                        start_next()
-                        if len(pending) == before:
-                            break
-                start_next()
+                    wide = True  # widen once the provider has answered
+                    if was_scored and this_pass is not None:
+                        # A model call answered, not the cache: the key and the budget are known good.
+                        this_pass.probed = True
+                if wide:
+                    widen()
+                else:
+                    start_next()
 
         batch.set_attributes({"scored": out.scored, "answered": len(scored), "stopped": stopped})
+    out.took["scoring"] += _ms(step)
+    step = time.monotonic()
 
     # Ranking is read back from the fit reports when the shortlist is listed, so the order here
     # only needs to exist — the store sorts on `fit.total`.
@@ -819,9 +1067,27 @@ def judge(
     out.under_bar = len(under)
     out.unscored = len(out.visible_new - {job.id for job, _ in scored})
     if out.scored:
-        from ..services import analytics
+        if this_pass is not None:
+            # OBS-03, once as the pass ends (`_one_pass`, 3 Dec) rather than after every round.
+            this_pass.scored = True
+        else:
+            from ..services import analytics
 
-        analytics.refresh_quietly()  # OBS-03: the new totals, for anyone reading `analytics`
+            analytics.refresh_quietly()  # OBS-03: the new totals, for anyone reading `analytics`
+    out.took["after"] += _ms(step)
+    if log_steps and chosen:
+        message = (
+            f"Scored {len(scored)} of {len(chosen)} in {_s(out.took['scoring'])}, {workers} at once "
+            f"(fit bar{'' if this_pass is not None else ' and analytics'} {_s(out.took['after'])})"
+        )
+        report(
+            runs,
+            phase="scoring",
+            progress=progress_to,
+            detail=message,
+            note=message,
+            took_ms=out.took["scoring"] + out.took["after"],
+        )
     return out
 
 
@@ -837,6 +1103,7 @@ async def run_rescore(run_id: str, channel: str = "rescore", scope: str = "board
         flush_unrecorded()
 
 
+@_as_one_pass
 def rescore(run_id: str, channel: str = "rescore", scope: str = "board") -> dict[str, Any]:
     """Judge jobs WERA already has, with no fetching at all (CV-08, SCH-02, MATCH-05).
 
@@ -882,6 +1149,7 @@ def rescore(run_id: str, channel: str = "rescore", scope: str = "board") -> dict
     return summary
 
 
+@_as_one_pass
 def find_more(run_id: str) -> dict[str, Any]:
     """ "Find more" (SRCH-26): the next 8–12 — what's saved and unscored first, then the queue, then
     the plan's unsent searches (`search_pipeline.run`, mode "more")."""
@@ -985,6 +1253,7 @@ def _record_refusals(run_ids: dict[str, str], before: dict[str, int]) -> None:
         logfire.exception("Couldn't write the refusals onto the run")
 
 
+@_as_one_pass
 def run(channels: list[str], run_ids: dict[str, str]) -> dict[str, Any]:
     """One intake pass over the given channels. Each channel's row is finished when its own work
     ends: the board search's as its pipeline returns, the others' after their shared judging."""
@@ -1003,10 +1272,15 @@ def run(channels: list[str], run_ids: dict[str, str]) -> dict[str, Any]:
     # the difference after it, and they go into the summary the person sees (`_record_refusals`).
     refused_before = _refusals_now()
 
+    # 3 Dec, timing only: getting ready before either channel starts, for the run's log. On 2 Dec it
+    # was 21 s, most of it reading every saved job's JSON for its apply link.
+    ready_started = time.monotonic()
     with transaction() as session:
         store = Store(session, now)
         profile = store.get_profile()
+        links_started = time.monotonic()
         known_urls = store.known_apply_urls()
+        links_ms = _ms(links_started)
         last_uid = store.inbox_last_uid()
         discover = "watchlist" in channels and discovery_due(store.ats_discovered_at(), now)
         # SRCH-12's own gate. Two kinds of discovery, two clocks: boards (ATS-05) ride the free
@@ -1025,7 +1299,14 @@ def run(channels: list[str], run_ids: dict[str, str]) -> dict[str, Any]:
     if cache is not None:
         cache.prune()
 
-    report(run_ids, phase="queued", progress=0.02)
+    ready_ms = _ms(ready_started)
+    report(
+        run_ids,
+        phase="queued",
+        progress=0.02,
+        note=f"Got ready in {_s(ready_ms)} ({len(known_urls)} saved links read in {_s(links_ms)})",
+        took_ms=ready_ms,
+    )
 
     # SRCH-20 (22 Nov): each channel finishes its own row when its own work ends. The board search
     # runs here, and its row is finished the moment its pipeline returns; the watchlist and the
@@ -1042,15 +1323,25 @@ def run(channels: list[str], run_ids: dict[str, str]) -> dict[str, Any]:
         outcomes = _fetch(
             side, profile=profile, now=now, run_ids=run_ids, known_urls=known_urls, last_uid=last_uid, discover=discover
         )
-        # The fetch runs beside the board search; the judging waits for it. Both save jobs and
-        # spend the day's scoring allowance, and one after the other a job both found is saved
-        # once and scored once, and the allowance can't be handed out twice (MATCH-05).
-        board_done.wait()
+        # The fetch runs beside the board search, and so (3 Dec) do the merge, the filters and the
+        # save; only the scoring waits for it (`judge`'s `before_scoring`), and only when there is
+        # something to score. Both spend the day's scoring allowance, and one after the other a job
+        # both found is scored once and the allowance can't be handed out twice (MATCH-05); a job
+        # both found is saved once because the pass's saves take turns (`saving`). On 2 Dec the
+        # feeds waited 7 minutes for the board search here, then found nothing to score.
+        #
         # A cancelled side channel brings back nothing, but a board search held for the shared
         # pass is still judged and finished: its row would otherwise stay "running" (22 Nov).
         if outcomes is not None or held:
             side_summary.update(
-                _judge_and_finish([*held, *(outcomes or [])], run_ids=run_ids, now=now, discover=discover, find_sites=find_sites)
+                _judge_and_finish(
+                    [*held, *(outcomes or [])],
+                    run_ids=run_ids,
+                    now=now,
+                    discover=discover,
+                    find_sites=find_sites,
+                    before_scoring=board_done.wait,
+                )
             )
 
     failed: list[BaseException] = []
@@ -1083,7 +1374,11 @@ def run(channels: list[str], run_ids: dict[str, str]) -> dict[str, Any]:
             )
             if cache is not None:
                 cache.summary()
-            if outcome and outcome[0].judged:
+            # Beside a side pass that no longer waits for it (3 Dec), a board search that left its
+            # jobs to the shared pass (the tests' stand-ins do) judges them here instead: the side
+            # pass may have merged its own already. Its jobs are still saved in turn (`saving`) and
+            # scored before the side pass's (`board_done`).
+            if outcome and (outcome[0].judged or worker is not None):
                 summary = _merge(summary, _judge_and_finish(outcome, run_ids=run_ids, now=now, find_sites=find_sites))
             elif outcome:
                 held.extend(outcome)
@@ -1216,9 +1511,13 @@ def _judge_and_finish(
     now: int,
     discover: bool = False,
     find_sites: bool = False,
+    before_scoring: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """The shared pass for `outcomes`' channels, then their rows finished: collapse, judge what
-    the channels didn't judge themselves, close what the watchlist says is gone (ATS-03)."""
+    the channels didn't judge themselves, close what the watchlist says is gone (ATS-03).
+
+    `before_scoring` (3 Dec): what `judge` waits for before it scores anything — the board search,
+    for the side channels. The wait goes into the run's log ("Waited … for the board search")."""
     from ..db.models import IntakeRunRow
     from ..services.store import Store
 
@@ -1233,13 +1532,21 @@ def _judge_and_finish(
     judged = Judged()
     if shared:
         total_found = sum(len(o.jobs) for o in outcomes)
+        merging = f"Merging duplicates across {total_found} {'sighting' if total_found == 1 else 'sightings'}"
+        report(shared, phase="collapsing", progress=SEARCH_SHARE, detail=merging)
+        collapse_started = time.monotonic()
+        found = dedupe.collapse([job for outcome in outcomes for job in outcome.jobs])
+        # 3 Dec, timing only: the merge. The wait for the board search is `judge`'s note now, as it
+        # happens only when there is something to score.
+        collapse_ms = _ms(collapse_started)
         report(
             shared,
             phase="collapsing",
             progress=SEARCH_SHARE,
-            detail=f"Merging duplicates across {total_found} {'sighting' if total_found == 1 else 'sightings'}",
+            detail=merging,
+            note=f"Merged {total_found} sightings into {len(found)} in {_s(collapse_ms)}",
+            took_ms=collapse_ms,
         )
-        found = dedupe.collapse([job for outcome in outcomes for job in outcome.jobs])
         # Outside a transaction: `judge` opens one per scored job so progress is readable while it
         # works and the API is not locked out for the seven minutes that takes.
         #
@@ -1249,7 +1556,7 @@ def _judge_and_finish(
         try:
             with transaction() as session:
                 _check_cancelled(session, list(run_ids.values()))
-            judged = judge(found, now=now, run_ids=shared)
+            judged = judge(found, now=now, run_ids=shared, log_steps=True, before_scoring=before_scoring)
         except Cancelled:
             return summary
 
@@ -1269,7 +1576,10 @@ def _judge_and_finish(
         summary["errors"] = score_errors
 
         # ATS-03, with the real feed: only a board that answered can close anything.
+        sweep_started = time.monotonic()
         summary["closed"] = store.close_jobs(ats_feeds.closed_tokens(watchlist, store.ats_by_job())) if watchlist else 0
+        # 3 Dec, timing only: the row is finished in this transaction, so the run's log can't take it.
+        logfire.info("Closing sweep took {ms} ms", ms=_ms(sweep_started), closed=summary["closed"], channels=sorted(mine))
 
         for outcome in outcomes:
             row = session.get(IntakeRunRow, run_ids.get(outcome.channel, ""))

@@ -6,8 +6,8 @@ somebody had to know which companies to watch, and keep knowing: hand-maintainin
 tokens is the kind of chore that silently stops happening, and a stale watchlist looks exactly
 like a working one.
 
-So the list is grown from the target titles instead. One Firecrawl search per title, restricted
-to the three vendors' public board domains, turns "AI Engineer" into a set of board tokens;
+So the list is grown from the target titles instead. Firecrawl searches per title, restricted
+to the vendors' public board domains, turn "AI Engineer" into a set of board tokens;
 each one is confirmed by actually fetching the feed, and the survivors are written into the shared
 `companies` table (`services.companies`). From then on they are polled free, daily, by `ats_feeds`.
 One pass serves every account: its clock is a platform key, and what it finds is shared.
@@ -20,9 +20,18 @@ The split is deliberate, and it is what makes this cheap:
 Searching the ATS domains on *every* run instead would cost 7 credits per job found and lose
 ATS-03 — a job that vanishes from a feed can be marked closed, but a job that stops appearing
 in search results has only stopped appearing in search results.
+
+3 Dec: WERA reads nine vendors' feeds but this searched only the first three's domains, and read a
+token only from the first path segment, so Recruitee, Personio, Workable, SmartRecruiters,
+Teamtailor and BambooHR boards never reached the shared table. Each title now costs at most two
+searches — one over the original three vendors' boards, one over the newer six — and a token is
+read from the host or the path as each vendor puts it (`ats_tenants`). A board a saved job's apply
+link names is turned into a candidate the same way (`boards_from_urls`), so a Teamtailor job found
+by a Google search seeds its employer's board.
 """
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -32,25 +41,46 @@ from ..config import Company
 from ..domain.text import title_case
 from ..http import host_of
 from ..logging import redact
+from .ats_tenants import HOST_TENANT_PARENTS, PATH_TENANT_HOSTS, RESERVED
 
-# The public board domains, per vendor. `boards.greenhouse.io` is the older host and still
-# serves plenty of live boards, so both are searched and both parse to the same vendor.
+# The domains each vendor's boards are searched on (Firecrawl `include_domains`, which it sends as
+# `site:` operators, so a parent domain also covers its subdomains). A path-tenant vendor is searched
+# on its exact board hosts; a host-tenant vendor on the parent its tenants sit under, since every
+# employer has its own subdomain. Workable's legacy `acme.workable.com` hosts are still *read*
+# (`HOST_TENANT_PARENTS`) but not searched: `workable.com` would mostly return Workable's own pages.
 VENDOR_DOMAINS: dict[str, tuple[str, ...]] = {
-    "greenhouse": ("job-boards.greenhouse.io", "boards.greenhouse.io"),
-    "lever": ("jobs.lever.co",),
-    "ashby": ("jobs.ashbyhq.com",),
+    "greenhouse": PATH_TENANT_HOSTS["greenhouse"],
+    "lever": PATH_TENANT_HOSTS["lever"],
+    "ashby": PATH_TENANT_HOSTS["ashby"],
+    "recruitee": HOST_TENANT_PARENTS["recruitee"],
+    "personio": HOST_TENANT_PARENTS["personio"],
+    "workable": PATH_TENANT_HOSTS["workable"],
+    "smartrecruiters": PATH_TENANT_HOSTS["smartrecruiters"],
+    "teamtailor": HOST_TENANT_PARENTS["teamtailor"],
+    "bamboohr": HOST_TENANT_PARENTS["bamboohr"],
 }
 
-SEARCH_DOMAINS = [d for domains in VENDOR_DOMAINS.values() for d in domains]
-HOST_VENDOR = {domain: vendor for vendor, domains in VENDOR_DOMAINS.items() for domain in domains}
+# One search per group per title. The original three stay a group of their own, so their results
+# are exactly what they were before the newer six were added (a search returns `LIMIT_PER_QUERY`
+# results however many domains it covers, and the old vendors' boards would crowd the new ones out).
+VENDOR_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("greenhouse", "lever", "ashby"),
+    ("recruitee", "personio", "workable", "smartrecruiters", "teamtailor", "bamboohr"),
+)
+SEARCH_GROUPS: list[list[str]] = [[d for v in group for d in VENDOR_DOMAINS[v]] for group in VENDOR_GROUPS]
+SEARCH_DOMAINS = [d for domains in SEARCH_GROUPS for d in domains]
 
-# The board token is the first path segment on every one of these hosts:
-#   job-boards.greenhouse.io/monzo/jobs/4471023
-#   jobs.lever.co/monzo/8f3c…         jobs.ashbyhq.com/monzo/8f3c…
+# Exact host → vendor, where the token is the first path segment:
+#   job-boards.greenhouse.io/monzo/jobs/4471023     apply.workable.com/monzo/j/AB12CD/
+#   jobs.lever.co/monzo/8f3c…                       jobs.smartrecruiters.com/Monzo/7444…
+HOST_VENDOR = {host: vendor for vendor, hosts in PATH_TENANT_HOSTS.items() for host in hosts}
+# Parent domain → vendor, where the token is the one label in front of it:
+#   monzo.recruitee.com/o/…     monzo.jobs.personio.de/job/…     monzo.teamtailor.com/jobs/…
+PARENT_VENDOR = {parent: vendor for vendor, parents in HOST_TENANT_PARENTS.items() for parent in parents}
+
 _TOKEN = re.compile(r"^/([A-Za-z0-9][A-Za-z0-9._-]{1,62})(?:/|$)")
-
-# First segments that are the vendor's own pages rather than an employer's board.
-RESERVED = frozenset({"embed", "api", "v1", "jobs", "job", "search", "privacy", "terms", "app", "static", "assets", "_next"})
+# A host label: no dots, no underscores, and at least two characters, like a path token.
+_LABEL = re.compile(r"^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$")
 
 LIMIT_PER_QUERY = 10
 
@@ -73,16 +103,42 @@ class DiscoveryOutcome:
 
 
 def board_from_url(url: str) -> tuple[str, str] | None:
-    """`(vendor, token)` from a board URL, or None when it isn't one."""
-    host = host_of(url)
+    """`(vendor, token)` from a board or posting URL, or None when it isn't one.
+
+    The token is read where the vendor puts it — the path on a path-tenant host, the one label in
+    front of the parent on a host-tenant domain — in the form its feed takes (`ats_feeds.URLS`).
+    A host two labels deep (`a.b.teamtailor.com`) is refused rather than guessed at.
+    """
+    host = host_of(url).removesuffix(".")
     vendor = HOST_VENDOR.get(host)
-    if vendor is None:
+    if vendor is not None:
+        match = _TOKEN.match(re.sub(r"^https?://[^/]+", "", url.split("?")[0].split("#")[0]) or "/")
+        if match is None:
+            return None
+        token = match.group(1)
+        return None if token.lower() in RESERVED else (vendor, token)
+    label, _, parent = host.partition(".")
+    vendor = PARENT_VENDOR.get(parent)
+    if vendor is None or not _LABEL.match(label) or label in RESERVED:
         return None
-    match = _TOKEN.match(re.sub(r"^https?://[^/]+", "", url.split("?")[0].split("#")[0]) or "/")
-    if match is None:
-        return None
-    token = match.group(1)
-    return None if token.lower() in RESERVED else (vendor, token)
+    return vendor, label
+
+
+def boards_from_urls(urls: Iterable[str | None], matched: str = "") -> list[Candidate]:
+    """The distinct boards a set of links names, demo boards left out, in the order first named.
+
+    For saved jobs' apply links: a job found by a Google search or the hunt on a vendor's board
+    names that employer's board even when it carries no `ats` identity of its own.
+    """
+    seen: set[tuple[str, str]] = set()
+    out: list[Candidate] = []
+    for url in urls:
+        board = board_from_url(url or "")
+        if board is None or board in seen or DEMO_TOKEN.search(board[1]):
+            continue
+        seen.add(board)
+        out.append(Candidate(vendor=board[0], token=board[1], matched=matched))
+    return out
 
 
 def queries_for(titles: list[str], locations: list[str]) -> list[str]:
@@ -106,22 +162,41 @@ def _client():  # noqa: ANN202 — the SDK's own type, imported lazily
     return FirecrawlClient(api_key=env.firecrawl_api_key.get_secret_value() if env.firecrawl_api_key else "")
 
 
+def search_plan(titles: list[str], locations: list[str], max_queries: int) -> list[tuple[str, str, list[str]]]:
+    """`(title, query, include_domains)` for each search a pass makes: one per vendor group per
+    title, title by title, cut at `max_queries` searches in all.
+
+    Title by title rather than group by group, so a short budget still searches the newer vendors
+    for the first titles instead of spending it all on the original three.
+    """
+    plan = [
+        (title, query, domains)
+        for title, query in zip([t for t in titles if t.strip()], queries_for(titles, locations), strict=False)
+        for domains in SEARCH_GROUPS
+    ]
+    return plan[: max(max_queries, 0)]
+
+
 def search_boards(
     titles: list[str], locations: list[str], *, max_queries: int, credits_per_search: int
 ) -> tuple[list[Candidate], DiscoveryOutcome]:
-    """Searches the ATS domains for each title and returns the board tokens found."""
+    """Searches the ATS domains for each title and returns the board tokens found.
+
+    At most two searches per title (`SEARCH_GROUPS`) and `max_queries` in all; each one is charged
+    `credits_per_search`, failed or not, since Firecrawl charges for the attempt.
+    """
     outcome = DiscoveryOutcome()
-    queries = queries_for(titles, locations)[:max_queries]
-    if not queries:
+    plan = search_plan(titles, locations, max_queries)
+    if not plan:
         return [], outcome
 
     client = _client()
     seen: set[tuple[str, str]] = set()
     candidates: list[Candidate] = []
 
-    for title, query in zip([t for t in titles if t.strip()], queries, strict=False):
+    for title, query, domains in plan:
         try:
-            result = client.search(query, sources=["web"], include_domains=SEARCH_DOMAINS, limit=LIMIT_PER_QUERY)
+            result = client.search(query, sources=["web"], include_domains=domains, limit=LIMIT_PER_QUERY)
         except Exception as exc:  # noqa: BLE001 — one title failing is not the run failing
             detail = redact(" ".join(str(exc).split()))[:200] or type(exc).__name__
             logfire.warn("Board discovery for {title} failed: {error}", title=title, error=detail)
@@ -149,8 +224,14 @@ def search_boards(
 
 # An ATS vendor's own demo and test boards. They answer, carry hundreds of vacancies and are
 # indexed by Google, so discovery confirmed one: "Leverdemo 8" put 312 sample jobs (data entry
-# clerks, compensation associates) into a watchlist run on 14 Nov.
-DEMO_TOKEN = re.compile(r"(^|[-_])(demo|sandbox|test|example|sample)([-_]?\d+)?$|^(lever|greenhouse|ashby)demo", re.I)
+# clerks, compensation associates) into a watchlist run on 14 Nov. 3 Dec: every vendor WERA reads,
+# with or without a separator ("teamtailor-demo", "recruiteedemo2"), and a leading "demo-".
+DEMO_TOKEN = re.compile(
+    r"(^|[-_])(demo|sandbox|test|example|sample)([-_]?\d+)?$"
+    r"|^(lever|greenhouse|ashby|recruitee|personio|workable|smartrecruiters|teamtailor|bamboohr)[-_]?(demo|sandbox|test)"
+    r"|^(demo|sandbox)[-_]",
+    re.I,
+)
 
 
 def confirm(candidate: Candidate, today: date) -> Company | None:

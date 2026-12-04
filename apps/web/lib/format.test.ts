@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attribution, displayCase, employerLine, formatClosing, formatEvergreen, formatLiveness, formatOrigin, formatPostedAge, formatTime, inNewView, isNew, allowanceParts, previewLabel, previewReadMessage, previewsLeft, previewSource, selectedPreviews, sortPreviews, upskillAnchor } from "./format";
+import { attribution, displayCase, employerLine, foldCountryLists, formatClosing, formatLocation, formatEvergreen, formatLiveness, formatOrigin, formatPostedAge, formatTime, inNewView, isNew, allowanceParts, previewLabel, previewReadMessage, previewsLeft, previewSource, locationTitle, selectedPreviews, sortPreviews, upskillAnchor } from "./format";
 
 describe("new jobs (SRCH-25)", () => {
   const foundBy = { runId: "run-7", channel: "board_search" as const, at: "2026-11-11T08:00:00Z" };
@@ -214,5 +214,73 @@ describe("reading previews in bulk (23 Nov)", () => {
       { id: "nearer", previewMatch: 0.7 },
     ];
     expect(sortPreviews(jobs).map((j) => j.id)).toEqual(["nearer", "near", "far"]);
+  });
+});
+
+// 4 Dec (M12): Himalayas and Arbeitnow write every country a job is open to into `location.raw`.
+describe("long location lists (M12)", () => {
+  const EUROPE35 = [
+    "Albania", "Andorra", "Austria", "Belarus", "Belgium", "Bosnia and Herzegovina", "Bulgaria", "Croatia", "Cyprus",
+    "Czechia", "Denmark", "Estonia", "Finland", "France", "Germany", "Greece", "Hungary", "Iceland", "Ireland", "Italy",
+    "Latvia", "Lithuania", "Luxembourg", "Malta", "Netherlands", "Norway", "Poland", "Portugal", "Romania", "Spain",
+    "Sweden", "Switzerland", "Ukraine", "United Kingdom", "Åland Islands",
+  ];
+  const newRocket = { location: { raw: `Remote (${EUROPE35.join(", ")})` }, remote: "remote" as const };
+
+  it("names the region, once, for the NewRocket posting", () => {
+    expect(EUROPE35).toHaveLength(35);
+    expect(formatLocation(newRocket)).toBe("Remote · Europe (35 countries)");
+  });
+
+  it("leads with the person's own country when the job is open to it", () => {
+    expect(formatLocation(newRocket, { home: "GB" })).toBe("Remote · United Kingdom + 34 countries");
+    expect(formatLocation(newRocket, { home: "United Kingdom" })).toBe("Remote · United Kingdom + 34 countries");
+    expect(formatLocation(newRocket, { home: "uk" })).toBe("Remote · United Kingdom + 34 countries");
+    // Not among them: the region again.
+    expect(formatLocation(newRocket, { home: "US" })).toBe("Remote · Europe (35 countries)");
+  });
+
+  it("counts countries from more than one region", () => {
+    const job = { location: { raw: "Remote (United States, Canada, United Kingdom, Germany, India)" }, remote: "remote" as const };
+    expect(formatLocation(job)).toBe("Remote · 5 countries");
+    expect(formatLocation(job, { home: "IN" })).toBe("Remote · India + 4 countries");
+  });
+
+  it("counts places when not all are countries, and folds a bare list of countries", () => {
+    expect(formatLocation({ location: { raw: "Remote (London, Paris, Berlin, Madrid)" }, remote: "remote" })).toBe("Remote · 4 places");
+    expect(formatLocation({ location: { raw: "Germany, France, Spain, Italy" }, remote: null })).toBe("Europe (4 countries)");
+    expect(formatLocation({ location: { raw: "Germany, France, Spain, Italy" }, remote: "hybrid" })).toBe("Hybrid · Europe (4 countries)");
+  });
+
+  it("leaves short locations as they were, and says remote once", () => {
+    expect(formatLocation({ location: { raw: "London, UK", city: "London" }, remote: "hybrid" })).toBe("London, hybrid");
+    expect(formatLocation({ location: { raw: "London, Greater London, England, United Kingdom" }, remote: null })).toBe(
+      "London, Greater London, England, United Kingdom",
+    );
+    expect(formatLocation({ location: { raw: "Manchester" }, remote: "onsite" })).toBe("Manchester");
+    expect(formatLocation({ location: { raw: "Remote (United Kingdom, Netherlands)" }, remote: "remote" })).toBe(
+      "Remote · United Kingdom, Netherlands",
+    );
+    expect(formatLocation({ location: { raw: "Remote (worldwide)" }, remote: "remote" })).toBe("Remote · worldwide");
+  });
+
+  it("keeps the whole list for the tooltip, and nothing for a short one", () => {
+    expect(locationTitle(newRocket)).toBe(EUROPE35.join(", "));
+    expect(locationTitle({ location: { raw: "London, UK", city: "London" } })).toBeUndefined();
+    expect(locationTitle({ location: { raw: "Remote (United Kingdom, Netherlands)" } })).toBeUndefined();
+  });
+
+  it("folds a run of more than ten countries in an ad, keeping the words either side", () => {
+    const ad = `Intro line.\nWe hire in ${EUROPE35.join(", ")}. Apply soon.\nBenefits: pension, gym, laptop.`;
+    expect(foldCountryLists(ad)).toBe("Intro line.\nWe hire in Albania, Andorra, Austria … and 32 more countries. Apply soon.\nBenefits: pension, gym, laptop.");
+    const listed = `Open to: ${EUROPE35.slice(0, 11).join(", ")} and Spain only`;
+    expect(foldCountryLists(listed)).toBe("Open to: Albania, Andorra, Austria … and 9 more countries only");
+  });
+
+  it("leaves ten countries or fewer, and ordinary comma lists, alone", () => {
+    const ten = `Open in ${EUROPE35.slice(0, 10).join(", ")}.`;
+    expect(foldCountryLists(ten)).toBe(ten);
+    const skills = "Python, SQL, Excel, Tableau, Power BI, R, Git, Docker, AWS, Azure, Spark, Airflow";
+    expect(foldCountryLists(skills)).toBe(skills);
   });
 });

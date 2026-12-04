@@ -207,6 +207,9 @@
         "coverage": {
           "type": "number"
         },
+        "coverageUnmeasured": {
+          "type": "string"
+        },
         "createdAt": {
           "type": "string"
         },
@@ -419,6 +422,16 @@
     },
     "AtsKeyword": {
       "properties": {
+        "anyOf": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "backedBy": {
+          "type": "string"
+        },
         "category": {
           "$ref": "#/$defs/KeywordCategory"
         },
@@ -446,7 +459,8 @@
         "term",
         "weight",
         "matched",
-        "inMasterCv"
+        "inMasterCv",
+        "anyOf"
       ],
       "title": "AtsKeyword",
       "type": "object"
@@ -505,6 +519,9 @@
         },
         "coverage": {
           "type": "number"
+        },
+        "cvVersion": {
+          "type": "integer"
         },
         "formatChecks": {
           "items": {
@@ -825,6 +842,16 @@
     "CompareKeyword": {
       "description": "One of the post's keywords, with where it is in the ad and in the CV (ATSC-08).\n\n`status` is measured as the ATS report measures it (`AtsCompare`): `matched` is on the CV,\n`in_cv` is in the master CV but not in this pack, `missing` is in neither \u2014 the last two are\nresume-matcher's \"injectable\" and \"non-injectable\".",
       "properties": {
+        "anyOf": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "backedBy": {
+          "type": "string"
+        },
         "cvSpans": {
           "items": {
             "$ref": "#/$defs/AtsSpan"
@@ -861,7 +888,8 @@
         "weight",
         "status",
         "jobSpans",
-        "cvSpans"
+        "cvSpans",
+        "anyOf"
       ],
       "title": "CompareKeyword",
       "type": "object"
@@ -1418,6 +1446,31 @@
       "title": "CvReadiness",
       "type": "object"
     },
+    "CvReview": {
+      "description": "Luna's 2\u20133 sentence read of the numbers (`cv.review`), kept per CV and strength version.",
+      "properties": {
+        "createdAt": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "version",
+        "model",
+        "createdAt"
+      ],
+      "title": "CvReview",
+      "type": "object"
+    },
     "CvSection": {
       "properties": {
         "items": {
@@ -1486,6 +1539,79 @@
         "line"
       ],
       "title": "CvSkillSuggestion",
+      "type": "object"
+    },
+    "CvStrength": {
+      "description": "`GET /cv/strength`. `jobs` 0 means no scored jobs in the window yet: nothing to review.",
+      "properties": {
+        "cvVersion": {
+          "type": "integer"
+        },
+        "gaps": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StrengthGap"
+          },
+          "type": "array"
+        },
+        "jobs": {
+          "type": "integer"
+        },
+        "parts": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StrengthPart"
+          },
+          "type": "array"
+        },
+        "previousCvVersion": {
+          "type": "integer"
+        },
+        "previousScore": {
+          "type": "number"
+        },
+        "review": {
+          "$ref": "#/$defs/CvReview"
+        },
+        "reviewStale": {
+          "default": false,
+          "type": "boolean"
+        },
+        "score": {
+          "type": "number"
+        },
+        "searches": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StrengthSearch"
+          },
+          "type": "array"
+        },
+        "strongAt": {
+          "type": "number"
+        },
+        "strongShare": {
+          "type": "number"
+        },
+        "version": {
+          "type": "string"
+        },
+        "windowDays": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "cvVersion",
+        "windowDays",
+        "jobs",
+        "strongAt",
+        "parts",
+        "searches",
+        "gaps",
+        "reviewStale"
+      ],
+      "title": "CvStrength",
       "type": "object"
     },
     "CvTheme": {
@@ -2708,6 +2834,13 @@
     },
     "JobKeyword": {
       "properties": {
+        "anyOf": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "category": {
           "$ref": "#/$defs/KeywordCategory"
         },
@@ -2724,7 +2857,8 @@
       },
       "required": [
         "term",
-        "weight"
+        "weight",
+        "anyOf"
       ],
       "title": "JobKeyword",
       "type": "object"
@@ -4959,6 +5093,10 @@
         "spentThisWeekUsd": {
           "type": "number"
         },
+        "upskillsSummaryAuto": {
+          "default": false,
+          "type": "boolean"
+        },
         "weeklyBudgetUsd": {
           "type": "number"
         },
@@ -4980,7 +5118,8 @@
         "scheduledIntake",
         "learnedRanking",
         "dailyScoreLimit",
-        "showPreviewsOutsidePlaces"
+        "showPreviewsOutsidePlaces",
+        "upskillsSummaryAuto"
       ],
       "title": "Settings",
       "type": "object"
@@ -5048,6 +5187,10 @@
         "spentThisWeekUsd": {
           "type": "number"
         },
+        "upskillsSummaryAuto": {
+          "default": false,
+          "type": "boolean"
+        },
         "weeklyBudgetUsd": {
           "type": "number"
         },
@@ -5070,6 +5213,7 @@
         "learnedRanking",
         "dailyScoreLimit",
         "showPreviewsOutsidePlaces",
+        "upskillsSummaryAuto",
         "secrets",
         "llmProvider",
         "allowClearJobs",
@@ -5394,6 +5538,97 @@
         "companyValueOrPillar"
       ],
       "title": "StrategicContext",
+      "type": "object"
+    },
+    "StrengthGap": {
+      "description": "A keyword the jobs ask for and the CV doesn't show, from the Upskills report.",
+      "properties": {
+        "jobs": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "quick_win",
+            "missing"
+          ],
+          "type": "string"
+        },
+        "term": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "term",
+        "jobs",
+        "status"
+      ],
+      "title": "StrengthGap",
+      "type": "object"
+    },
+    "StrengthPart": {
+      "description": "One fit sub-score averaged over the jobs (0\u201310). `weakest` marks the lowest.",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "part": {
+          "enum": [
+            "core",
+            "adjacent",
+            "experience",
+            "eligibility"
+          ],
+          "type": "string"
+        },
+        "score": {
+          "type": "number"
+        },
+        "weakest": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "part",
+        "label",
+        "score",
+        "weakest"
+      ],
+      "title": "StrengthPart",
+      "type": "object"
+    },
+    "StrengthSearch": {
+      "description": "One search title's jobs: how the CV does on what that search finds.",
+      "properties": {
+        "bestJobId": {
+          "type": "string"
+        },
+        "bestJobTitle": {
+          "type": "string"
+        },
+        "bestScore": {
+          "type": "number"
+        },
+        "jobs": {
+          "type": "integer"
+        },
+        "score": {
+          "type": "number"
+        },
+        "strongShare": {
+          "type": "number"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "jobs",
+        "score",
+        "strongShare"
+      ],
+      "title": "StrengthSearch",
       "type": "object"
     },
     "SubScore": {
@@ -5782,6 +6017,88 @@
       "title": "UpskillJob",
       "type": "object"
     },
+    "UpskillsAiSummary": {
+      "description": "The Upskills page's AI summary (3 Dec): the easiest wins to add to the master CV and how far\neach would lift ATS coverage. Written once per report version and kept; showing it again costs\nnothing. Separate from `UpskillsReport.summary`, the analyst's overview.",
+      "properties": {
+        "baselinePct": {
+          "type": "number"
+        },
+        "combinedUpliftPts": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "overview": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "wins": {
+          "items": {
+            "$ref": "#/$defs/UpskillsWin"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "version",
+        "overview",
+        "wins",
+        "combinedUpliftPts",
+        "baselinePct",
+        "model",
+        "createdAt"
+      ],
+      "title": "UpskillsAiSummary",
+      "type": "object"
+    },
+    "UpskillsAiSummaryState": {
+      "description": "`GET /upskills/summary`: the kept summary for the current report, or none yet (3 Dec).",
+      "properties": {
+        "stale": {
+          "default": false,
+          "type": "boolean"
+        },
+        "summary": {
+          "$ref": "#/$defs/UpskillsAiSummary"
+        }
+      },
+      "required": [
+        "stale"
+      ],
+      "title": "UpskillsAiSummaryState",
+      "type": "object"
+    },
+    "UpskillsLine": {
+      "description": "Luna's suggested bullet (4 Dec, M7): one line describing how the person used `term`, for the\nrole `role_id` on the master CV. A suggestion only \u2014 the page shows it editable and saves it\nas a new bullet in the chosen role when the person presses Save. No metric, employer or tool\nthe CV doesn't already name (the validator's rule).",
+      "properties": {
+        "line": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "roleId": {
+          "type": "string"
+        },
+        "term": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "term",
+        "line",
+        "roleId",
+        "model"
+      ],
+      "title": "UpskillsLine",
+      "type": "object"
+    },
     "UpskillsReport": {
       "properties": {
         "byCategory": {
@@ -5894,6 +6211,43 @@
         "version"
       ],
       "title": "UpskillsVersion",
+      "type": "object"
+    },
+    "UpskillsWin": {
+      "description": "One of the AI summary's easiest wins (3 Dec). The model writes `action` and `where_on_cv`;\n`uplift_pts` is always code's (`upskills.ats_uplift`), never the model's guess.",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "jobs": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "quick_win",
+            "missing"
+          ],
+          "type": "string"
+        },
+        "term": {
+          "type": "string"
+        },
+        "upliftPts": {
+          "type": "number"
+        },
+        "whereOnCv": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "term",
+        "status",
+        "action",
+        "whereOnCv",
+        "upliftPts",
+        "jobs"
+      ],
+      "title": "UpskillsWin",
       "type": "object"
     },
     "Urgency": {

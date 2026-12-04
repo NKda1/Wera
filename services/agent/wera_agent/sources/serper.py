@@ -80,8 +80,12 @@ class Serper:
     # client answers every later query with None.
     stopped: str | None = None
     # 21 Nov (H4): a search's lookups go four at a time on one client, so the cap's check and the
-    # count it checks are one step — two threads can't both take the last query.
+    # count it checks are one step — two threads can't both take the last query. 3 Dec: and a
+    # tier's searches (`strategist.SEARCHES_AT_ONCE`), so the other tallies are counted under it too.
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    # 3 Dec: `search` may be called from several threads at once (`strategist.discover`).
+    thread_safe = True
 
     def __post_init__(self) -> None:
         key = get_settings().serper_api_key
@@ -106,7 +110,8 @@ class Serper:
         guard = self.guard
         key = answer_key("serper", body)
         if guard is not None and (known := _from_cache(guard.answer(key))) is not None:
-            self.cached += 1
+            with self._lock:
+                self.cached += 1
             return known
         if self.sent >= self.max_queries:
             self.stopped = "cap"
@@ -117,7 +122,8 @@ class Serper:
         token = guard.lead(key) if guard is not None else None
         if guard is not None and token is None:
             if (waited := _from_cache(guard.wait_for(key))) is not None:
-                self.coalesced += 1
+                with self._lock:
+                    self.coalesced += 1
                 return waited
             token = guard.lead(key)  # the caller asking it gave up without an answer: ask ourselves
         try:
@@ -175,7 +181,8 @@ class Serper:
                 continue
             status = response.status_code
             if status == 200:
-                self.answered += 1
+                with self._lock:
+                    self.answered += 1
                 results = _results(response.json())
                 if guard is not None:
                     guard.remember(key, [asdict(r) for r in results])

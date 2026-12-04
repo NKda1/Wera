@@ -3,11 +3,12 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { NextMove, QuickWin } from "@/lib/types";
+import type { MasterCV, NextMove, QuickWin } from "@/lib/types";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => {}, refresh: () => {} }) }));
 
 const { StartCard } = await import("./StartCard");
+const { addToCv, addedMessage } = await import("./useAddSkill");
 
 const move = (term: string, kind: NextMove["kind"], o: Partial<NextMove> = {}): NextMove => ({
   term,
@@ -91,5 +92,39 @@ describe("StartCard", () => {
     const empty = render();
     expect(empty).toContain("Nothing missing in this view");
     expect(empty).toContain("None in this view");
+  });
+
+  // 4 Dec (M11): a ranked list of six, not a wall of chips — the rest behind Show all, Add all at its head.
+  it("quick wins: the six most important with how many jobs ask, the rest behind Show all, and Add all", () => {
+    const wins = ["A", "B", "C", "D", "E", "F", "G", "H"].map((t, i) => win(t, { importance: i, jobs: i + 1 }));
+    const html = render({ wins });
+    for (const t of ["H", "G", "F", "E", "D", "C"]) expect(html).toContain(`aria-label="Add ${t} to my skills"`);
+    for (const t of ["A", "B"]) expect(html).not.toContain(`aria-label="Add ${t} to my skills"`);
+    expect(html.indexOf('id="win-H"')).toBeLessThan(html.indexOf('id="win-G"'));
+    expect(html).toContain("8 jobs");
+    expect(html).toContain("Show all (8)");
+    expect(html).toContain("Add all (8)");
+    // The CV lines stay one disclosure away, closed until asked.
+    expect(html).toMatch(/aria-expanded="false"[^>]*>Where your CV shows them/);
+    const few = render({ wins: [win("Excel"), win("SQL", { inSkills: true })] });
+    expect(few).not.toContain("Show all");
+    expect(few).not.toContain("Add all"); // one left to add: its own button says it
+  });
+
+  it("a chart's click on a win past the first six shows them all", () => {
+    const wins = ["A", "B", "C", "D", "E", "F", "G"].map((t, i) => win(t, { importance: 10 - i }));
+    expect(render({ wins, win: "G" })).toContain('id="win-G"');
+    expect(render({ wins, win: null })).not.toContain('id="win-G"');
+  });
+
+  // 4 Dec (M7): the chips' add is the shared `useAddSkill` now; what it saves and says is unchanged.
+  it("a chip's add saves the skill through the shared hook, with the toast it always had", async () => {
+    const cv = { version: 2, skills: [{ name: "Python" }], experience: [] } as unknown as MasterCV;
+    const deps = { getCv: vi.fn(async () => cv), putCv: vi.fn(async (_: MasterCV) => ({})) };
+    expect(addedMessage(await addToCv(deps, ["Excel"]))).toBe("Added Excel to your skills. Re-scoring your shortlist…");
+    expect(deps.putCv.mock.calls[0][0].skills).toEqual([{ name: "Python" }, { name: "Excel" }]);
+    expect(addedMessage(await addToCv(deps, ["python"]))).toBe("python is in your skills already.");
+    expect(deps.putCv).toHaveBeenCalledTimes(1);
+    expect(render({ wins: [win("Excel")] })).toContain('aria-label="Add Excel to my skills"');
   });
 });

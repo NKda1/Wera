@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS job_preferences (
 );
 
 CREATE TABLE IF NOT EXISTS job_signals (
+	user_id VARCHAR(64) NOT NULL,
 	key VARCHAR(64) NOT NULL,
 	url TEXT,
 	job_id VARCHAR(64),
@@ -118,7 +119,7 @@ CREATE TABLE IF NOT EXISTS job_signals (
 	education JSONB,
 	job_hash VARCHAR(32),
 	seen_at VARCHAR(32) NOT NULL,
-	PRIMARY KEY (key)
+	PRIMARY KEY (user_id, key)
 );
 CREATE INDEX IF NOT EXISTS ix_job_signals_job_id ON job_signals (job_id);
 CREATE INDEX IF NOT EXISTS ix_job_signals_seen_at ON job_signals (seen_at);
@@ -138,7 +139,9 @@ CREATE TABLE IF NOT EXISTS jobs (
 	PRIMARY KEY (user_id, id),
 	UNIQUE (user_id, dedupe_key)
 );
+CREATE INDEX IF NOT EXISTS ix_jobs_hidden_near ON jobs (user_id, first_seen) WHERE status = 'hidden' AND coalesce(data ->> 'hiddenReason', '') LIKE '%Close to your titles, but not one of them%';
 CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs (status);
+CREATE INDEX IF NOT EXISTS ix_jobs_user_status_seen ON jobs (user_id, status, first_seen);
 
 CREATE TABLE IF NOT EXISTS kv (
 	user_id VARCHAR(64) NOT NULL,

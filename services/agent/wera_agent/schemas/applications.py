@@ -84,3 +84,7 @@ class ApplicationWithJob(Application):
 
 class ApplicationListItem(ApplicationWithJob):
     coverage: Opt[float] = None
+    # 3 Dec: set when the pack's ATS report counted no keywords — the post named none — to the
+    # report's reason. `coverage` is then 0 by arithmetic, not by measurement, and the lists show
+    # "Not measured" in its place.
+    coverage_unmeasured: Opt[str] = None

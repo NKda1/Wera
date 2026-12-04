@@ -16,13 +16,14 @@ made structural it is, because that is the only kind a model cannot get wrong: s
 `TailorSelection`, which has no free-text field at all.
 """
 
+import math
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import ValidationInfo, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from ..domain.verbatim import appears_in, quoted_in, stems_of, supported
-from ..domain.vocab import in_post, master_cv_text, normalise_text, text_has_term
+from ..domain.vocab import aliases_for, in_post, listed_names, master_cv_text, normalise_term, normalise_text, text_has_term
 from .base import Model, Opt, check, count, fail, required
 from .jobs import EducationAsk, Location, RemoteMode, Salary, SubScore
 from .pack import HookType, LetterSection, StrategicContext
@@ -285,6 +286,9 @@ class FitScoreOutput(Model):
 
 KEYWORD_LIMIT = 25  # checkable keywords — what coverage divides by
 CULTURE_LIMIT = 8  # soft skills and culture, display only
+# 3 Dec: the most of a post's checkable terms that can be `required`. Every term of the law CV's
+# posts came back required, so `required` (double weight in `ats_coverage`) meant nothing.
+REQUIRED_SHARE = 0.6
 
 
 class ExtractedKeyword(Model):
@@ -299,6 +303,18 @@ class ExtractedKeyword(Model):
     term: Term
     weight: Literal["required", "nice"]
     category: Literal["hard_skill", "methodology", "tool", "qualification", "soft_skill"]
+    # 4 Dec (M10): the alternatives a post lists for one ask — "AI platforms such as Anthropic,
+    # OpenAI, Google" is one term with these three, not three terms. Each must be in the post
+    # (`KeywordList._only_what_the_post_says`); the term may be the model's short label for them.
+    # Sent as `any_of`, not the camel-case default: "anyOf" is a JSON Schema keyword, and a
+    # property by that name is the kind of thing a provider's strict-mode schema walker trips on.
+    any_of: list[str] = Field(default=[], alias="any_of")
+
+
+# 4 Dec (M10): the share of checkable terms that may be names from one list in the post before
+# the list is refused for a grouping. More than half, and at least this many names.
+LISTED_NAMES_SHARE = 0.5
+LISTED_NAMES_MIN = 3
 
 
 class KeywordList(Model):
@@ -329,9 +345,69 @@ class KeywordList(Model):
         post that only says Docker) shouldn't cost the call its retry, when the other twenty are
         right and dropping it loses nothing. Without the post in context there is nothing to
         check against, so the list passes through — the read-back side checks it again.
+
+        4 Dec (M10): a grouped term stays when the post names any of its `any_of` members, and
+        keeps only those (`vocab.in_post`); with none named and a label the post doesn't use, it
+        goes. A separate term that is already a member of a group is dropped as a duplicate: the
+        ask is counted once, as the group.
         """
         post = (info.context or {}).get("post") if info.context else None
-        return v if post is None else in_post(v, post)
+        if post is None:
+            return v
+        kept = in_post(v, post)
+        grouped = {normalise_term(m) for k in kept for m in k.any_of}
+        return [k for k in kept if k.any_of or normalise_term(k.term) not in grouped]
+
+    @field_validator("keywords")
+    @classmethod
+    def _capabilities_not_a_vendor_list(cls, v: list[ExtractedKeyword], info: ValidationInfo) -> list[ExtractedKeyword]:
+        """Refused, with the reason, when most of the checkable terms are names from one list in
+        the post (4 Dec, M10).
+
+        "Deploy AI platforms such as Anthropic, OpenAI, Microsoft, Google, Salesforce, SAP and
+        Palantir … agentic solutions … RAG … microservices" came back as the seven names and
+        nothing else; the review panel read 0% and "need new experience" for all of them, to an
+        applicant who builds on Claude. A retry is worth paying for here, unlike an invented term:
+        filtering can't recover the capabilities the list displaced, only the model can.
+        """
+        post = (info.context or {}).get("post") if info.context else None
+        checkable = [k for k in v if k.category != "soft_skill"]
+        if post is None or not checkable:
+            return v
+        names = listed_names(post, [k.term for k in checkable if not k.any_of])
+        if len(names) >= LISTED_NAMES_MIN and len(names) > len(checkable) * LISTED_NAMES_SHARE:
+            raise fail(
+                "vendor_list",
+                f"{len(names)} of your {len(checkable)} terms are names from one list in the post "
+                f"({', '.join(names)}). Those are examples of one thing: return ONE term naming what "
+                'they are (e.g. "AI platforms", "cloud providers") with the names in `any_of`, and '
+                "add the capabilities the post asks for around them (e.g. agentic AI, RAG, "
+                "orchestration, microservices).",
+            )
+        return v
+
+    @field_validator("keywords")
+    @classmethod
+    def _required_is_the_essentials(cls, v: list[ExtractedKeyword]) -> list[ExtractedKeyword]:
+        """At most `REQUIRED_SHARE` of the checkable terms stay `required` — the first ones, in the
+        post's order — and the rest are demoted to `nice` (3 Dec).
+
+        Demoted, not refused: a list marked all required is still the right list, and the retry
+        would buy the same list back. Posts put essentials first, so the post's order is the best
+        guess at which ones it meant. Soft skills are never counted (`fit.keywords_for`) and don't
+        take a share. Runs after `_only_what_the_post_says`, on what is left.
+        """
+        checkable = [k for k in v if k.category != "soft_skill"]
+        allowed = max(1, math.floor(len(checkable) * REQUIRED_SHARE))
+        kept = 0
+        out: list[ExtractedKeyword] = []
+        for k in v:
+            if k.weight == "required" and k.category != "soft_skill":
+                kept += 1
+                if kept > allowed:
+                    k = k.model_copy(update={"weight": "nice"})
+            out.append(k)
+        return out
 
 
 # ---- upskills.analyse (UPSK-08) ----
@@ -459,6 +535,214 @@ class QuotedContext(StrategicContext):
 
 
 # ---- job.summary (18 Nov) ----
+
+# 3 Dec: the Upskills AI summary (`upskills.summary`). The model writes words only; every number
+# on the page is code's (`upskills.ats_uplift`), and a term it wasn't offered is dropped.
+WIN_ACTION_LIMIT = 160
+WIN_WHERE_LIMIT = 80
+OVERVIEW_LIMIT = 300
+MIN_WINS, MAX_WINS = 3, 5
+
+
+class SummaryWin(Model):
+    term: Term  # one of the candidates, as it was sent
+    action: str  # what to add to the master CV, in a sentence
+    where_on_cv: str  # the section or line it belongs in
+
+    @field_validator("action")
+    @classmethod
+    def _short_action(cls, v: str) -> str:
+        return trim(v, WIN_ACTION_LIMIT) or ""
+
+    @field_validator("where_on_cv")
+    @classmethod
+    def _short_where(cls, v: str) -> str:
+        return trim(v, WIN_WHERE_LIMIT) or ""
+
+
+class UpskillsSummaryReply(Model):
+    overview: str
+    wins: list[SummaryWin]
+
+    @field_validator("overview")
+    @classmethod
+    def _two_sentences(cls, v: str) -> str:
+        return whole_sentences(v, OVERVIEW_LIMIT, most=2) or ""
+
+    @field_validator("wins")
+    @classmethod
+    def _only_candidates(cls, v: list[SummaryWin], info: ValidationInfo) -> list[SummaryWin]:
+        """Wins for terms that weren't offered are dropped, each term once, at most `MAX_WINS`; then
+        at least `MIN_WINS` must be left (or every candidate, when fewer were offered), or the reply
+        is asked again. Without a `terms` context nothing is filtered."""
+        sent = (info.context or {}).get("terms") if info.context else None
+        if sent is None:
+            return v[:MAX_WINS]
+        allowed = {t.lower() for t in sent}
+        seen: set[str] = set()
+        out: list[SummaryWin] = []
+        for win in v:
+            key = win.term.strip().lower()
+            if key in allowed and key not in seen and win.action:
+                seen.add(key)
+                out.append(win)
+        need = min(MIN_WINS, len(allowed))
+        if len(out) < need:
+            raise fail("too_few", f"Pick at least {need} wins, each a term from the candidate list exactly as written.")
+        return out[:MAX_WINS]
+
+
+# 4 Dec (M7): Luna's suggested CV line for a skill the person says they have (`upskills.line`). The
+# line goes on the CV, under the person's name, so it is held to the CV in code: the person vouches
+# for the skill, and for nothing else the line might add. A reply that breaks a rule is asked again
+# with the rule it broke, once (the gateway's retry), and then fails as an unusable reply.
+LINE_MAX_WORDS = 30
+_FIGURE = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)*)(\s?%|\s?percent\b)?", re.I)
+_TOKEN = re.compile(r"\w[\w&'’+#./-]*")
+_BULLET_MARK = re.compile(r"^[\s\-–—•*·]+")
+
+
+def _tokens(text: str) -> list[str]:
+    """`text`'s words as the name check reads them, trailing punctuation off ("Next.js," → "next.js")."""
+    return [t.rstrip(".'’/-") for t in _TOKEN.findall(normalise_text(text))]
+
+
+def _without(text: str, term: str) -> str:
+    """`text` with every case of `term` taken out, so the term's own digits and capitals ("ISO 27001",
+    "Power BI") aren't read as something the line made up."""
+    return re.sub(re.escape(normalise_text(term)), " ", normalise_text(text), flags=re.I) if term.strip() else text
+
+
+def new_figures(line: str, cv_text: str, term: str = "") -> list[str]:
+    """The numbers and percentages in `line` the CV doesn't give, as written. A number counts as
+    given when it stands alone in the CV ("12" isn't in "2012"); a percentage needs its sign there too."""
+    source = normalise_text(cv_text).casefold()
+    out: list[str] = []
+    for found in _FIGURE.finditer(_without(line, term)):
+        number, percent = found.group(1), found.group(2)
+        at = rf"(?<![\d.,]){re.escape(number)}(?![\d])"
+        ok = re.search(at + (r"\s?(?:%|percent\b)" if percent else ""), source) is not None
+        if not ok:
+            out.append(found.group(0).strip())
+    return out
+
+
+def new_names(line: str, cv_text: str, term: str = "") -> list[str]:
+    """The capitalised words in `line`, past its first, that the CV never writes: an employer, a
+    client, a product or a tool the person hasn't claimed. The term itself is allowed (in any of its
+    spellings, as `text_has_term` accepts them), and so is
+    every word the CV has anywhere (its organisations, titles, skills), in any case."""
+    spellings = [term, *aliases_for(term)] if term.strip() else []
+    known = {t.casefold() for t in _tokens(cv_text)} | {t.casefold() for s in spellings for t in _tokens(s)} | {"i"}
+    words = _tokens(_without(line, term))
+    # The line's first word is capitalised as a sentence's, so it says nothing about a name — unless
+    # the term opened the line, in which case what is left starts mid-sentence.
+    opens_with_term = bool(term.strip()) and normalise_text(line).casefold().startswith(normalise_text(term).casefold())
+    out: list[str] = []
+    for i, word in enumerate(words):
+        if (i == 0 and not opens_with_term) or not word[:1].isupper() or word.casefold() in known:
+            continue
+        if word not in out:
+            out.append(word)
+    return out
+
+
+class UpskillsLineReply(Model):
+    """One bullet for one of the CV's roles, describing how the person used the skill, and the id of
+    that role. Validation context: `term` (the skill), `cv` (the master CV), `roles` (its experience
+    ids, most recent first) and `role_id` (the role the person asked for, if they did).
+
+    The line must be one sentence of at most `LINE_MAX_WORDS` words, name the skill (any spelling
+    `vocab.text_has_term` accepts), and add no number, percentage or capitalised name the CV doesn't
+    already have (`new_figures`, `new_names`). A role id the CV doesn't have isn't worth a retry: it
+    becomes the asked-for role, else the most recent one, and the page lets the person move it."""
+
+    line: Term
+    role_id: str
+
+    @field_validator("line")
+    @classmethod
+    def _one_clean_line(cls, v: str) -> str:
+        return _BULLET_MARK.sub("", " ".join(v.split())).strip().strip('"“”')
+
+    @model_validator(mode="after")
+    def _held_to_the_cv(self, info: ValidationInfo) -> "UpskillsLineReply":
+        ctx = info.context or {}
+        term, cv, roles = str(ctx.get("term") or ""), ctx.get("cv"), list(ctx.get("roles") or [])
+        if ctx.get("role_id"):
+            self.role_id = str(ctx["role_id"])
+        elif roles and self.role_id not in roles:
+            self.role_id = roles[0]
+        problems: list[str] = []
+        sentences = [s for s in re.split(r"(?<=[.!?])\s+", self.line) if s.strip()]
+        if len(sentences) > 1:
+            problems.append("Write one sentence, not several.")
+        if (n := len(self.line.split())) > LINE_MAX_WORDS:
+            problems.append(f"The line is {n} words; keep it to {LINE_MAX_WORDS} or fewer.")
+        if term and not text_has_term(self.line, term):
+            problems.append(f"Name the skill in the line, written as {term}.")
+        if cv is not None:
+            text = master_cv_text(cv)
+            if figures := new_figures(self.line, text, term):
+                problems.append(f"Take out {', '.join(figures)}: use no number or percentage the CV doesn't give.")
+            if names := new_names(self.line, text, term):
+                problems.append(f"Take out {', '.join(names)}: name no employer, client, product or tool the CV doesn't name.")
+        if problems:
+            raise fail("line", " ".join(problems))
+        return self
+
+
+# 4 Dec (M9): Luna's read of the CV-strength numbers (`cv.review`), shown at the top of the master CV.
+# Code measured everything; the reply only puts it into words, so it is held to what it was sent.
+REVIEW_LIMIT = 420
+REVIEW_SENTENCES = 3
+
+
+class CvReviewReply(Model):
+    """Two or three sentences on what is wrong with the CV against the jobs, and what to do first.
+    Validation context: `input` (the text the model was sent), `allowed` (the terms it was given —
+    the gaps, the parts' labels, the search titles) and `vocabulary` (every skill WERA knows of —
+    the posts' keywords, the CV's skills, the common tech).
+
+    Cut to whole sentences, at most `REVIEW_SENTENCES` and `REVIEW_LIMIT` characters. Asked again
+    (the gateway's one retry) when it uses a number `input` doesn't give (`new_figures`) or names a
+    skill of `vocabulary` that isn't among `allowed` — the allowed terms are taken out first, so
+    "financial modelling" allowed doesn't trip on "modelling". Without an `input` nothing is checked."""
+
+    text: Term
+
+    @field_validator("text")
+    @classmethod
+    def _short(cls, v: str) -> str:
+        return whole_sentences(v, REVIEW_LIMIT, most=REVIEW_SENTENCES) or ""
+
+    @model_validator(mode="after")
+    def _held_to_the_numbers(self, info: ValidationInfo) -> "CvReviewReply":
+        if not self.text:
+            raise fail("text", f"Write two or three whole sentences, {REVIEW_LIMIT} characters at most.")
+        ctx = info.context or {}
+        source = str(ctx.get("input") or "")
+        if not source:
+            return self
+        problems: list[str] = []
+        if figures := new_figures(self.text, source):
+            problems.append(f"Take out {', '.join(figures)}: use no number the input doesn't give.")
+        allowed = [str(t) for t in ctx.get("allowed") or [] if str(t).strip()]
+        rest = normalise_text(self.text)
+        for term in sorted(allowed, key=len, reverse=True):
+            rest = re.sub(rf"(?<!\w){re.escape(normalise_text(term))}(?!\w)", " ", rest, flags=re.IGNORECASE)
+        keys = {normalise_text(t).casefold() for t in allowed}
+        named = [
+            t
+            for t in dict.fromkeys(str(v).strip() for v in ctx.get("vocabulary") or [])
+            if len(t) > 1 and normalise_text(t).casefold() not in keys and text_has_term(rest, t)
+        ]
+        if named:
+            problems.append(f"Take out {', '.join(named[:5])}: name only the skills in the input.")
+        if problems:
+            raise fail("review", " ".join(problems))
+        return self
+
 
 SUMMARY_LIMITS = {"duties": 4, "must_haves": 5, "nice_to_haves": 4, "perks": 3, "watch_outs": 3}
 

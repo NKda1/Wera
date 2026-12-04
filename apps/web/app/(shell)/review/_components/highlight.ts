@@ -36,6 +36,35 @@ export function matchBand(percent: number): "good" | "fair" | "poor" {
   return percent >= 80 ? "good" : percent >= 60 ? "fair" : "poor";
 }
 
+/**
+ * 4 Dec (M10): a keyword as the panel names it. A grouped ask — "LLM platforms" for a post's
+ * "platforms such as Anthropic, OpenAI, Google" — shows the post's alternatives, since any one
+ * of them meets it.
+ */
+export function keywordLabel(k: Pick<CompareKeyword, "term" | "anyOf">): string {
+  return k.anyOf?.length ? `${k.term} (any of: ${k.anyOf.join(", ")})` : k.term;
+}
+
+/**
+ * 4 Dec (M10): which of the CV's words counts for a keyword when it isn't the keyword itself —
+ * "on your CV via Claude" for "LLM platforms". Null for a missing keyword or one the CV names as
+ * written. The agent decides it (`vocab.backed_by`); this only says it.
+ */
+export function backingNote(k: Pick<CompareKeyword, "status" | "backedBy">): string | null {
+  return k.backedBy && k.status !== "missing" ? `on your CV via ${k.backedBy}` : null;
+}
+
+/** A highlight's tooltip: the keyword, its mark, and what backs it. */
+export function markTitle(k: Pick<CompareKeyword, "term" | "anyOf" | "status" | "backedBy">, markLabel: string): string {
+  const note = backingNote(k);
+  return [keywordLabel(k), markLabel, ...(note ? [note] : [])].join(" · ");
+}
+
+/** The keywords the panel spells out under the key: grouped asks and ones backed by another word. */
+export function explained(keywords: CompareKeyword[]): CompareKeyword[] {
+  return keywords.filter((k) => k.anyOf?.length || backingNote(k));
+}
+
 /** The stats bar's numbers, all from the one response, so they agree with each other. */
 export function compareStats(view: Pick<AtsCompare, "keywords" | "coverage" | "potentialCoverage">) {
   const count = (m: Mark) => view.keywords.filter((k) => k.status === m).length;

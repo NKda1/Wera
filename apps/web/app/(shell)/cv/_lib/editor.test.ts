@@ -17,6 +17,7 @@ import {
   sectionOf,
   skillsChanged,
   skillsCount,
+  valueAt,
 } from "./editor";
 
 const cv: MasterCV = {
@@ -177,5 +178,19 @@ describe("skill chips", () => {
     expect(skillsChanged(d, cv)).toBe(false);
     d.skills.push({ name: "Azure" });
     expect(skillsChanged(d, cv)).toBe(true);
+  });
+});
+
+describe("error paths", () => {
+  // 4 Dec: the editor hides a refused field's error once its value differs from the refused CV's.
+  const cv = { projects: [{ start: "" }, { start: "2026-11" }] } as unknown as MasterCV;
+  it("reads the value an error path points at", () => {
+    expect(valueAt(cv, "projects.1.start")).toBe("2026-11");
+    expect(valueAt(cv, "projects.0.start")).toBe("");
+  });
+  it("is undefined for a path the CV doesn't have", () => {
+    expect(valueAt(cv, "projects.5.start")).toBeUndefined();
+    expect(valueAt(cv, "email")).toBeUndefined();
+    expect(valueAt(null, "projects.0.start")).toBeUndefined();
   });
 });

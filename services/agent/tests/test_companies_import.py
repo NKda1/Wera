@@ -130,6 +130,28 @@ class TestTheSources:
         assert read == 3
         assert [(b.vendor, b.token) for b in boards] == [("lever", "acme")]
 
+    def test_a_job_with_no_usable_identity_is_read_from_its_apply_link(self):
+        read, boards = company_import.boards_from_jobs(
+            [
+                {"applyUrl": "https://acme.recruitee.com/o/analyst"},
+                {
+                    "ats": {"vendor": "un_careers", "board_token": "x", "job_id": "2"},
+                    "applyUrl": "https://apply.workable.com/unicef/j/AB/",
+                },
+                {
+                    "ats": {"vendor": "lever", "board_token": "wise", "job_id": "3"},
+                    "applyUrl": "https://acme.teamtailor.com/jobs/1",
+                },
+                {"applyUrl": "https://example.com/careers/1"},
+            ]
+        )
+        assert read == 4
+        assert [(b.vendor, b.token, b.from_url) for b in boards] == [
+            ("recruitee", "acme", True),
+            ("workable", "unicef", True),
+            ("lever", "wise", False),  # an identity wins over the link
+        ]
+
     def test_a_scratch_url_naming_the_live_database_is_refused(self):
         with pytest.raises(ValueError, match="live database"):
             company_import.refuse_live("postgresql://u:p@localhost:5432/wera")
@@ -223,6 +245,39 @@ class TestTheRealRun:
         with transaction() as session:
             row = session.get(CompanyRow, ("greenhouse", "acme"))
             assert row is not None and row.source == watchlist.SOURCE_JOBS
+
+    def test_a_job_with_only_an_apply_link_seeds_its_board(self, migrated, git, feeds, monkeypatch):
+        """3 Dec: a Teamtailor job found by a Google search carries no `ats`, but its link names the board."""
+        searched = live_job("j2", "unused").model_copy(
+            update={"ats": None, "apply_url": "https://acme.teamtailor.com/jobs/4471023-analyst", "dedupe_key": "x:j2"}
+        )
+        with transaction() as session:
+            save_job(session, searched, created_at=iso(now_ms()))
+        monkeypatch.setattr(company_import, "git_text", lambda ref: "companies: []\n")
+        report = company_import.run(dry_run=False, git_ref="fa28754", today=TODAY, redis=None)
+        assert "teamtailor:acme" in feeds
+        assert report.written == 1
+        with transaction() as session:
+            row = session.get(CompanyRow, ("teamtailor", "acme"))
+            assert row is not None and row.enabled and row.source == watchlist.SOURCE_JOBS
+
+    def test_link_only_boards_are_capped_per_run(self, migrated, git, feeds, monkeypatch):
+        monkeypatch.setattr(company_import, "git_text", lambda ref: "companies: []\n")
+        with transaction() as session:
+            for n in range(3):
+                job = live_job(f"j{n}", "unused").model_copy(
+                    update={"ats": None, "apply_url": f"https://employer{n}.bamboohr.com/careers/{n}", "dedupe_key": f"x:{n}"}
+                )
+                save_job(session, job, created_at=iso(now_ms()))
+        report = company_import.run(dry_run=True, git_ref="fa28754", today=TODAY, redis=None, url_limit=2)
+        assert len([k for k in feeds if k.startswith("bamboohr:")]) == 2
+        assert report.held_back == 1
+
+    def test_the_import_does_not_cap_boards_a_file_or_an_identity_named(self, migrated, git, feeds):
+        """A restore is a person's own one-off: only the link-only guesses are capped."""
+        report = company_import.run(dry_run=True, git_ref="fa28754", today=TODAY, redis=None, url_limit=0)
+        assert {"greenhouse:acme", "lever:deadco", "ashby:emptyltd"} <= set(feeds)
+        assert report.held_back == 0
 
     def test_a_paused_board_is_not_counted_as_a_failure(self, migrated, git, feeds, monkeypatch):
         monkeypatch.setattr(

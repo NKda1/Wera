@@ -21,6 +21,7 @@ import { POST as password } from "./password/route";
 import { POST as reset } from "./reset/route";
 import { POST as resend } from "./resend/route";
 import { POST as signout } from "./signout/route";
+import { POST as updatePassword } from "./update-password/route";
 
 const ENV = {
   NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co",
@@ -33,10 +34,10 @@ function get(path: string): NextRequest {
   return new NextRequest(`https://wera.test${path}`);
 }
 
-function post(path: string, fields: Record<string, string>): NextRequest {
+function post(path: string, fields: Record<string, string>, cookie?: string): NextRequest {
   const body = new FormData();
   for (const [name, value] of Object.entries(fields)) body.set(name, value);
-  return new NextRequest(`https://wera.test${path}`, { method: "POST", body });
+  return new NextRequest(`https://wera.test${path}`, { method: "POST", body, headers: cookie ? { cookie } : undefined });
 }
 
 function where(response: Response): URL {
@@ -98,6 +99,44 @@ describe("auth routes", () => {
         expect(where(response).search).toBe("?error=link");
       }
       expect(verifyOtp).not.toHaveBeenCalled();
+    });
+
+    // Supabase's default email template goes through its own /verify, which comes back with a PKCE
+    // code, not a token hash (3 Dec). Reset links bounced to sign in until this was accepted.
+    it("exchanges a ?code= link and lands on next with the session cookies", async () => {
+      const exchangeCodeForSession = vi.fn(async () => {
+        ssr.cookies?.setAll([SESSION]);
+        return { data: {}, error: null };
+      });
+      const verifyOtp = vi.fn();
+      ssr.auth = { exchangeCodeForSession, verifyOtp };
+      const response = await confirm(get("/auth/confirm?code=pkce-code&next=%2Freset-password"));
+      expect(exchangeCodeForSession).toHaveBeenCalledWith("pkce-code");
+      expect(verifyOtp).not.toHaveBeenCalled();
+      expect(where(response).href).toBe("https://wera.test/reset-password");
+      expect(response.cookies.get(SESSION.name)?.value).toBe("session");
+    });
+
+    it("sends a ?code= link with no next to the jobs, and a refused code back to sign in", async () => {
+      ssr.auth = { exchangeCodeForSession: vi.fn(async () => ({ data: {}, error: null })) };
+      expect(where(await confirm(get("/auth/confirm?code=pkce-code"))).href).toBe("https://wera.test/jobs");
+      ssr.auth = { exchangeCodeForSession: vi.fn(async () => ({ data: {}, error: authError("bad_code_verifier") })) };
+      const refused = await confirm(get("/auth/confirm?code=pkce-code&next=%2Freset-password"));
+      expect(where(refused).search).toBe("?error=link");
+      expect(refused.cookies.getAll()).toHaveLength(0);
+    });
+
+    it("sends a link Supabase itself refused back to sign in, without asking it again", async () => {
+      const verifyOtp = vi.fn();
+      const exchangeCodeForSession = vi.fn();
+      ssr.auth = { verifyOtp, exchangeCodeForSession };
+      const response = await confirm(
+        get("/auth/confirm?error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired"),
+      );
+      expect(where(response).pathname).toBe("/login");
+      expect(where(response).searchParams.get("error")).toBe("link");
+      expect(verifyOtp).not.toHaveBeenCalled();
+      expect(exchangeCodeForSession).not.toHaveBeenCalled();
     });
 
     it("never sends the person to another site", async () => {
@@ -221,17 +260,94 @@ describe("auth routes", () => {
   });
 
   describe("/auth/signout", () => {
-    it("ends the session and sends the person to sign in with a 303, clearing the cookies", async () => {
+    const COOKIES = "sb-example-auth-token.0=a; sb-example-auth-token.1=b; sb-example-auth-token-code-verifier=c; theme=dark";
+
+    function expired(response: Response): string[] {
+      return response.headers
+        .getSetCookie()
+        .filter((line) => /Max-Age=0/i.test(line))
+        .map((line) => line.split("=")[0]);
+    }
+
+    it("ends every session and sends the person to the landing page with a 303, clearing the cookies", async () => {
       const signOut = vi.fn(async () => {
         ssr.cookies?.setAll([{ name: SESSION.name, value: "", options: { path: "/", maxAge: 0 } }]);
         return { error: null };
       });
       ssr.auth = { signOut };
-      const response = await signout(post("/auth/signout", {}));
-      expect(signOut).toHaveBeenCalled();
+      const response = await signout(post("/auth/signout", {}, COOKIES));
+      expect(signOut).toHaveBeenCalledWith({ scope: "global" });
       expect(response.status).toBe(303);
-      expect(where(response).href).toBe("https://wera.test/login");
+      expect(where(response).href).toBe("https://wera.test/");
+      expect(response.headers.get("cache-control")).toBe("no-store");
       expect(response.headers.get("set-cookie")).toMatch(new RegExp(`${SESSION.name}=;.*Max-Age=0`, "i"));
+      expect(expired(response)).toEqual(
+        expect.arrayContaining(["sb-example-auth-token.0", "sb-example-auth-token.1", "sb-example-auth-token-code-verifier"]),
+      );
+      expect(expired(response)).not.toContain("theme");
+    });
+
+    it.each([
+      ["returns an error", async () => ({ error: authError("session_not_found") })],
+      [
+        "throws",
+        async () => {
+          throw new Error("network");
+        },
+      ],
+    ])("still clears every sb- cookie when Supabase %s", async (_how, signOut) => {
+      ssr.auth = { signOut: vi.fn(signOut) };
+      const response = await signout(post("/auth/signout", {}, COOKIES));
+      expect(response.status).toBe(303);
+      expect(where(response).href).toBe("https://wera.test/");
+      expect(expired(response).sort()).toEqual(["sb-example-auth-token-code-verifier", "sb-example-auth-token.0", "sb-example-auth-token.1"]);
+    });
+  });
+
+  describe("/auth/update-password", () => {
+    const fields = { password: "long-enough-1", confirm: "long-enough-1" };
+
+    it.each([
+      [{ password: "long-enough-1", confirm: "long-enough-2" }, "mismatch"],
+      [{ password: "short", confirm: "short" }, "short"],
+    ])("refuses %o as ?error=%s without asking Supabase", async (form, key) => {
+      const updateUser = vi.fn();
+      ssr.auth = { updateUser };
+      const response = await updatePassword(post("/auth/update-password", form));
+      expect(response.status).toBe(303);
+      expect(where(response).pathname).toBe("/reset-password");
+      expect(where(response).searchParams.get("error")).toBe(key);
+      expect(updateUser).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["same_password", "same"],
+      ["weak_password", "weak"],
+      ["reauthentication_needed", "expired"],
+      ["session_not_found", "expired"],
+      ["unexpected_failure", "update"],
+    ])("passes on a new password refused with %s as ?error=%s", async (code, key) => {
+      ssr.auth = { updateUser: vi.fn(async () => ({ data: { user: null }, error: authError(code) })) };
+      const response = await updatePassword(post("/auth/update-password", fields));
+      expect(response.status).toBe(303);
+      expect(where(response).pathname).toBe("/reset-password");
+      expect(where(response).searchParams.get("error")).toBe(key);
+    });
+
+    it("says the link has run out when there is no session", async () => {
+      const missing = { message: "Auth session missing!", name: "AuthSessionMissingError", status: 400, code: undefined };
+      ssr.auth = { updateUser: vi.fn(async () => ({ data: { user: null }, error: missing })) };
+      const response = await updatePassword(post("/auth/update-password", fields));
+      expect(where(response).searchParams.get("error")).toBe("expired");
+    });
+
+    it("saves the password and lands on the jobs with a notice", async () => {
+      const updateUser = vi.fn(async () => ({ data: { user: {} }, error: null }));
+      ssr.auth = { updateUser };
+      const response = await updatePassword(post("/auth/update-password", fields));
+      expect(updateUser).toHaveBeenCalledWith({ password: "long-enough-1" });
+      expect(response.status).toBe(303);
+      expect(where(response).href).toBe("https://wera.test/jobs?notice=password");
     });
   });
 });

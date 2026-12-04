@@ -7,11 +7,11 @@ scorer reads changed; the review list is re-scored first and the board is offere
 """
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from wera_agent.clock import iso
 from wera_agent.db.models import FitReportRow, IntakeRunRow, LlmCallRow
-from wera_agent.db.session import transaction
+from wera_agent.db.session import engine, transaction
 from wera_agent.errors import ApiError
 from wera_agent.graphs import intake
 from wera_agent.llm.prompts import cv_text
@@ -134,11 +134,26 @@ class TestAnEdit:
 
 
 class TestStartingFresh:
-    def test_starting_fresh_needs_clearing_allowed(self, api, monkeypatch):
+    def test_starting_fresh_is_the_accounts_own_choice(self, api, monkeypatch):
+        """4 Dec: offered on every import, `allow_clear_jobs` or not. It clears this account's jobs and
+        nothing else: another account's jobs and the shared crawl cache stay."""
         pinned = store_module.wera().model_copy(update={"allow_clear_jobs": False})
         monkeypatch.setattr(store_module, "wera", lambda: pinned)
+        cols = "id, dedupe_key, status, title, company, posted_at, first_seen, snoozed_until, data, questions"
+        with engine().begin() as conn:
+            conn.execute(text(f"insert into jobs ({cols}, user_id) select {cols}, 'someone-else' from jobs limit 1"))
+            conn.execute(
+                text(
+                    "insert into crawl_cache (key, kind, payload, stored_at, expires_at)"
+                    " values ('k', 'search', '{}', '2026-12-04T00:00:00Z', '2099-01-01T00:00:00Z')"
+                )
+            )
         cv = api.ok("GET", "/cv")
-        assert api.code("PUT", "/cv?replace=true&fresh=true", cv) == "CLEAR_JOBS_OFF"
+        api.ok("PUT", "/cv?replace=true&fresh=true", cv)
+        with engine().connect() as conn:
+            owners = dict(conn.execute(text("select user_id, count(*) from jobs group by user_id")).all())
+            assert owners == {"someone-else": 1}
+            assert conn.execute(text("select count(*) from crawl_cache")).scalar() == 1
 
     def test_the_daily_limit_counts_from_a_reset(self, client):
         """The scores those calls bought are gone; counting them left a cleared list unscorable

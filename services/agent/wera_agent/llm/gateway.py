@@ -574,6 +574,8 @@ def structured[Out: BaseModel](
 
     Retries live inside this span rather than beside it: one task is one unit of work to the
     caller, however many attempts it took, and `llm.attempts` says when it took more than one.
+    Since 3 Dec each attempt's request to OpenRouter is a child span as well (`instrument_httpx`
+    in observability.py; the openai client is httpx underneath), so the retries can be seen too.
 
     `max_tokens` replaces the task's configured ceiling for this call, for a task whose answer
     grows with its input — the Strategist writes one market per country it is asked about.

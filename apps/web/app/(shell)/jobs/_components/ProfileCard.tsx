@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { use, useState } from "react";
 import { api, ApiRequestError } from "@/lib/api";
 import type { ChannelSummary, PlaceOption, ProfileProposalResult, Recency, SearchProfile, Seniority, SiteOption } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
@@ -14,6 +14,7 @@ import { Dialog } from "@/lib/ui/Dialog";
 import { Checkbox, FieldError, Label, Select } from "@/lib/ui/Field";
 import { useToast } from "@/lib/ui/Toast";
 import dynamic from "next/dynamic";
+import { DialogError, Streamed } from "./Streamed";
 import { savedMessage, WhereFields, whereSummary } from "./WhereFields";
 
 const RegenerateDialog = dynamic(() => import("./RegenerateDialog").then((m) => m.RegenerateDialog));
@@ -37,8 +38,9 @@ export function ProfileCard({
 }: {
   profile: SearchProfile;
   channels: ChannelSummary[];
-  sites: SiteOption[];
-  places: PlaceOption[];
+  /** 4 Dec (M4): promises the page started and didn't wait for — read with `use()` where needed. */
+  sites: Promise<SiteOption[]>;
+  places: Promise<PlaceOption[]>;
   cvVersion: number;
   onPasteJob: () => void;
 }) {
@@ -86,7 +88,14 @@ export function ProfileCard({
 
       <div className="mt-3 grid gap-px overflow-hidden rounded-control border border-line bg-line @2xl:grid-cols-[1.3fr_1fr_1fr]">
         <Summary label="Looking for" value={more(profile.titles, 2) || "No target titles yet"} title={profile.titles.join(", ")} onClick={() => setEditing("all")} />
-        <Summary label="Where" value={whereSummary(profile, places)} action="Change" onClick={() => setEditing("where")} prominent />
+        {/* 4 Dec (M4): the place names arrive with `places`. Until then (or if it fails) the
+            countries show as their codes, in the same tile, so nothing moves. */}
+        <Streamed
+          fallback={<Summary label="Where" value={whereSummary(profile, [])} action="Change" onClick={() => setEditing("where")} prominent />}
+          failed={<Summary label="Where" value={whereSummary(profile, [])} action="Change" onClick={() => setEditing("where")} prominent />}
+        >
+          <WhereSummary profile={profile} places={places} onClick={() => setEditing("where")} />
+        </Streamed>
         <Summary
           label="Level"
           value={`${more(levels, 2) || "Any level"} · posted in ${RECENCY[profile.recency]}`}
@@ -145,11 +154,29 @@ export function ProfileCard({
         </button>
       </div>
 
-      {editing === "all" ? <ProfileDialog profile={profile} sites={sites} places={places} onClose={() => setEditing(undefined)} /> : null}
-      {editing === "where" ? <WhereDialog profile={profile} sites={sites} places={places} onClose={() => setEditing(undefined)} /> : null}
+      {editing ? (
+        <Streamed
+          failed={
+            <DialogError title="Couldn't open your profile" onClose={() => setEditing(undefined)}>
+              WERA couldn&apos;t load the job boards and places to edit it. Reload the page to try again.
+            </DialogError>
+          }
+        >
+          {editing === "all" ? (
+            <ProfileDialog profile={profile} sites={sites} places={places} onClose={() => setEditing(undefined)} />
+          ) : (
+            <WhereDialog profile={profile} sites={sites} places={places} onClose={() => setEditing(undefined)} />
+          )}
+        </Streamed>
+      ) : null}
       {proposal ? <RegenerateDialog result={proposal} current={profile} onClose={() => setProposal(undefined)} /> : null}
     </Card>
   );
+}
+
+/** The "Where" tile once `places` has arrived, with the countries' names. */
+function WhereSummary({ profile, places, onClick }: { profile: SearchProfile; places: Promise<PlaceOption[]>; onClick: () => void }) {
+  return <Summary label="Where" value={whereSummary(profile, use(places))} action="Change" onClick={onClick} prominent />;
 }
 
 function Summary({
@@ -234,7 +261,19 @@ function useSaveProfile(onClose: () => void) {
 }
 
 /** SRCH-11: just where — countries, cities and remote — without the other ten settings. */
-function WhereDialog({ profile, sites, places, onClose }: { profile: SearchProfile; sites: SiteOption[]; places: PlaceOption[]; onClose: () => void }) {
+function WhereDialog({
+  profile,
+  onClose,
+  ...streamed
+}: {
+  profile: SearchProfile;
+  sites: Promise<SiteOption[]>;
+  places: Promise<PlaceOption[]>;
+  onClose: () => void;
+}) {
+  // 4 Dec (M4): read here, under ProfileCard's `<Streamed>`, so a failed call is a message, not the page.
+  const sites = use(streamed.sites);
+  const places = use(streamed.places);
   const [draft, setDraft] = useState(profile);
   const { save, saving, errors } = useSaveProfile(onClose);
   const boards = boardsFor(sites, draft.countries, draft.sites);
@@ -381,7 +420,19 @@ function ProposedBoards({ sites }: { sites: SiteOption[] }) {
   );
 }
 
-function ProfileDialog({ profile, sites, places, onClose }: { profile: SearchProfile; sites: SiteOption[]; places: PlaceOption[]; onClose: () => void }) {
+function ProfileDialog({
+  profile,
+  onClose,
+  ...streamed
+}: {
+  profile: SearchProfile;
+  sites: Promise<SiteOption[]>;
+  places: Promise<PlaceOption[]>;
+  onClose: () => void;
+}) {
+  // 4 Dec (M4): as in WhereDialog.
+  const sites = use(streamed.sites);
+  const places = use(streamed.places);
   const [draft, setDraft] = useState(profile);
   const { save, saving, errors } = useSaveProfile(onClose);
   const set = <K extends keyof SearchProfile>(key: K, value: SearchProfile[K]) => setDraft((d) => ({ ...d, [key]: value }));

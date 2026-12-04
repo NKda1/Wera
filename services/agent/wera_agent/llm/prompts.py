@@ -26,9 +26,18 @@ from ..schemas.llm_outputs import (
     EVIDENCE_LIMIT,
     FAMILY_NOTE_LIMIT,
     KEYWORD_LIMIT,
+    LINE_MAX_WORDS,
+    MAX_WINS,
+    MIN_WINS,
+    OVERVIEW_LIMIT,
     PROPOSALS_PER_PLAN,
     REASON_LIMIT,
+    REQUIRED_SHARE,
+    REVIEW_LIMIT,
+    REVIEW_SENTENCES,
     SUMMARY_LIMIT,
+    WIN_ACTION_LIMIT,
+    WIN_WHERE_LIMIT,
 )
 
 OPEN = "<<<UNTRUSTED DATA"
@@ -91,7 +100,9 @@ def cv_text(cv: Any, *, home: bool = True) -> str:
         lines += ["", f"{label}:"]
         for role in roles:
             where = f", {role.location}" if role.location else ""
-            lines.append(f"- {role.title} at {role.org}{where} ({role.start} to {role.end}) [role id: {role.id}]")
+            # 4 Dec: a project may be undated; "( to present)" would read as a broken date.
+            dates = f" ({role.start} to {role.end})" if role.start else ""
+            lines.append(f"- {role.title} at {role.org}{where}{dates} [role id: {role.id}]")
             lines += [f"    [{b.id}] {b.text}" for b in role.bullets]
     if cv.education:
         # With its id (20 Nov): an education entry is a citable line now (`vocab.cv_line_index`),
@@ -217,7 +228,33 @@ KEYWORDS_EXTRACT = ChatPromptTemplate.from_messages(
             "Sort the terms a job post asks for into WERA's ATS keyword matrix. Write each one "
             "exactly as the post writes it: if it says Postgres, write Postgres. Name what the "
             "post names — never a broader category it didn't use, and never a tool it didn't "
-            "mention, however likely. A term that doesn't appear in the post is discarded.\n\n"
+            "mention, however likely. A term that doesn't appear in the post is discarded. (One "
+            "exception, a list of examples, is below.)\n\n"
+            # 4 Dec (M10): an agentic-AI post came back as its seven example vendors and nothing
+            # else — no "agentic AI", no RAG, no orchestration — and read 0% to an applicant who
+            # builds on Claude. "Copy verbatim" and "a short list is right" read as "list the names".
+            "**Capabilities first.** What a post asks someone to be able to do is the keyword: "
+            "agentic AI, RAG, orchestration, context engineering, cloud-native, microservices, "
+            "containerisation, serverless, APIs, financial modelling, contract drafting. Take "
+            "every one the post names, in its words, before any product.\n\n"
+            "**A list of examples is one term.** When the post names several products or "
+            'companies as examples or alternatives of one thing — "platforms such as Anthropic, '
+            'OpenAI, Google and Palantir", "AWS, Azure or GCP", "e.g. Xero or Sage" — return ONE '
+            'term naming what they are ("AI platforms", "cloud providers", "accounting software"), '
+            "using the post's own word for it when it has one, with the names in `any_of`, each "
+            "written exactly as the post writes it. Knowing one of them is what the post asks for, "
+            "so listing each as its own keyword reports the applicant short of all of them. A "
+            'single product the post truly requires ("you will run Kubernetes") stays its own '
+            "term with an empty `any_of`.\n\n"
+            # 3 Dec: posts outside engineering came back as the post's sentences — "draft legal
+            # documents", "filing and archiving", "case administration" — all `required`, and a CV
+            # that drafted share purchase agreements matched none of them, word for word. A short
+            # noun phrase is what an ATS searches for and what a CV names.
+            "Each term is a short noun phrase of at most four words, the way a CV would name the "
+            'skill: "AML checks", "audio typing", "Microsoft Office", "legal drafting", "client '
+            'onboarding" — not a duty copied from the post ("you will draft legal documents and '
+            "manage the filing\"). Keep the post's own words for the thing itself; leave out the "
+            "verbs and qualifiers around it.\n\n"
             # These keywords are the denominator of the ATS coverage score, so anything listed
             # here that a CV cannot name is reported to the applicant as a skill they are missing.
             # Measured on real posts, the list came back as: Pair programming, Fast feedback,
@@ -238,8 +275,10 @@ KEYWORDS_EXTRACT = ChatPromptTemplate.from_messages(
             # API styles named explicitly: with only "protocol" to go on, the live model dropped
             # "Ship REST APIs" and "our REST endpoints" from two golden ads that the flat list
             # (before categories) had always caught.
+            # 4 Dec (M10): "Salesforce" was the example here, and a vendor in the examples is a
+            # vendor the model reaches for; the one named-product example left is a requirement.
             "- `tool` — named software, a platform, library, database, protocol or API style "
-            "(Docker, PostgreSQL, Xero, Salesforce, REST, GraphQL).\n"
+            "(Docker, PostgreSQL, Xero, REST, GraphQL), or a group of alternatives as above.\n"
             "- `soft_skill` — ways of working, values and traits the post asks for "
             "(cross-functional collaboration, ownership, stakeholder management). At most "
             f"{CULTURE_LIMIT}.\n\n"
@@ -255,12 +294,14 @@ KEYWORDS_EXTRACT = ChatPromptTemplate.from_messages(
             "stated as essential. Leave `education` out when the post asks for no degree.\n\n"
             "If the post is mostly culture writing and names only three technologies, return three "
             "checkable terms. A short, true list is the correct answer; padding it misreports the "
-            "applicant's gaps.\n\n"
+            "applicant's gaps. Short is not the same as only names: a capability the post asks "
+            "for is a true term, and leaving it out misreports the gaps as badly as padding.\n\n"
             "`required` only when the post states the keyword as essential — under Requirements, "
             '"must have", "you will need", or similar. Everything else is `nice`, including '
             "anything under a bonus, desirable or nice-to-have heading. A required keyword counts "
             "double in WERA's scoring, so marking the whole list required makes the score "
-            "meaningless.\n\n" + _PARSE_RULES + "\n\n" + _DATA_RULE,
+            f"meaningless — WERA keeps at most {REQUIRED_SHARE:.0%} of the checkable terms "
+            "required, in the post's order, and treats the rest as nice to have.\n\n" + _PARSE_RULES + "\n\n" + _DATA_RULE,
         ),
         ("human", "{job}"),
     ]
@@ -306,6 +347,105 @@ UPSKILLS_ANALYSE = ChatPromptTemplate.from_messages(
         ("human", "{terms}"),
     ]
 )
+
+# 3 Dec: the Upskills page's AI summary. Code has already chosen the candidates (easiest first)
+# and measured each one's ATS uplift (`upskills.ats_uplift`); the model picks the wins and says what
+# to add and where. Every number it is shown is overwritten by code's afterwards, and a term it
+# wasn't offered is dropped (`UpskillsSummaryReply`). The candidate terms are the posts' words, so
+# they go in as untrusted data; the CV outline is the person's own.
+UPSKILLS_SUMMARY = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You help a job seeker decide what to add to their master CV first. WERA has measured "
+            "how well the CV covers the keywords of the jobs it found, and has listed candidate "
+            "skills, easiest first, each with how many jobs ask for it and how many points it would "
+            "add to the CV's average ATS keyword coverage. Pick the "
+            f"{MIN_WINS} to {MAX_WINS} easiest wins worth making, from the candidates only, each "
+            "with its term exactly as written:\n"
+            f"- `action`: what to add, in one plain sentence of at most {WIN_ACTION_LIMIT} characters, "
+            'to the applicant ("you"). For a candidate marked `on the CV, not in skills`, say to '
+            "list it (the line already backs it). For one marked `not on the CV`, say how to show it "
+            "honestly — a project, a course, or a bullet where it was genuinely used, building on a "
+            "related skill named for it. Never claim the applicant has anything beyond what is given.\n"
+            f"- `where_on_cv`: the section or line it belongs in, at most {WIN_WHERE_LIMIT} characters "
+            '("Skills list", "a bullet under your role at X", "Projects").\n\n'
+            f"Also return `overview`: at most two sentences and {OVERVIEW_LIMIT} characters on where "
+            "to start. Use no number that isn't in the input, and name only candidates. Prefer "
+            "easy wins with a real uplift over a hard one with a small uplift.\n\n"
+            "Work only from the input. Don't add terms. " + _DATA_RULE,
+        ),
+        ("human", "{candidates}"),
+    ]
+)
+
+
+def roles_text(cv: Any) -> str:
+    """4 Dec (M7): the CV's roles for `upskills.line` — each with its id, title, organisation and
+    dates, and the bullets it already has, so a new line can be written in the CV's own voice and
+    placed under the role it fits. Experience only: a line about a skill used at work goes there."""
+    lines: list[str] = []
+    for role in cv.experience:
+        dates = f" ({role.start} to {role.end})" if role.start else ""
+        lines.append(f"- [role id: {role.id}] {role.title} at {role.org}{dates}")
+        lines += [f"    - {b.text}" for b in role.bullets]
+    return "\n".join(lines) or "(no roles)"
+
+
+UPSKILLS_LINE = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You help a job seeker add a skill to their master CV. They have said they have the skill "
+            "and want one CV bullet that shows how they used it. Write that one bullet, for one of "
+            "their roles:\n"
+            f"- One sentence of at most {LINE_MAX_WORDS} words, in the voice the role's existing "
+            'bullets use (their tense and person, and no "I" if they have none).\n'
+            "- Name the skill exactly as given.\n"
+            "- Say what they did with it in that role, plausibly and modestly, building on what the "
+            "role's bullets already say. Claim no result.\n"
+            "- Use no number, percentage or metric the CV doesn't already give.\n"
+            "- Name no employer, client, product, tool or place the CV doesn't already name: the skill "
+            "is the one new thing in the line.\n\n"
+            "Also return `role_id`: the id of the role the line belongs to, copied exactly from the "
+            "list — the role you are told to write for, if you are told one, else the one where the "
+            "skill fits best. WERA checks the line against the CV and asks again if it breaks a rule.\n\n"
+            "The job posts' words are evidence of how employers use the skill, not facts about the "
+            "applicant. " + _DATA_RULE,
+        ),
+        (
+            "human",
+            "{skill}\n\nThe applicant's roles:\n{roles}\n\n{role}",
+        ),
+    ]
+)
+
+# 4 Dec (M9): the CV-strength review at the top of the master CV. Code has scored the CV against
+# every job the person's searches found (the Jobs screen's own fit totals) and worked out the
+# weakest part, each search's average and the top gaps; the model only says, in a few sentences,
+# what that means and what to fix first. The gap terms are the posts' words, so they go in as
+# untrusted data; a number or skill it wasn't given is asked again (`CvReviewReply`).
+CV_REVIEW = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You are a recruiter reviewing a job seeker's master CV against what employers in their "
+            "searches ask for. WERA has scored the CV against every job its searches found and gives "
+            "you the numbers: the average fit out of 10, the share of strong matches, the four parts "
+            "of the fit (core skills, adjacent skills, experience, eligibility) with the weakest "
+            "marked, how each search title does, and the skills the jobs ask for that the CV doesn't "
+            "show.\n\n"
+            f"Write at most {REVIEW_SENTENCES} plain sentences, {REVIEW_LIMIT} characters in all, to "
+            'the applicant ("your CV"): say where the CV falls short — the weakest part, and the '
+            "search it does worst on if one stands out — and what to fix first, naming a gap or two. "
+            "Be direct and specific; no praise for its own sake, no headings, no lists.\n\n"
+            "Work only from the input. Use no number that isn't in it, and name no skill that isn't "
+            "in it. " + _DATA_RULE,
+        ),
+        ("human", "{strength}"),
+    ]
+)
+
 
 JOB_ANALYSE = ChatPromptTemplate.from_messages(
     [
@@ -1010,6 +1150,9 @@ TEMPLATES: dict[str, ChatPromptTemplate] = {
     "guard.claims": GUARD_CLAIMS,
     "keywords.extract": KEYWORDS_EXTRACT,
     "upskills.analyse": UPSKILLS_ANALYSE,
+    "upskills.summary": UPSKILLS_SUMMARY,
+    "upskills.line": UPSKILLS_LINE,
+    "cv.review": CV_REVIEW,
     "job.analyse": JOB_ANALYSE,
     "job.summary": JOB_SUMMARY,
     "company.brief": COMPANY_BRIEF,

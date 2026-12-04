@@ -131,3 +131,103 @@ class TestTheCliConfiguresItsOwnTracing:
         from wera_agent.observability import configure
 
         configure()  # no app, no exception
+
+
+class TestWhatACallLeavesBehind:
+    """3 Dec: outbound HTTP, Postgres and Redis are traced. The URL is the one free-text
+    attribute that comes with them, and three providers put a key or the person in it."""
+
+    @pytest.mark.parametrize(
+        ("url", "kept", "gone"),
+        [
+            # Adzuna: both credentials in the query, beside the search that makes the span useful.
+            (
+                "https://api.adzuna.com/v1/api/jobs/gb/search/1?app_id=AB12&app_key=CD34&what=python&where=london",
+                ["api.adzuna.com/v1/api/jobs/gb/search/1", "what=python", "where=london"],
+                ["AB12", "CD34"],
+            ),
+            # Jooble: the key is the last path segment.
+            ("https://jooble.org/api/9f1e-secret-key", ["jooble.org/api/"], ["9f1e-secret-key"]),
+            # Careerjet: the person's IP and browser, by its terms, on every call.
+            (
+                "https://search.api.careerjet.net/v4/query?user_ip=203.0.113.9&user_agent=Mozilla&keywords=nurse",
+                ["keywords=nurse"],
+                ["203.0.113.9", "Mozilla"],
+            ),
+            # Credentials in the authority, and a key-shaped value under an innocent name.
+            (
+                "https://user:hunter2@example.com/feed?q=sk-or-v1-abcdef123",
+                ["example.com/feed"],
+                ["hunter2", "sk-or-v1-abcdef123"],
+            ),
+        ],
+    )
+    def test_clean_url_keeps_the_route_and_drops_the_secrets(self, url, kept, gone):
+        from wera_agent.observability import clean_url
+
+        cleaned = clean_url(url)
+        for part in kept:
+            assert part in cleaned, cleaned
+        for part in gone:
+            assert part not in cleaned, cleaned
+
+    def test_the_http_span_carries_the_cleaned_url(self, traced):
+        """Through a real instrumented client, so a change in where OpenTelemetry keeps the URL
+        (`http.url` or `url.full`) fails here rather than leaking a key."""
+        import httpx
+
+        from wera_agent.observability import _clean_url_attributes
+
+        exporter, _ = traced
+        client = httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(200, json={})))
+        logfire.instrument_httpx(client, request_hook=_clean_url_attributes)
+        client.get("https://api.adzuna.com/v1/api/jobs/gb/search/1?app_id=AB12&app_key=CD34&what=python")
+        spans = [
+            s
+            for s in exporter.exported_spans_as_dict()
+            if s["attributes"].get("http.method") or s["attributes"].get("http.request.method")
+        ]
+        assert spans, [s["name"] for s in exporter.exported_spans_as_dict()]
+        dumped = json.dumps(spans)
+        assert "what=python" in dumped
+        assert "CD34" not in dumped and "AB12" not in dumped
+
+
+class TestQuietNoise:
+    def test_scheduler_info_lines_stay_out_of_logfire_but_warnings_reach_it(self):
+        import logging
+
+        from wera_agent.observability import QuietBelowWarning
+
+        quiet = QuietBelowWarning("apscheduler", "httpx")
+
+        def record(name: str, level: int) -> logging.LogRecord:
+            return logging.LogRecord(name, level, __file__, 1, "msg", (), None)
+
+        assert not quiet.filter(record("apscheduler.scheduler", logging.INFO))
+        assert not quiet.filter(record("apscheduler.executors.default", logging.INFO))
+        assert not quiet.filter(record("httpx", logging.INFO))
+        assert quiet.filter(record("apscheduler.scheduler", logging.WARNING))
+        assert quiet.filter(record("apschedulerish", logging.INFO))
+        assert quiet.filter(record("wera_agent.api.scheduler", logging.INFO))
+
+    @pytest.mark.parametrize(
+        ("path", "suppressed"),
+        [("/intake/runs/run-1", True), ("/healthz", True), ("/intake/runs/run-1/cancel", False), ("/jobs", False)],
+    )
+    def test_a_poll_runs_with_instrumentation_suppressed(self, path, suppressed):
+        """A poll's own span is excluded; without suppression its database read would start a
+        trace of its own on every poll."""
+        import asyncio
+
+        from opentelemetry.instrumentation.utils import is_instrumentation_enabled
+
+        from wera_agent.observability import QuietPolls
+
+        seen: list[bool] = []
+
+        async def inner(_scope, _receive, _send):
+            seen.append(is_instrumentation_enabled())
+
+        asyncio.run(QuietPolls(inner)({"type": "http", "path": path}, None, None))
+        assert seen == [not suppressed]

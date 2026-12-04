@@ -2,17 +2,15 @@
 
 import { Check, ChevronDown, Plus } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useEffect, useId, useState } from "react";
-import { api } from "@/lib/api";
 import type { NextMove, QuickWin } from "@/lib/types";
 import { Button, Spinner } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { Chip } from "@/lib/ui/Chip";
 import { cn } from "@/lib/ui/cn";
 import { Dialog } from "@/lib/ui/Dialog";
-import { useToast } from "@/lib/ui/Toast";
-import { MOVE_KINDS, MOVES_SHOWN, moveDetails, moveLine, movesInView, rescoreNote, withSkill } from "@/lib/upskills";
+import { MOVE_KINDS, MOVES_SHOWN, moveDetails, moveLine, movesInView, WINS_SHOWN, winsInView, winsToAdd } from "@/lib/upskills";
+import { busyKey, useAddSkill } from "./useAddSkill";
 
 // Two text sizes on this card, no more: 15px for what you read, `text-small` for what supports it.
 const LABEL = "text-small font-semibold uppercase tracking-[0.04em] text-ink-2";
@@ -26,12 +24,15 @@ const LABEL = "text-small font-semibold uppercase tracking-[0.04em] text-ink-2";
  *    term, its kind as a badge, and what would close it in muted text. Who asks and the analyst's
  *    word on which roles sit behind a "More" disclosure, never a tooltip. A click on the term
  *    opens its row in the table below;
- *  * "Quick wins" as compact chips, each with a "+" ("Add X to my skills"): the ordinary CV save,
- *    adding to the skills list only, never deleting (CV-08). The first add asks first, because a
- *    CV change re-scores the shortlist. The CV lines behind them are one disclosure away.
+ *  * "Quick wins", each with a "+" ("Add X to my skills"): the ordinary CV save, adding to the
+ *    skills list only, never deleting (CV-08). The first add asks first, because a CV change
+ *    re-scores the shortlist. The CV lines behind them are one disclosure away, closed until asked.
+ *    4 Dec (M11, the user: "the quick wins is just one massive big list"): a ranked list of six —
+ *    term, how many jobs ask, Add — with "Show all (n)" for the rest and "Add all (n)" at its head,
+ *    one save for every win not added yet.
  *
  *  This replaces the old "Already on your CV — say so" card; the chart's quick-win clicks land
- *  here (`winAnchor`). */
+ *  here (`winAnchor`). 4 Dec (M7): the add itself is `useAddSkill`, shared with the AI summary. */
 export function StartCard({
   summary,
   moves,
@@ -53,14 +54,12 @@ export function StartCard({
   winAnchor: (term: string) => string;
   onMove: (term: string) => void;
 }) {
-  const toast = useToast();
-  const router = useRouter();
   const id = useId();
-  const [added, setAdded] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState<string>();
-  const [asking, setAsking] = useState<QuickWin>();
-  const [agreed, setAgreed] = useState(false);
+  const { added, busy, asking, note, request, confirm, cancel } = useAddSkill({ rescoreJobs, allowance });
   const [all, setAll] = useState(false);
+  const [allWins, setAllWins] = useState(false);
+  const winsView = winsInView(wins, allWins, WINS_SHOWN, win);
+  const toAdd = winsToAdd(wins, added);
   const [lines, setLines] = useState(false);
   const { shown, total } = movesInView(moves, all);
 
@@ -68,27 +67,6 @@ export function StartCard({
   useEffect(() => {
     if (win) setLines(true);
   }, [win]);
-
-  const add = async (w: QuickWin) => {
-    setAsking(undefined);
-    setAgreed(true);
-    setBusy(w.term);
-    try {
-      const cv = await api.getCv();
-      const next = withSkill(cv, w.term);
-      if (next !== cv) await api.putCv(next);
-      setAdded((s) => new Set(s).add(w.term));
-      toast({
-        tone: "ok",
-        message: next === cv ? `${w.term} is in your skills already.` : `Added ${w.term} to your skills. Re-scoring your shortlist…`,
-        action: { label: "Open CV", onClick: () => router.push("/cv") },
-      });
-    } catch (err) {
-      toast({ tone: "error", message: err instanceof Error ? err.message : `Couldn't add ${w.term}.` });
-    } finally {
-      setBusy(undefined);
-    }
-  };
 
   return (
     <Card className="p-5 sm:p-7" aria-labelledby="start-title">
@@ -130,14 +108,28 @@ export function StartCard({
         </section>
 
         <section aria-labelledby="wins-title">
-          <h3 id="wins-title" className={LABEL}>
-            Quick wins
-          </h3>
-          <p className="mt-3 text-small text-ink-2">Your CV shows these in a line, but your skills list doesn&apos;t name them. Add the ones you&apos;d claim.</p>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <h3 id="wins-title" className={LABEL}>
+              Quick wins
+            </h3>
+            {toAdd.length > 1 ? (
+              <button
+                type="button"
+                onClick={() => request(toAdd)}
+                disabled={!!busy}
+                aria-busy={busy === busyKey(toAdd) || undefined}
+                className="inline-flex min-h-9 items-center gap-1.5 border border-line bg-surface px-3 text-small font-semibold text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:opacity-50 pointer-coarse:min-h-11"
+              >
+                {busy === busyKey(toAdd) ? <Spinner /> : <Plus className="size-4" aria-hidden="true" />}
+                Add all ({toAdd.length})
+              </button>
+            ) : null}
+          </div>
+          <p className="mt-2 text-small text-ink-2">Your CV shows these in a line, but your skills list doesn&apos;t name them. Add the ones you&apos;d claim.</p>
           {wins.length ? (
             <>
-              <ul className="mt-3 flex flex-wrap gap-2">
-                {wins.map((w) => {
+              <ol className="mt-2 divide-y divide-line border-y border-line">
+                {winsView.shown.map((w) => {
                   const done = added.has(w.term) || w.inSkills;
                   return (
                     <li
@@ -145,11 +137,14 @@ export function StartCard({
                       id={winAnchor(w.term)}
                       tabIndex={-1}
                       className={cn(
-                        "inline-flex max-w-full scroll-mt-24 items-center border bg-surface text-small font-semibold text-ink outline-none focus-visible:ring-2 focus-visible:ring-forest-700",
-                        win === w.term ? "border-forest-700 bg-mint-100" : "border-line",
+                        "flex scroll-mt-24 items-center gap-3 py-1.5 pl-2 outline-none focus-visible:ring-2 focus-visible:ring-forest-700",
+                        win === w.term && "bg-mint-100",
                       )}
                     >
-                      <span className="py-1.5 pr-1 pl-3 [overflow-wrap:anywhere]">{w.term}</span>
+                      <span className="min-w-0 flex-1 text-[15px] font-semibold text-ink [overflow-wrap:anywhere]">{w.term}</span>
+                      <span className="shrink-0 text-small text-ink-2 tabular-nums">
+                        {w.jobs} job{w.jobs === 1 ? "" : "s"}
+                      </span>
                       {done ? (
                         <span className="inline-flex size-9 shrink-0 items-center justify-center text-forest-700 pointer-coarse:size-11">
                           <Check className="size-4" aria-hidden="true" />
@@ -161,8 +156,8 @@ export function StartCard({
                           aria-label={`Add ${w.term} to my skills`}
                           aria-busy={busy === w.term || undefined}
                           disabled={!!busy}
-                          onClick={() => (agreed ? void add(w) : setAsking(w))}
-                          className="inline-flex size-9 shrink-0 items-center justify-center border-l border-line text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:opacity-50 pointer-coarse:size-11"
+                          onClick={() => request([w.term])}
+                          className="inline-flex size-9 shrink-0 items-center justify-center border border-line text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:opacity-50 pointer-coarse:size-11"
                         >
                           {busy === w.term ? <Spinner /> : <Plus className="size-4" aria-hidden="true" />}
                         </button>
@@ -170,7 +165,17 @@ export function StartCard({
                     </li>
                   );
                 })}
-              </ul>
+              </ol>
+              {winsView.total > WINS_SHOWN ? (
+                <button
+                  type="button"
+                  onClick={() => setAllWins((a) => !a)}
+                  aria-expanded={winsView.shown.length === winsView.total}
+                  className="mt-2 mr-4 inline-flex min-h-9 items-center text-small font-semibold text-forest-700 underline-offset-2 hover:underline pointer-coarse:min-h-11"
+                >
+                  {winsView.shown.length === winsView.total ? "Show fewer" : `Show all (${winsView.total})`}
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => setLines((o) => !o)}
@@ -182,7 +187,7 @@ export function StartCard({
                 <ChevronDown className={cn("size-4 transition-transform duration-150", lines && "rotate-180")} aria-hidden="true" />
               </button>
               <ul id={`${id}-lines`} hidden={!lines} className="mt-2 space-y-3">
-                {wins.map((w) => (
+                {winsView.shown.map((w) => (
                   <li key={w.term} className={cn("text-small", win === w.term && "bg-mint-100")}>
                     <span className="font-semibold text-ink">{w.term}</span>
                     {w.line ? <span className="text-ink-2"> · “{w.line}”</span> : null}
@@ -206,20 +211,23 @@ export function StartCard({
 
       <Dialog
         open={!!asking}
-        onClose={() => setAsking(undefined)}
+        onClose={cancel}
         size="sm"
-        title={asking ? `Add ${asking.term} to your skills?` : "Add to your skills?"}
-        description={rescoreNote(rescoreJobs, allowance)}
+        title={asking?.length === 1 ? `Add ${asking[0]} to your skills?` : `Add ${asking?.length ?? 0} quick wins to your skills?`}
+        description={note}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setAsking(undefined)}>
+            <Button variant="secondary" onClick={cancel}>
               Cancel
             </Button>
-            <Button onClick={() => asking && void add(asking)}>Add it</Button>
+            <Button onClick={confirm}>Add {asking && asking.length > 1 ? "them" : "it"}</Button>
           </>
         }
       >
-        <p className="text-[15px]">It goes on the end of your skills list. Nothing else on your CV changes, and you can remove it on the CV screen.</p>
+        <p className="text-[15px]">
+          {asking && asking.length > 1 ? `${asking.join(", ")} go on the end of your skills list.` : "It goes on the end of your skills list."} Nothing else on your CV changes, and
+          you can remove {asking && asking.length > 1 ? "them" : "it"} on the CV screen.
+        </p>
       </Dialog>
     </Card>
   );

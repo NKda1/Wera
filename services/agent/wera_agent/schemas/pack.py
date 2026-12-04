@@ -152,6 +152,10 @@ class AtsKeyword(Model):
     # measured. A parser reads the letter as well as the CV, and a letter written to the template
     # is meant to place the post's keywords — so whether it did is a measurement, not a hope.
     in_letter: Opt[bool] = None
+    # 4 Dec (M10): the post's alternatives for this ask (`JobKeyword.any_of`), and the CV's word that
+    # backs it when that isn't the term itself — "Claude" backing "LLM platforms".
+    any_of: list[str] = []
+    backed_by: Opt[str] = None
 
 
 class RoleProfile(Model):
@@ -250,6 +254,11 @@ class AtsReport(Model):
     # Keywords the post asks for that the CV backs in a line but doesn't name as a skill: adding
     # them to the CV's skills is the applicant's call, and the cheapest way to raise the score.
     suggested_skills: list[str] = []
+    # 3 Dec: the master CV version `in_master_cv` was measured against. A pack is drafted for one
+    # version (`TailoredCV.cv_version`) and its report can be measured again against a later one
+    # (`POST /applications/{id}/ats/recheck`); the review screen offers that while this is behind.
+    # Absent on reports from before, which the screen reads as the version the pack was drafted for.
+    cv_version: Opt[int] = None
 
     @model_validator(mode="after")
     def _default_backed(self) -> "AtsReport":
@@ -278,6 +287,8 @@ class CompareKeyword(Model):
     status: Literal["matched", "in_cv", "missing"]
     job_spans: list[AtsSpan]
     cv_spans: list[AtsSpan]
+    any_of: list[str] = []  # 4 Dec (M10): as on `AtsKeyword`
+    backed_by: Opt[str] = None
 
 
 class AtsCompare(Model):

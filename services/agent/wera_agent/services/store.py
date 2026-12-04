@@ -20,13 +20,15 @@ from urllib.parse import urlparse
 import logfire
 import yaml
 from pydantic import ValidationError
-from sqlalchemy import Text, cast, func, select
+from sqlalchemy import Boolean, bindparam, func, inspect, literal_column, not_, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from ..clock import iso, now_ms, parse_ms
 from ..config import sites, wera
 from ..db import state
 from ..db.models import (
+    NEAR_MISS_SQL,
     ApplicationRow,
     ContactRow,
     CrawlCacheRow,
@@ -35,10 +37,12 @@ from ..db.models import (
     FitReportRow,
     IntakeRunRow,
     JobRow,
+    Json,
     KvRow,
     LlmCallRow,
     MasterCvRow,
     ProfileRow,
+    SettingsRow,
 )
 from ..db.session import account_of, owned
 from ..domain import cv_build, cv_extract, dedupe, description, filters
@@ -161,6 +165,10 @@ def _latest_ms(*stamps: str | None) -> int | None:
 
 # When the job world was last reset: the daily scoring limit counts from here (`Store.scored_today`).
 SCORE_WINDOW_KEY = "score_window_start"
+# 3 Dec: when the account last imported a CV (`put_cv(replace=True)`), never moved by an edit.
+# Upskills counts only what was scored or read since (`upskills.imported_at`). Set by hand for a
+# CV imported before the stamp existed with `wera upskills mark-import --version N`.
+CV_IMPORTED_KEY = "cv_imported_at"
 
 # A Strategist plan that failed is not asked for again for this long (`Store.plan_recently_failed`).
 PLAN_FAILED_KEY = "plan_failed"
@@ -242,20 +250,7 @@ def save_job(
     row without it is a score WERA can't tell is stale. `cv_hash` (`fit.scoring_fingerprint`) is
     the better key when the caller has the CV; without it the version is the key.
     """
-    row = owned(session, JobRow, job.id)
-    if row is None:
-        row = JobRow(id=job.id, questions=questions or [])
-        session.add(row)
-    row.dedupe_key = job.dedupe_key
-    row.status = job.status
-    row.title = job.title
-    row.company = job.company
-    row.posted_at = job.posted_at
-    row.first_seen = job.first_seen
-    row.snoozed_until = job.snoozed_until
-    row.data = current_view(job).model_dump(mode="json")
-    if questions is not None:
-        row.questions = questions
+    _fill_row(session, owned(session, JobRow, job.id), job, questions)
     if evidence is not None:
         from ..nodes.fit import RUBRIC, job_hash
 
@@ -283,6 +278,41 @@ def save_job(
         else:
             fit.evidence, fit.model = data, evidence.model
             fit.cv_version, fit.cv_hash, fit.job_hash = cv_version, cv_hash, job_hash(job)
+
+
+def _fill_row(
+    session: Session, row: JobRow | None, job: Job, questions: list[str] | None, data: dict[str, Any] | None = None
+) -> JobRow:
+    """Write `job` into `row`, or into a new row when there is none: `save_job`'s write, for a
+    caller that already holds the row (3 Dec: `upsert_jobs` loads a batch's rows in one query, and
+    a `session.get` per job here was a round trip per job). `data` is the job's dump when the
+    caller has made it already."""
+    if row is None:
+        row = JobRow(id=job.id, questions=questions or [])
+        session.add(row)
+    row.dedupe_key = job.dedupe_key
+    row.status = job.status
+    row.title = job.title
+    row.company = job.company
+    row.posted_at = job.posted_at
+    row.first_seen = job.first_seen
+    row.snoozed_until = job.snoozed_until
+    row.data = data if data is not None else current_view(job).model_dump(mode="json")
+    if questions is not None:
+        row.questions = questions
+    return row
+
+
+# 3 Dec: the fields a re-sighting moves on a job nothing else changed about (`upsert_jobs`). Those
+# are written in place in the database (`Store._touch_jobs`), not by sending the whole job back.
+BOOKKEEPING = ("lastSeen", "lastConfirmedAt")
+# Ids per `IN (...)` when loading or touching a batch's rows: a feed run saves thousands.
+ID_CHUNK = 500
+
+
+def _chunks(ids: list[str]) -> Iterable[list[str]]:
+    for at in range(0, len(ids), ID_CHUNK):
+        yield ids[at : at + ID_CHUNK]
 
 
 def _local(ms: int) -> datetime:
@@ -375,6 +405,9 @@ class Store:
         self.where_change: WhereChange | None = None
         # Work to start once this unit of work is committed; see wera_agent/tasks.py.
         self.deferred: list[tuple[Callable[[], Any], str]] = []
+        # 3 Dec: the singleton rows, held. The session's identity map holds rows weakly, so a row
+        # nobody kept was read again on every lookup: `GET /jobs` read the settings 120 times.
+        self._held: dict[type, Any] = {}
 
     @property
     def account(self) -> str:
@@ -405,6 +438,7 @@ class Store:
         return self._cv_cache
 
     def _settings(self) -> dict[str, Any]:
+        self._held[SettingsRow] = owned(self.s, SettingsRow)  # held, so the next lookup is the map's (3 Dec)
         return state.settings_data(self.s)
 
     def _save_settings(self, data: dict[str, Any]) -> None:
@@ -424,14 +458,14 @@ class Store:
 
     def _profile_or_none(self) -> SearchProfile | None:
         """The saved profile, or None for an account that hasn't built one yet (onboarding, 30 Nov)."""
-        row = owned(self.s, ProfileRow)
+        row = self._held[ProfileRow] = owned(self.s, ProfileRow)
         return None if row is None else SearchProfile.model_validate(row.data)
 
     def _profile_row(self) -> ProfileRow:
         """The one profile row. `seed()` creates it for real and demo databases alike, so its
         absence means an un-seeded or hand-edited database — which is worth saying out loud
         rather than raising `AttributeError` from somewhere three screens away."""
-        row = owned(self.s, ProfileRow)
+        row = self._held[ProfileRow] = owned(self.s, ProfileRow)
         if row is None:
             raise ApiError(500, "NOT_SEEDED", "This database has no search profile. Run `wera reset` to rebuild it.")
         return row
@@ -551,8 +585,13 @@ class Store:
         """LIFE-02: a job whose closing date has passed is closed, with no check needed — the
         employer said when, in advance. A day of slack for time zones and "closes today"."""
         closed = 0
-        for row in self.s.scalars(select(JobRow).where(JobRow.status.in_(("new", "shortlisted", "snoozed")))).all():
-            closes = row.data.get("closesAt")
+        # 3 Dec: the ids and dates only; a job is read whole when it is to be closed. This runs on
+        # every read of the Jobs screen and the nav.
+        closes_at = JobRow.data["closesAt"].as_string()
+        dated = self.s.execute(
+            select(JobRow.id, closes_at).where(JobRow.status.in_(("new", "shortlisted", "snoozed")), closes_at.is_not(None))
+        ).all()
+        for job_id, closes in dated:
             if not closes:
                 continue
             try:
@@ -560,7 +599,7 @@ class Store:
             except (ValueError, TypeError):
                 continue
             if past:
-                job = self._job(row)
+                job = self._job(self._job_row(job_id))
                 job.status, job.closed_at = "closed", iso(self.now)
                 save_job(self.s, job)
                 closed += 1
@@ -804,7 +843,8 @@ class Store:
         if not self.awaiting_score() and not self.s.scalar(select(func.count()).select_from(FitReportRow)):
             return 0
         waiting = self.jobs_needing_score(cv_version=self.cv().version, model=self.scoring_model())
-        return sum(1 for j in waiting if owned(self.s, FitReportRow, j.id) is not None)
+        fits = self._fit_rows([j.id for j in waiting])  # one query, not one per job (3 Dec)
+        return sum(1 for j in waiting if j.id in fits)
 
     def scored_today(self) -> int:
         """How many jobs reached the scoring tier in the last 24 hours (MATCH-05).
@@ -867,9 +907,27 @@ class Store:
             rows = self.s.scalars(select(JobRow).where(JobRow.status == "new").order_by(JobRow.first_seen.desc())).all()
         jobs = [self._job(r) for r in rows]
         fingerprint = self.cv_fingerprint()
+        # 3 Dec: the fit reports in one query, held while `cached_evidence` looks each one up, which
+        # is then the session's map and not a round trip. A job with none needs a score whatever.
+        fits = self._fit_rows([j.id for j in jobs])
         return [
-            j for j in jobs if fit.cached_evidence(self.s, j, cv_version=cv_version, model=model, cv_hash=fingerprint) is None
+            j
+            for j in jobs
+            if j.id not in fits or fit.cached_evidence(self.s, j, cv_version=cv_version, model=model, cv_hash=fingerprint) is None
         ]
+
+    def _fit_rows(self, job_ids: list[str]) -> dict[str, FitReportRow]:
+        """The account's fit reports for these jobs, by job id, loaded `ID_CHUNK` at a time (3 Dec).
+
+        Held by the caller for as long as it reads them: `owned(FitReportRow)` lookups (in `scored`,
+        `_stale_score`, `fit.cached_evidence`) are then answered by the session's identity map. A
+        job with no report isn't in the dict, and needs no lookup to know it.
+        """
+        found: dict[str, FitReportRow] = {}
+        for chunk in _chunks(list(dict.fromkeys(job_ids))):
+            for row in self.s.scalars(select(FitReportRow).where(FitReportRow.job_id.in_(chunk))):
+                found[row.job_id] = row
+        return found
 
     def review_scored(self) -> int:
         """The review list's scored jobs (23 Nov): what a CV save that moves the scorer's fingerprint
@@ -912,8 +970,19 @@ class Store:
 
     def _near_miss_clause(self):  # noqa: ANN202 — a SQLAlchemy expression
         """Hidden as a near miss (`filters.NEAR_MISS`). The reason lives in the job's JSON, so this
-        matches its text — the same on SQLite's JSON and Postgres's JSONB cast to text."""
-        return cast(JobRow.data, Text).like(f"%{filters.NEAR_MISS}%")
+        matches its text.
+
+        3 Dec: the `hiddenReason` field, not the whole job cast to text, which made Postgres write
+        out every hidden job (2,874 of them, 28 MB) for each of the Jobs screen's three uses: 0.5 s
+        each, 0.2 s now. Never null, so `not_` of it, beside `status == "hidden"`, is "every other
+        hidden job", as it was.
+
+        4 Dec: written out as `NEAR_MISS_SQL`, the predicate of the partial index `ix_jobs_hidden_near`
+        (0025), so Postgres reads the near misses from it. Built from bound values, the planner can't
+        prove a prepared query implies the index's predicate, and read every hidden job's JSON again
+        (~3,400 rows, 3.4 s)."""
+        # The whole predicate, status too: a bound `status` would leave the planner unable to prove it.
+        return literal_column(f"(status = 'hidden' AND {NEAR_MISS_SQL})", Boolean)  # a boolean it can negate
 
     def hidden_sample(self, *, limit: int) -> list[Job]:
         """The hidden jobs the screen lists: near misses first, then the rest, newest first.
@@ -924,7 +993,7 @@ class Store:
         base = select(JobRow).where(JobRow.status == "hidden")
         near = self.s.scalars(base.where(self._near_miss_clause()).order_by(JobRow.first_seen.desc()).limit(limit)).all()
         rest = self.s.scalars(
-            base.where(~self._near_miss_clause()).order_by(JobRow.first_seen.desc()).limit(limit - len(near))
+            base.where(not_(self._near_miss_clause())).order_by(JobRow.first_seen.desc()).limit(limit - len(near))
         ).all()
         return [self._job(r) for r in [*near, *rest]]
 
@@ -989,13 +1058,6 @@ class Store:
         jobs.sort(key=lambda j: j.preview_match if j.preview_match is not None else -1.0, reverse=True)
         jobs.sort(key=lambda j: bool(j.outside_places))
         return jobs[:limit] if limit is not None else jobs
-
-    def count_previews(self) -> tuple[int, int]:
-        """(previews the Jobs screen lists, following the switch; of all previews, how many are
-        outside the person's places) — `previews_total` and `previews_outside`."""
-        every = self.list_previews(outside=True)
-        outside = sum(1 for j in every if j.outside_places)
-        return (len(every) if self.previews_outside_places() else len(every) - outside), outside
 
     def read_preview(self, job_id: str) -> PreviewRead:
         """`POST /jobs/{id}/read` (21 Nov): a preview read in full and scored, at the person's ask.
@@ -1122,7 +1184,11 @@ class Store:
         # A job with no fit report is not ready for a ranked list — it is waiting for tomorrow's
         # scoring run (MATCH-05) or it failed. It is counted in `awaiting_score` rather than
         # dropped silently, because a job that vanishes with no explanation is its own bug.
-        items = [scored for r in rows if (scored := self.scored_or_none(self._job(r), weights))]
+        #
+        # 3 Dec: the reports in one query and held, so `scored` finds each in the session. It looked
+        # each up three times, with a round trip each: 348 queries and 15 s for 58 jobs on Supabase.
+        fits = self._fit_rows([r.id for r in rows])
+        items = [self.scored(self._job(r), weights) for r in rows if r.id in fits]
         items.sort(key=lambda j: j.posted_at or "", reverse=True)
         # MATCH-12: what the person's decisions have taught moves a job in the order — never its
         # total, which stays the explained fit (MATCH-04) — and the job says why it moved.
@@ -1270,7 +1336,12 @@ class Store:
                 enabled=p.channels.watchlist,
             ),
         ]
-        previews_total, previews_outside = self.count_previews()
+        # The previews the screen lists (following the switch), and of all previews how many are
+        # outside the person's places. 3 Dec: read once for the list and both counts, which read
+        # them all twice. Filtering the sorted list keeps `list_previews`' order: its sorts are stable.
+        every = self.list_previews(outside=True)
+        listed = every if self.previews_outside_places() else [j for j in every if not j.outside_places]
+        previews_total, previews_outside = len(listed), sum(1 for j in every if j.outside_places)
         return ShortlistMeta(
             found=FoundCounts(
                 total=board["results"] + inbox["jobs"] + watch["newSinceYesterday"],
@@ -1290,7 +1361,7 @@ class Store:
             snoozed=self.count_jobs("snoozed"),
             rejected=self.count_jobs("rejected"),
             active_run_ids=list(self.s.scalars(select(IntakeRunRow.id).where(IntakeRunRow.status == "running"))),
-            previews=self.list_previews(limit=self.PREVIEWS_SHOWN),
+            previews=listed[: self.PREVIEWS_SHOWN],
             previews_total=previews_total,
             previews_outside=previews_outside,
             show_previews_outside_places=self.previews_outside_places(),
@@ -1441,6 +1512,19 @@ class Store:
             self._note_lookup(job.id)
         raise FullAdNeeded(job.title, job.company, job.description_md)
 
+    def refresh_keywords(self, job_id: str) -> bool:
+        """4 Dec (M10): a job whose keywords were read before today's extraction (`fit.EXTRACT_VERSION`)
+        has them read again (`fit.refresh_keywords`, one fast call; its score stays), so a
+        regenerated pack is measured against capabilities and grouped alternatives, not the old
+        vendor list. False when its keywords are current, or it has no score to refresh."""
+        from ..nodes import fit
+
+        if owned(self.s, FitReportRow, job_id) is None:
+            return False
+        done = fit.refresh_keywords(self.s, self._job(self._job_row(job_id)), self.cv())
+        self.s.flush()
+        return done
+
     def take_pasted_ad(self, job_id: str, text: str) -> Job:
         """The full ad, pasted (`POST /jobs/{id}/description`): checked as a pasted import is
         (`manual.checked_paste`), kept as the description — untrusted text, like every post — and
@@ -1468,10 +1552,12 @@ class Store:
         can be read in full later (a search finds its ad) without the pack being redrafted."""
         set_kv(self.s, f"{FROM_SUMMARY_KEY}{app_id}", job.description_status != "full")
 
-    def _from_summary(self, app: ApplicationRow, job: Job) -> bool:
+    def _from_summary(self, app: ApplicationRow, job: Job, marks: dict[str, Any] | None = None) -> bool:
+        """`marks`: the from-summary marks already read, by key (`list_applications`)."""
         if app.status == "drafting":
             return False
-        marked = get_kv(self.s, f"{FROM_SUMMARY_KEY}{app.id}")
+        key = f"{FROM_SUMMARY_KEY}{app.id}"
+        marked = marks.get(key) if marks is not None else get_kv(self.s, key)
         # Packs drafted before 23 Nov carry no mark: the job as it is says.
         return bool(marked) if marked is not None else job.description_status != "full"
 
@@ -1855,8 +1941,10 @@ class Store:
         `last_seen`, which is the clock NORM-07 archives on.
         """
         urls: set[str] = set()
-        for row in self.s.scalars(select(JobRow)).all():
-            url = dedupe.canonical_url((row.data or {}).get("applyUrl"))
+        # 3 Dec: the one field, read out of the JSON by the database. Every row whole was 29 MB and
+        # 12 s from Supabase, twice a search.
+        for raw in self.s.scalars(select(JobRow.data["applyUrl"].as_string())):
+            url = dedupe.canonical_url(raw)
             if url:
                 urls.add(url)
         return urls
@@ -1870,10 +1958,12 @@ class Store:
         along, and only `fetch_all`'s watchlist-shaped input stopped it being used.
         """
         out: dict[str, Ats] = {}
-        for row in self.s.scalars(select(JobRow).where(JobRow.status.not_in(("closed", "archived")))).all():
-            ats = (row.data or {}).get("ats")
+        # 3 Dec: the id and the `ats` object only, not every open job whole (10 s from Supabase).
+        for job_id, ats in self.s.execute(
+            select(JobRow.id, JobRow.data["ats"]).where(JobRow.status.not_in(("closed", "archived")))
+        ).all():
             if ats:
-                out[row.id] = Ats.model_validate(ats)
+                out[job_id] = Ats.model_validate(ats)
         return out
 
     # Statuses the lifecycle sweep may touch. A job someone is applying to keeps its job whatever
@@ -1997,17 +2087,29 @@ class Store:
         # employer, with that name off the title, so it meets the employer's own posting (20 Nov).
         for job_id, _, company, title in index:
             by_company.setdefault(dedupe.employer_key(company, title), []).append((job_id, dedupe.bare_title(company, title)))
+        # 3 Dec: every row the batch can match by id or key, in one query per 500, held here. A
+        # `session.get` per job was a round trip each (~45 ms to Supabase): 3,700 feed jobs spent
+        # minutes in it. Holding them matters too, since the session forgets a row nobody holds.
+        rows = self._rows_by_id([*{j.id for j in jobs}, *{by_key[j.dedupe_key] for j in jobs if j.dedupe_key in by_key}])
+        # Rows the bookkeeping fields alone moved on, written in one statement at the end.
+        touched: dict[str, tuple[JobRow, dict[str, Any]]] = {}
+
+        def row_for(job_id: str) -> JobRow | None:
+            if job_id not in rows:
+                rows[job_id] = owned(self.s, JobRow, job_id)  # outside the batch: a copy's candidate
+            return rows[job_id]
+
         for job in jobs:
             existing = (
-                owned(self.s, JobRow, job.id)
-                or (owned(self.s, JobRow, by_key[job.dedupe_key]) if job.dedupe_key in by_key else None)
-                or self._copy_of(job, by_company)
+                row_for(job.id)
+                or (row_for(by_key[job.dedupe_key]) if job.dedupe_key in by_key else None)
+                or self._copy_of(job, by_company, row_for)
             )
             if existing is None:
                 if job.found_by is None and job.sources:
                     channel = job.sources[0].channel
                     job.found_by = FoundBy(run_id=runs.get(channel) or only_run, channel=channel, at=iso(self.now))
-                save_job(self.s, job, questions=[])
+                rows[job.id] = _fill_row(self.s, None, job, [])
                 new_ids.add(job.id)
                 stored.append(job)
                 by_key[job.dedupe_key] = job.id
@@ -2049,12 +2151,87 @@ class Store:
                 by_key.pop(merged.dedupe_key, None)
                 merged.dedupe_key = key
                 by_key[key] = existing.id
-            save_job(self.s, merged)
+            data = current_view(merged).model_dump(mode="json")
+            patch = self._bookkeeping_only(existing, merged, data)
+            if patch is None:
+                touched.pop(existing.id, None)  # the full write carries it
+                _fill_row(self.s, existing, merged, None, data)
+            elif patch:
+                # The row in memory reads as the database will once `_touch_jobs` has run, without
+                # being marked changed: a later sighting in this batch merges into what it says.
+                set_committed_value(existing, "data", {**existing.data, **patch})
+                touched[existing.id] = (existing, {**touched.get(existing.id, (None, {}))[1], **patch})
             stored.append(merged)
+        self._touch_jobs(touched.values())
         self.s.flush()
         return stored, new_ids
 
-    def _copy_of(self, job: Job, by_company: dict[str, list[tuple[str, str]]]) -> JobRow | None:
+    def _rows_by_id(self, ids: list[str]) -> dict[str, JobRow | None]:
+        """The account's job rows for `ids`, loaded `ID_CHUNK` at a time; None for an id it has no
+        row for (3 Dec). The dict holds the rows, so the session keeps them while it is in use."""
+        found: dict[str, JobRow | None] = dict.fromkeys(ids)
+        for chunk in _chunks(list(found)):
+            for row in self.s.scalars(select(JobRow).where(JobRow.id.in_(chunk))):
+                found[row.id] = row
+        return found
+
+    @staticmethod
+    def _bookkeeping_only(row: JobRow, job: Job, data: dict[str, Any]) -> dict[str, Any] | None:
+        """What a re-sighting changes on a saved row, when that is only `BOOKKEEPING` (3 Dec).
+
+        Returns those fields' new values (`{}` when not even they moved), or None when anything else
+        differs — a column, any other part of the job, or a bookkeeping field taken away — or the
+        row has changes of its own not yet written: those rows are written whole, as before.
+        """
+        state = inspect(row)
+        if not state.persistent or state.modified:
+            return None
+        if (row.dedupe_key, row.status, row.title, row.company, row.posted_at, row.first_seen, row.snoozed_until) != (
+            job.dedupe_key,
+            job.status,
+            job.title,
+            job.company,
+            job.posted_at,
+            job.first_seen,
+            job.snoozed_until,
+        ):
+            return None
+        stored = row.data or {}
+        if any(k in stored and k not in data for k in BOOKKEEPING):
+            return None
+        if {k: v for k, v in data.items() if k not in BOOKKEEPING} != {k: v for k, v in stored.items() if k not in BOOKKEEPING}:
+            return None
+        return {k: data[k] for k in BOOKKEEPING if k in data and data[k] != stored.get(k)}
+
+    def _touch_jobs(self, touched: Iterable[tuple[JobRow, dict[str, Any]]]) -> None:
+        """Write the bookkeeping fields of rows nothing else changed on, in place (3 Dec).
+
+        One UPDATE per distinct set of values (a run's `lastSeen` is one value, so one or two in
+        all), merged into the stored JSON by the database — `jsonb ||` on Postgres, `json_patch` on
+        SQLite — so the jobs' text is never sent back. The rows in memory already read this way
+        (`upsert_jobs`), so the session is not asked to synchronise.
+        """
+        groups: dict[tuple[tuple[str, Any], ...], list[str]] = {}
+        for row, patch in touched:
+            groups.setdefault(tuple(sorted(patch.items())), []).append(row.id)
+        postgres = self.s.get_bind().dialect.name == "postgresql"
+        for items, ids in groups.items():
+            patch = bindparam("bookkeeping", dict(items), type_=Json)
+            merged = JobRow.data.op("||")(patch) if postgres else func.json_patch(JobRow.data, patch)
+            for chunk in _chunks(ids):
+                self.s.execute(
+                    update(JobRow)
+                    .where(JobRow.user_id == self.account, JobRow.id.in_(chunk))
+                    .values(data=merged)
+                    .execution_options(synchronize_session=False)
+                )
+
+    def _copy_of(
+        self,
+        job: Job,
+        by_company: dict[str, list[tuple[str, str]]],
+        row_for: Callable[[str], JobRow | None] | None = None,
+    ) -> JobRow | None:
         """A saved job this one is a copy of, from another site (NORM-06).
 
         The title test runs first, on the index alone: an employer board's 571 jobs are checked
@@ -2064,7 +2241,7 @@ class Store:
         for job_id, title in by_company.get(dedupe.employer_key(job.company, job.title), []):
             if dedupe.title_similarity_sorted(title, dedupe.bare_title(job.company, job.title)) < dedupe.COPY_TITLE:
                 continue
-            row = owned(self.s, JobRow, job_id)
+            row = row_for(job_id) if row_for is not None else owned(self.s, JobRow, job_id)
             if row is not None and dedupe.is_copy_elsewhere(self._job(row), job):
                 logfire.info(
                     "{title} at {company} is a copy of a saved job, from another site; merged",
@@ -2241,10 +2418,12 @@ class Store:
         step = app.draft_step if app.draft_step in DRAFT_ORDER else DRAFT_ORDER[0]
         return DraftProgress(step=step, progress=(DRAFT_ORDER.index(step) + 1) / (len(DRAFT_ORDER) + 1))
 
-    def _with_job(self, app: ApplicationRow, include_pack: bool, pack: Pack | None = None) -> ApplicationWithJob:
+    def _with_job(
+        self, app: ApplicationRow, include_pack: bool, pack: Pack | None = None, marks: dict[str, Any] | None = None
+    ) -> ApplicationWithJob:
         job = self._job(self._job_row(app.job_id))
         fit = self.scored(job).fit
-        from_summary = self._from_summary(app, job)
+        from_summary = self._from_summary(app, job, marks)
         if include_pack and app.status != "drafting" and pack is None:
             pack = self._load_pack(app.id)
         base = Application(
@@ -2280,14 +2459,64 @@ class Store:
         )
 
     def list_applications(self) -> list[ApplicationListItem]:
+        """Every application with its job and ATS coverage, in a fixed number of queries.
+
+        4 Dec: it was six round trips per application — the job and its fit report each read
+        twice, the documents, the from-summary mark — 114 for 18 applications, about 6 s against
+        Supabase, while the Review screen polls it every 2 s during a draft. The session's identity
+        map holds rows weakly, so a row read and dropped was read again; the rows are now loaded
+        together and held (`held`) while the list is built, and `session.get` finds them. A mark
+        that isn't there can't be held, so the marks read are passed down (`marks`)."""
         self.settle()
         rows = sorted(self.s.scalars(select(ApplicationRow)).all(), key=lambda a: a.created_at, reverse=True)
+        job_ids = {app.job_id for app in rows}
+        held = [
+            *self.s.scalars(select(JobRow).where(JobRow.id.in_(job_ids))),
+            *self.s.scalars(select(FitReportRow).where(FitReportRow.job_id.in_(job_ids))),
+        ]
+        keys = [f"{FROM_SUMMARY_KEY}{app.id}" for app in rows]
+        mine = select(KvRow).where(KvRow.user_id == account_of(self.s), KvRow.key.in_(keys))  # `kv` isn't scoped for us
+        marks = {row.key: row.value for row in self.s.scalars(mine)}
+        coverage = self._list_coverage([app.id for app in rows if app.status != "drafting"])
         out = []
         for app in rows:
-            item = self._with_job(app, False)
-            pack = None if app.status == "drafting" else self._load_pack(app.id)
-            out.append(ApplicationListItem(**item.model_dump(), coverage=pack.ats.coverage if pack else None))
+            item = self._with_job(app, False, marks=marks)
+            ats = coverage.get(app.id)
+            out.append(
+                ApplicationListItem(
+                    **item.model_dump(),
+                    coverage=ats.coverage if ats else None,
+                    coverage_unmeasured=_unmeasured(ats) if ats else None,
+                )
+            )
+        del held
         return out
+
+    def _list_coverage(self, app_ids: list[str]) -> dict[str, AtsReport]:
+        """The current ATS report of each application with a showable pack (`_load_pack`'s rule:
+        a CV, a letter and an ATS report), in two queries: which kinds each has, then the ATS
+        reports' content alone — not every version of every document."""
+        if not app_ids:
+            return {}
+        kinds: dict[str, set[str]] = {}
+        for app_id, kind in self.s.execute(
+            select(DocumentRow.application_id, DocumentRow.kind)
+            .where(DocumentRow.application_id.in_(app_ids), DocumentRow.kind.in_(("cv", "letter")))
+            .distinct()
+        ):
+            kinds.setdefault(app_id, set()).add(kind)
+        latest: dict[str, dict[str, Any]] = {}
+        for app_id, content in self.s.execute(
+            select(DocumentRow.application_id, DocumentRow.content)
+            .where(DocumentRow.application_id.in_(app_ids), DocumentRow.kind == "ats")
+            .order_by(DocumentRow.version)
+        ):
+            latest[app_id] = content
+        return {
+            app_id: AtsReport.model_validate(content)
+            for app_id, content in latest.items()
+            if kinds.get(app_id, set()) >= {"cv", "letter"}
+        }
 
     def get_application(self, app_id: str) -> ApplicationWithJob:
         self.settle()
@@ -2549,6 +2778,29 @@ class Store:
                     self._save_pack(app.id, pack, ("ats",))
         self.s.flush()
         return moved
+
+    def recheck_ats(self, app_id: str) -> AtsReport:
+        """3 Dec: a pack's ATS report measured again against the master CV as it is now.
+
+        A report answers `in_master_cv` for the CV it was measured against, and nothing measured
+        it again when the CV changed: the law CV's packs drafted on 25 Nov, before its import on
+        29 Nov, still said 0 of 19 keywords backed. This is `_measure_ats` on the pack as stored —
+        its tailored CV (or the person's file), its letter, the job's stored keywords — so no model
+        is called, and the result is a new version of the `ats` document. The CV and letter don't
+        change: a pack drafted for another CV is redrafted by "Request changes", not by this.
+        """
+        self.settle()
+        app, pack, job = self._reviewable(app_id)
+        pack.ats = self._measure_ats(app, pack, job)
+        self._save_pack(app.id, pack, ("ats",))
+        logfire.info(
+            "ATS re-checked for {app_id} against CV v{cv_version}: coverage {coverage}",
+            app_id=app.id,
+            cv_version=pack.ats.cv_version,
+            coverage=pack.ats.coverage,
+            drafted_for=pack.cv.cv_version,
+        )
+        return pack.ats
 
     def ats_view(self, app_id: str) -> tuple[Pack, Job, TailoredCV, str]:
         """(20 Nov) A pack as `_measure_ats` reads it, for the side-by-side view and the Writing
@@ -3455,7 +3707,7 @@ class Store:
         if not is_admin(self.s):
             raise ApiError(403, "NOT_ADMIN", "Only an admin can clear jobs.")
 
-    def reset_job_world(self, *, reason: str = "a new CV") -> dict[str, int]:
+    def reset_job_world(self, *, reason: str = "a new CV", keep_shared: bool = False) -> dict[str, int]:
         """Delete every job, score, decision, application and pack, and the crawl cache with them.
 
         What starting fresh on a new CV does, and the operation that makes "upload a CV
@@ -3476,6 +3728,10 @@ class Store:
         `_next_id` never reuses one, so an orphan is inert — and unlinking the checkpoint file
         out from under the connections currently holding it open would be a real bug in exchange
         for tidiness nobody can see.
+
+        `keep_shared` (4 Dec) leaves the crawl cache: it is every account's, not this one's, and one
+        person starting fresh must not cost the others theirs. The tables deleted here are account
+        rows, scoped to the account in context like every other statement (`db.session`).
         """
         self.settle()
         # A run holding jobs that are about to disappear has nothing left to do. Cancelled rather
@@ -3488,6 +3744,8 @@ class Store:
 
         counts: dict[str, int] = {}
         for table in self.RESET_TABLES:
+            if keep_shared and table is CrawlCacheRow:
+                continue
             counts[table.__tablename__] = self.s.query(table).delete(synchronize_session=False)
         self.s.flush()
         self.s.expire_all()  # the ORM is holding rows that no longer exist
@@ -3536,13 +3794,16 @@ class Store:
 
         **An edit never deletes anything** (18 Nov). `replace` is a new CV from an upload or import;
         only then may the person choose to start fresh. Starting fresh is an explicit `fresh=True`
-        from that person, and it needs `allow_clear_jobs`. Anything else keeps the jobs and re-scores
-        them (CV-08). The default is keep: a config flag once made it a global choice, which is
-        not a choice an account can make for someone else.
+        from that person. Anything else keeps the jobs and re-scores them (CV-08). The default is
+        keep: a config flag once made it a global choice, which is not a choice an account can make
+        for someone else.
+
+        4 Dec: starting fresh no longer needs `allow_clear_jobs`. It was gated there while clearing
+        reached past the account (the shared crawl cache with it); it is the account's own jobs now
+        (`reset_job_world(keep_shared=True)`), so it is that person's choice on their new CV, as the
+        user asked. The Settings "Clear jobs" control keeps the gate.
         """
         start_fresh = replace and bool(fresh)
-        if start_fresh and not wera().allow_clear_jobs:
-            raise ApiError(403, "CLEAR_JOBS_OFF", "Starting fresh is turned off (allow_clear_jobs in config/wera.yaml).")
         ids = [
             *([cv.summary.id] if cv.summary else []),
             *[x for r in [*cv.experience, *cv.projects] for x in [r.id, *(b.id for b in r.bullets)]],
@@ -3552,20 +3813,35 @@ class Store:
         if dupes:
             raise ApiError(422, "VALIDATION", f"Every id must be unique. Duplicated: {', '.join(dupes)}")
         # An imported CV may carry a date WERA couldn't read (see `Role.start`). It is allowed
-        # to arrive that way and not to be stored that way: freshness and the experience
+        # to arrive that way and not to be stored that way for a job: freshness and the experience
         # sub-score both read these, so a blank start would quietly distort every later score.
         # The path matches what the editor keys its field errors on, so it lands on the row.
+        #
+        # 4 Dec: a project may stay undated. Nothing scores a project's dates (`nodes.ats` and the
+        # fit rubric read `experience`), the export prints none when there's no start, and CVs
+        # often list projects without them: a CS CV's three projects blocked its save three times.
         blank = {
-            f"{kind}.{i}.start": "Add the month this started, as YYYY-MM"
-            for kind, roles in (("experience", cv.experience), ("projects", cv.projects))
-            for i, r in enumerate(roles)
-            if not r.start
+            f"experience.{i}.start": r.org or r.title or f"entry {i + 1}" for i, r in enumerate(cv.experience) if not r.start
         }
         if blank:
-            raise validation_error([{"loc": tuple(path.split(".")), "msg": msg} for path, msg in blank.items()])
+            # 3 Dec: the message names the entry. It said "experience.0.start: …", which reads as a
+            # fault in WERA rather than a month the person can type in (the editor still keys its
+            # field errors on the path, so the row lights up as before).
+            name = next(iter(blank.values()))
+            more = f", and {len(blank) - 1} more" if len(blank) > 1 else ""
+            raise ApiError(
+                422,
+                "VALIDATION",
+                f"Add the month “{name}” started, under Experience{more}: WERA couldn't read it from your CV.",
+                {path: "Add the month this started" for path in blank},
+            )
         self._settle_summary(cv)
         cv.version = self._cv_version_or_zero() + 1
         self.s.add(MasterCvRow(version=cv.version, data=cv.model_dump(mode="json"), saved_at=iso(self.now)))
+        if replace:
+            # 3 Dec: a new CV, not an edit of this one. Upskills stops counting what was scored or
+            # read for the old one (`upskills.imported_at`); nothing is deleted.
+            set_kv(self.s, CV_IMPORTED_KEY, iso(self.now))
         self.s.flush()
         self._cv_cache = cv
 
@@ -3584,7 +3860,7 @@ class Store:
         # run or a spent budget costs the re-score, never the CV. Clearing is immediate — it is
         # fast, and a half-cleared list is worse than either state.
         if rescore and start_fresh:
-            self.reset_job_world()
+            self.reset_job_world(keep_shared=True)
             return cv.version
         # The review list first (18 Nov): the jobs the person is acting on are re-scored now, and the
         # rest of the board is offered on the Jobs screen (`stale_on_board`, `POST /intake/rescore`).
@@ -3595,6 +3871,17 @@ class Store:
 
             self.defer(lambda: run_rescore(run_id, scope="review"), name=f"rescore:{run_id}")
         return cv.version
+
+    def mark_cv_import(self, version: int, *, dry_run: bool = False) -> str:
+        """3 Dec: stamp `CV_IMPORTED_KEY` at CV `version`'s save time, for a CV imported before
+        `put_cv` stamped imports itself (nothing records whether a version was an import or an
+        edit, so the person names it). Returns the stamp; `dry_run` only returns it."""
+        row = owned(self.s, MasterCvRow, version)
+        if row is None:
+            raise ApiError(404, "NOT_FOUND", f"This account has no CV version {version}.")
+        if not dry_run:
+            set_kv(self.s, CV_IMPORTED_KEY, row.saved_at)
+        return row.saved_at
 
     def import_cv_yaml(self, text: str) -> MasterCV:
         try:
@@ -4160,6 +4447,15 @@ def _cv_file_error(issues: list[CvIssue]) -> ApiError:
 
 def _first_line(err: Exception) -> str:
     return (str(err).strip().splitlines() or [type(err).__name__])[0][:300]
+
+
+def _unmeasured(ats: AtsReport) -> str | None:
+    """3 Dec: why a report's coverage is no measurement — the keywords part's own reason — when the
+    post named no keywords to count. Its 0 would read as "none of them", and there were none."""
+    if ats.keywords:
+        return None
+    part = next((p for p in ats.parts if p.id == "keywords"), None)
+    return part.detail if part else "Not measured: the post names no keywords."
 
 
 def _split_doc_id(doc_id: str) -> tuple[str, str]:

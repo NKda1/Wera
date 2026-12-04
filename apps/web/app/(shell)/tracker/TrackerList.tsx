@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Fragment, useState } from "react";
 import { STATUS_LABEL } from "@/lib/applications";
-import { pct } from "@/lib/format";
+import { coverageLabel } from "@/lib/atsCoverage";
 import type { ApplicationListItem } from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
 import { firstDir, sortRows, type Sort, type SortKey } from "./board";
@@ -65,6 +65,7 @@ export function TrackerList({ apps, actions, sort, onSort }: { apps: Application
 
 function Row({ app, actions }: { app: ApplicationListItem; actions: CardActions }) {
   const [editing, setEditing] = useState<Editing>(null);
+  const ats = coverageLabel(app.coverage, app.coverageUnmeasured);
   return (
     <Fragment>
       <tr id={`row-${app.id}`} tabIndex={-1} className="border-b border-line align-top last:border-b-0 focus-visible:outline-2 focus-visible:outline-forest-700">
@@ -79,7 +80,9 @@ function Row({ app, actions }: { app: ApplicationListItem; actions: CardActions 
           )}
         </td>
         <td className="px-3 py-2.5 text-right tabular-nums">{app.job.fitTotal.toFixed(1)}</td>
-        <td className="px-3 py-2.5 text-right tabular-nums">{app.coverage != null ? pct(app.coverage) : <span className="text-ink-2">—</span>}</td>
+        <td className="px-3 py-2.5 text-right tabular-nums">
+          {ats ? <span title={ats.title} className={ats.title ? "text-ink-2" : undefined}>{ats.text}</span> : <span className="text-ink-2">—</span>}
+        </td>
         <td className="px-3 py-2.5 whitespace-nowrap">{STATUS_LABEL[app.status]}</td>
         <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
           <DateText app={app} field="applied" onEdit={setEditing} prefix={false} />

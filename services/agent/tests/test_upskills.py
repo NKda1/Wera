@@ -187,8 +187,9 @@ def nearly(session, key: str, *terms: tuple[str, str], similarity: float = 0.8) 
 
     signal(session, key, *terms)
     from wera_agent.db.models import JobSignalRow
+    from wera_agent.db.session import owned
 
-    session.get(JobSignalRow, key).similarity = similarity
+    owned(session, JobSignalRow, key).similarity = similarity
     session.flush()
 
 

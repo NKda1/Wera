@@ -303,6 +303,9 @@ class JobKeyword(Model):
     weight: Literal["required", "nice"]
     # Absent on keywords extracted before categories existed; they are still matched and counted.
     category: Opt[KeywordCategory] = None
+    # 4 Dec (M10): the alternatives a post lists for one ask ("LLM platforms such as Anthropic,
+    # OpenAI, Google") — the ask is met by any one of them. Empty for an ordinary term.
+    any_of: list[str] = []
 
 
 class FitEvidence(Model):

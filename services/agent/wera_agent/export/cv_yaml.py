@@ -569,7 +569,28 @@ def text(document: dict[str, Any]) -> str:
 _SUMMARY = re.compile(r"summary|profile|about|statement|objective", re.I)
 _SKILLS = re.compile(r"skill", re.I)
 _EDUCATION = re.compile(r"education|qualification", re.I)
-_SKILL_SPLIT = re.compile(r"\s*(?:·|,|;|\|)\s*")
+_SKILL_SEPARATORS = "·,;|"
+
+
+def _skill_items(line: str) -> list[str]:
+    """A skills line's items, split only outside brackets (3 Dec). "Legal Research (Lexis+,
+    Westlaw UK, Practical Law)" is one skill on the page, and splitting at every comma read it
+    back as three broken ones — none of which an ATS keyword matched."""
+    items: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in line:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in _SKILL_SEPARATORS:
+            items.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    items.append("".join(buf).strip())
+    return [item for item in items if item]
 
 
 def _fold(s: str) -> str:
@@ -599,7 +620,7 @@ def as_tailored(document: dict[str, Any], doc: TailoredCV, cv: MasterCV) -> Tail
         elif _SKILLS.search(key):
             for e in entries or []:
                 line = plain(e) if isinstance(e, str) else plain(e.get("details")) if isinstance(e, dict) else ""
-                skills += [s for s in _SKILL_SPLIT.split(line) if s]
+                skills += _skill_items(line)
         elif not _EDUCATION.search(key):
             kind = "projects" if "project" in key.casefold() else "experience"
             for e in entries or []:

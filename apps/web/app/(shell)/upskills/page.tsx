@@ -22,6 +22,15 @@ export default async function UpskillsPage({
 }) {
   const filters = parseFilters(await searchParams);
   // The window and the kind of role are the agent's to count (21 Nov: UPSK-07); the rest is the page's.
-  const report = await agent.upskills(filters.days, filters.family);
-  return <UpskillsBoard key={`${filters.days}-${filters.family ?? "all"}`} report={report} initial={filters} />;
+  // 3 Dec: the AI summary switch's state comes with the report. A settings read that fails leaves
+  // the switch off rather than the page broken.
+  const [report, settings] = await Promise.all([agent.upskills(filters.days, filters.family), agent.getSettings().catch(() => null)]);
+  return (
+    <UpskillsBoard
+      key={`${filters.days}-${filters.family ?? "all"}`}
+      report={report}
+      initial={filters}
+      summaryAuto={settings?.upskillsSummaryAuto ?? false}
+    />
+  );
 }

@@ -42,6 +42,10 @@ export default async function LoginPage({
   const heading = creating ? "Create your WERA account" : resetting ? "Reset your password" : "Sign in to WERA";
   return (
     <main className="mx-auto flex max-w-sm flex-col gap-6 px-4 py-16">
+      {/* Back to the landing page (3 Dec). */}
+      <Link href="/" className="self-start text-small text-ink-2 underline">
+        ← WERA
+      </Link>
       <h1 className="text-[28px] font-bold tracking-[-0.02em]">{heading}</h1>
       {error && MESSAGES[error] ? (
         <p role="alert" className="text-small text-red-700">

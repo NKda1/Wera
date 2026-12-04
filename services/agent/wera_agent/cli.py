@@ -59,12 +59,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     comp_imp.add_argument("--dry-run", action="store_true", help="count each source and fetch; write nothing")
     comp_imp.add_argument(
-        "--git-ref", default=None, metavar="REF", help="also read the companies.yaml of a git commit (off by default; discovery finds boards by search)"
+        "--git-ref",
+        default=None,
+        metavar="REF",
+        help="also read the companies.yaml of a git commit (off by default; discovery finds boards by search)",
     )
     comp_imp.add_argument("--no-git", action="store_true", help="don't read the git commit")
-    comp_imp.add_argument(
-        "--scratch-url", metavar="URL", help="a scratch database a dump was restored into (never the live one)"
-    )
+    comp_imp.add_argument("--scratch-url", metavar="URL", help="a scratch database a dump was restored into (never the live one)")
     comp_imp.add_argument("--sqlite", type=Path, metavar="PATH", help="an SQLite backup, copied before it is read")
     jobs = sub.add_parser("jobs", help="look after the saved jobs")
     jobs_sub = jobs.add_subparsers(dest="jobs_cmd", required=True)
@@ -107,10 +108,21 @@ def main(argv: list[str] | None = None) -> int:
     cv_sub = cvp.add_subparsers(dest="cv_cmd", required=True)
     cv_sum = cv_sub.add_parser("summary", help="write the general summary a CV without one gets (TAIL-07)")
     cv_sum.add_argument("--write", action="store_true", help="put it on the current CV version (default: only show it)")
+    cv_fix = cv_sub.add_parser(
+        "repair-skills", help="join skills split inside brackets and move spoken languages out, as a new CV version (3 Dec)"
+    )
+    cv_fix.add_argument("--account", help="the account's id (default: the only account in `users`)")
+    cv_fix.add_argument("--dry-run", action="store_true", help="print the skills before and after, and save nothing")
     up = sub.add_parser("upskills", help="the Upskills report")
     up_sub = up.add_subparsers(dest="upskills_cmd", required=True)
     up_an = up_sub.add_parser("analyse", help="label the gap terms not labelled for this CV version yet (UPSK-08, one call)")
     up_an.add_argument("--dry-run", action="store_true", help="count the terms it would send, and send nothing")
+    up_mark = up_sub.add_parser(
+        "mark-import", help="count Upskills from CV version N's save on: mark it as the last import (3 Dec backfill)"
+    )
+    up_mark.add_argument("--version", type=int, required=True, help="the CV version that was imported")
+    up_mark.add_argument("--account", help="the account's id (default: the only account in `users`)")
+    up_mark.add_argument("--dry-run", action="store_true", help="print the stamp it would set, and set nothing")
     pk = sub.add_parser("packs", help="the application packs")
     pk_sub = pk.add_subparsers(dest="packs_cmd", required=True)
     pk_fs = pk_sub.add_parser("from-summary", help="list the packs drafted from a job API's summary, not the ad (MATCH-04)")
@@ -237,8 +249,12 @@ def _dispatch(args: argparse.Namespace) -> int:
             plan=not getattr(args, "no_plan", False),
         )
     if args.cmd == "cv":
+        if args.cv_cmd == "repair-skills":
+            return _cv_repair_skills(account=args.account, dry_run=args.dry_run)
         return _cv_summary(write=args.write)
     if args.cmd == "upskills":
+        if args.upskills_cmd == "mark-import":
+            return _upskills_mark_import(args.version, account=args.account, dry_run=args.dry_run)
         return _upskills_analyse(dry_run=args.dry_run)
     if args.cmd == "packs":
         return _packs_from_summary(find=args.find)
@@ -308,6 +324,83 @@ def _packs_from_summary(*, find: bool) -> int:
         if get_settings().wera_demo_mode:
             print("Demo mode makes no requests, so nothing was looked for.")
         print(f"Found {found} of {len(packs)}. Nothing was redrafted: open a pack in Review and choose “Find the full ad”.")
+    return 0
+
+
+def _upskills_mark_import(version: int, *, account: str | None, dry_run: bool) -> int:
+    """3 Dec: set `cv_imported_at` for a CV imported before imports were stamped, so Upskills stops
+    counting the jobs and near misses read for the CV before it. One account; nothing is deleted."""
+    from sqlalchemy import select
+
+    from .db.models import UserRow
+    from .db.session import transaction
+    from .errors import ApiError
+    from .services.store import CV_IMPORTED_KEY, Store
+
+    if account is None:
+        with transaction() as session:
+            ids = session.scalars(select(UserRow.id).order_by(UserRow.created_at)).all()
+        if len(ids) != 1:
+            print(f"Name the account with --account: there are {len(ids)} ({', '.join(ids) or 'none'}).", file=sys.stderr)
+            return 2
+        account = ids[0]
+    with transaction(account) as session:
+        try:
+            stamp = Store(session).mark_cv_import(version, dry_run=dry_run)
+        except ApiError as exc:
+            print(exc.message, file=sys.stderr)
+            return 1
+    done = "would set" if dry_run else "set"
+    print(f"{account}: {done} {CV_IMPORTED_KEY} = {stamp} (CV version {version}'s save).")
+    return 0
+
+
+def _cv_repair_skills(*, account: str | None, dry_run: bool) -> int:
+    """3 Dec: the current master CV's skills re-read with the 1 Dec splitting rule (`cv_build.repair_skills`):
+    fragments split inside a bracket joined back, spoken languages moved to `languages`. Saved as a
+    new version through the ordinary save — an edit, not an import, so `cv_imported_at` stays and
+    nothing is deleted. Jobs aren't re-scored from here; the Jobs screen offers it."""
+    from sqlalchemy import select
+
+    from .db.models import UserRow
+    from .db.session import transaction
+    from .domain.cv_build import repair_skills
+    from .errors import ApiError
+    from .services.store import Store
+
+    if account is None:
+        with transaction() as session:
+            ids = session.scalars(select(UserRow.id).order_by(UserRow.created_at)).all()
+        if len(ids) != 1:
+            print(f"Name the account with --account: there are {len(ids)} ({', '.join(ids) or 'none'}).", file=sys.stderr)
+            return 2
+        account = ids[0]
+    with transaction(account) as session:
+        store = Store(session)
+        try:
+            cv = store.cv()
+        except ApiError as exc:
+            print(exc.message, file=sys.stderr)
+            return 1
+        fixed = repair_skills(cv)
+        print(f"{account}: CV version {cv.version}")
+        print(f"  skills before: {json.dumps([s.name for s in cv.skills], ensure_ascii=False)}")
+        print(f"  skills after:  {json.dumps([s.name for s in fixed.skills], ensure_ascii=False)}")
+        print(
+            f"  languages after: {json.dumps([f'{x.name} ({x.level})' if x.level else x.name for x in fixed.languages], ensure_ascii=False)}"
+        )
+        if (fixed.skills, fixed.languages) == (cv.skills, cv.languages):
+            print("Nothing to repair.")
+            return 0
+        if dry_run:
+            print("Dry run: nothing saved. Run again without --dry-run to save it as a new version.")
+            return 0
+        try:
+            version = store.put_cv(fixed, rescore=False)
+        except ApiError as exc:
+            print(exc.message, file=sys.stderr)
+            return 1
+    print(f"Saved as CV version {version}. Re-score the jobs from the Jobs screen if it offers to.")
     return 0
 
 
@@ -831,7 +924,8 @@ def _discover(titles: list[str] | None, dry_run: bool) -> int:
         print("No titles to search for. Add target titles to your search profile.", file=sys.stderr)
         return 1
 
-    print(f"Searching Greenhouse, Lever and Ashby for: {', '.join(wanted)}")
+    # 3 Dec: all nine vendors whose feeds WERA reads, in two searches a title (`ats_discovery.search_plan`).
+    print(f"Searching the nine ATS vendors' boards for: {', '.join(wanted)}")
     found, outcome = ats_discovery.discover(
         wanted,
         profile.locations,
@@ -864,6 +958,12 @@ def _discover(titles: list[str] | None, dry_run: bool) -> int:
         watchlist.add_watches(session, found, cap=file.max_companies, source=watchlist.SOURCE_DISCOVERY, today=today)
         Store(session, now).set_ats_discovered_at(iso(now))
     print(f"wrote {len(found)} board(s) to the shared watchlist")
+    # 3 Dec: and the boards saved jobs' apply links name, as the weekly pass does (`intake.run_discovery`).
+    from .services import company_import
+    from .sources import ats_feeds
+
+    adopted = company_import.adopt_saved(today=today, redis=ats_feeds.shared_redis())
+    print(f"wrote {adopted.written} board(s) named by saved jobs ({adopted.held_back} held back for the next pass)")
     try:
         with transaction() as session:
             watchlist.classify_pending(session)

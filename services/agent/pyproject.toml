@@ -17,7 +17,7 @@ dependencies = [
   "langchain-openai==1.7.2",
   "langgraph==1.2.15",
   "langgraph-checkpoint-postgres==3.2.0",
-  "logfire[fastapi]==5.2.0",
+  "logfire[fastapi,httpx,psycopg,redis]==5.2.0",
   "numpy==2.5.4",
   "psycopg[binary]==3.3.6",
   "pydantic==2.14.1",

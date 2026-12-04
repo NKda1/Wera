@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { NOT_MEASURED, unmeasuredReason } from "@/lib/atsCoverage";
+import { foldCountryLists } from "@/lib/format";
 import type { AtsCompare, AtsReport } from "@/lib/types";
 import { Card } from "@/lib/ui/Card";
 import { cn } from "@/lib/ui/cn";
-import { compareStats, matchBand, segments, type Mark } from "./highlight";
+import { backingNote, compareStats, explained, keywordLabel, markTitle, matchBand, segments, type Mark } from "./highlight";
 
 // The three marks, styled apart by fill *and* underline, so they read without colour too.
 const MARK: Record<Mark, { label: string; className: string }> = {
@@ -46,6 +48,8 @@ export function JobVsCv({ appId, ats }: { appId: string; ats: AtsReport }) {
   const { view } = state;
   const stats = compareStats(view);
   const band = matchBand(stats.percent);
+  // 3 Dec: no keywords, no match to give a percentage of (the ATS card says the same).
+  const unmeasured = view.keywords.length ? null : unmeasuredReason(ats);
   return (
     <div className="flex flex-col gap-4">
       <Card className="p-5" aria-label="Keyword match">
@@ -56,23 +60,35 @@ export function JobVsCv({ appId, ats }: { appId: string; ats: AtsReport }) {
             <Stat label="Could add from your CV" value={stats.inCv} />
             <Stat label="Need new experience" value={stats.missing} />
           </dl>
-          <p className={cn("text-[34px] leading-none font-bold tabular-nums", BAND[band])}>
-            {stats.percent}%<span className="ml-1.5 text-[14px] font-semibold text-ink-2">match</span>
+          {unmeasured ? (
+            <p className="text-[16px] font-semibold text-ink-2" title={unmeasured}>
+              {NOT_MEASURED}
+            </p>
+          ) : (
+            <p className={cn("text-[34px] leading-none font-bold tabular-nums", BAND[band])}>
+              {stats.percent}%<span className="ml-1.5 text-[14px] font-semibold text-ink-2">match</span>
+            </p>
+          )}
+        </div>
+        {unmeasured ? (
+          <p className="mt-2 text-small text-ink-2">{unmeasured}</p>
+        ) : (
+          <div className="mt-3 h-2 overflow-hidden rounded-none bg-mint-100" role="progressbar" aria-label="Keyword match" aria-valuemin={0} aria-valuemax={100} aria-valuenow={stats.percent}>
+            <div className={cn("h-full rounded-none", BAR[band])} style={{ width: `${stats.percent}%` }} />
+          </div>
+        )}
+        {unmeasured ? null : (
+          <p className="mt-2 text-small text-ink-2">
+            Weighted as the ATS card weighs it: a required keyword counts twice.
+            {stats.potential > stats.percent ? ` Adding what your master CV already shows would make it ${stats.potential}%.` : ""}
+            {stats.missing ? (
+              <>
+                {" "}
+                For the rest, <Link href="/upskills" className="underline hover:text-forest-700">see what to learn</Link>.
+              </>
+            ) : null}
           </p>
-        </div>
-        <div className="mt-3 h-2 overflow-hidden rounded-none bg-mint-100" role="progressbar" aria-label="Keyword match" aria-valuemin={0} aria-valuemax={100} aria-valuenow={stats.percent}>
-          <div className={cn("h-full rounded-none", BAR[band])} style={{ width: `${stats.percent}%` }} />
-        </div>
-        <p className="mt-2 text-small text-ink-2">
-          Weighted as the ATS card weighs it: a required keyword counts twice.
-          {stats.potential > stats.percent ? ` Adding what your master CV already shows would make it ${stats.potential}%.` : ""}
-          {stats.missing ? (
-            <>
-              {" "}
-              For the rest, <Link href="/upskills" className="underline hover:text-forest-700">see what to learn</Link>.
-            </>
-          ) : null}
-        </p>
+        )}
         {view.stale ? (
           <p className="mt-2 bg-amber-50 px-3 py-2 text-small text-amber-700">
             Measured again just now: WERA has learnt new spellings since this pack&apos;s ATS card was measured. The card catches up when you next edit the pack.
@@ -86,6 +102,20 @@ export function JobVsCv({ appId, ats }: { appId: string; ats: AtsReport }) {
             </li>
           ))}
         </ul>
+        {/* 4 Dec (M10): grouped asks and keywords backed by another word, spelt out — the ad
+            highlights "Anthropic" for "LLM platforms", and a CV backs it with "Claude". */}
+        {explained(view.keywords).length ? (
+          <ul aria-label="How these keywords are counted" className="mt-3 flex flex-col gap-1 text-small text-ink-2">
+            {explained(view.keywords).map((k) => (
+              <li key={k.term}>
+                <span className={cn("px-1", MARK[k.status].className)}>{keywordLabel(k)}</span>
+                {" — "}
+                {MARK[k.status].label}
+                {backingNote(k) ? `, ${backingNote(k)}` : ""}
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </Card>
 
       <div className="grid items-start gap-4 @4xl:grid-cols-2">
@@ -106,6 +136,9 @@ function Stat({ label, value }: { label: string; value: number }) {
 }
 
 function Page({ title, note, text, view, side }: { title: string; note?: string; text: string; view: AtsCompare; side: "job" | "cv" }) {
+  // 4 Dec (M10): a highlight's tooltip names its whole ask ("LLM platforms (any of: …)") and the
+  // CV's word that backs it, which the segment's term alone can't.
+  const byTerm = new Map(view.keywords.map((k) => [k.term, k]));
   return (
     <Card className="min-w-0 p-5">
       <h2 className="text-[16px] font-bold">{title}</h2>
@@ -114,11 +147,13 @@ function Page({ title, note, text, view, side }: { title: string; note?: string;
         <p className="mt-3 text-[14px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
           {segments(text, view.keywords, side).map((s, i) =>
             s.mark ? (
-              <mark key={i} title={`${s.term} · ${MARK[s.mark].label}`} className={cn("px-0.5", MARK[s.mark].className)}>
+              <mark key={i} title={markTitle(byTerm.get(s.term ?? "") ?? { term: s.term ?? "", anyOf: [], status: s.mark }, MARK[s.mark].label)} className={cn("px-0.5", MARK[s.mark].className)}>
                 {s.text}
               </mark>
             ) : (
-              <span key={i}>{s.text}</span>
+              // 4 Dec (M12): a post's run of 40 countries reads as "… and 37 more countries". Only the
+              // plain stretches are folded: the highlights point at the full text's positions.
+              <span key={i}>{side === "job" ? foldCountryLists(s.text) : s.text}</span>
             ),
           )}
         </p>

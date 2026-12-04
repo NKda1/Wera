@@ -9,17 +9,21 @@ from ..domain.degrees import looks_like_degree
 from ..domain.filters import title_tokens
 from ..domain.scoring import ats_coverage, js_round
 from ..domain.vocab import (
+    backed_by,
+    backs_term,
     education_text,
     group_key,
     master_cv_text,
+    names_a_product,
     normalise_text,
     not_a_skill,
     role_header,
     skill_text,
+    text_has_ask,
     text_has_term,
 )
 from ..schemas.cv import MasterCV
-from ..schemas.jobs import FitEvidence, Job
+from ..schemas.jobs import FitEvidence, Job, JobKeyword
 from ..schemas.pack import (
     AtsCompare,
     AtsKeyword,
@@ -111,8 +115,33 @@ def _skill_for_term(cv: MasterCV, term: str) -> str | None:
     but is not a skill the applicant claims, and promoting it to the skills line would be WERA
     writing a claim rather than selecting one. ATSC-04 calls that a gap, which is the right
     answer: "add only if true" is the applicant's call to make.
+
+    3 Dec: a skill that says the same thing in other words counts too (`vocab.backs_term` on the
+    skill and its aliases) — "Contract Drafting" is the skill a post's "drafting contracts" asks for.
     """
-    return next((s.name for s in cv.skills if text_has_term(skill_text(s), term)), None)
+    return next((s.name for s in cv.skills if text_has_term(skill_text(s), term)), None) or next(
+        (s.name for s in cv.skills if backs_term(skill_text(s), term)), None
+    )
+
+
+def _said_otherwise(master: str, term: str) -> bool:
+    """3 Dec: the master CV evidences the term (`vocab.backs_term`) but nowhere in the post's words.
+
+    "Drafted share purchase agreements and ancillary legal documents" is the applicant saying they
+    draft legal documents, and no parser will ever read it as "draft legal documents". The line
+    that says it is the applicant's claim; the post's wording on the skills line is how a parser
+    finds that claim. A term the CV has word for word is not this case: its own line carries it
+    (`place_required`), and the rule above about bullet-only keywords stands.
+    """
+    return not text_has_term(master, term) and backs_term(master, term)
+
+
+def _stands_in(text: str, keyword: JobKeyword | AtsKeyword) -> str | None:
+    """4 Dec (M10): the CV's word for an ask it backs only through an alternative or an
+    equivalent (`vocab.backed_by`) — "Claude" for "LLM platforms" any_of [Anthropic, OpenAI] —
+    else None, including when the term itself is what backs it."""
+    via = backed_by(keyword.term, keyword.any_of, text)
+    return via if via is not None and via != keyword.term else None
 
 
 def _fit_line(names: list[str], cv_pages: int) -> list[str]:
@@ -149,24 +178,25 @@ def place_required(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence) -> T
     """
     owner = {b.id: r.id for r in [*cv.experience, *cv.projects] for b in r.bullets}
     master = {b.id: b.text for r in [*cv.experience, *cv.projects] for b in r.bullets}
-    required = [k.term for k in evidence.keywords if k.weight == "required"]
+    # 4 Dec (M10): a grouped ask is carried by any of its alternatives (`vocab.text_has_ask`).
+    required = [k for k in evidence.keywords if k.weight == "required"]
     items = {i.role_id: i for sec in doc.sections for i in sec.items}
 
     def shown_text() -> str:
         return "\n".join(b.text for i in items.values() for b in i.bullets)
 
-    for term in required:
-        if text_has_term(shown_text(), term):
+    for keyword in required:
+        if text_has_ask(shown_text(), keyword.term, keyword.any_of):
             continue
         shown_ids = {sid for i in items.values() for b in i.bullets for sid in b.source_ids}
         for line_id, text in master.items():
             item = items.get(owner[line_id])
-            if item is None or line_id in shown_ids or not text_has_term(text, term):
+            if item is None or line_id in shown_ids or not text_has_ask(text, keyword.term, keyword.any_of):
                 continue
             line = Cited(text=text, source_ids=[line_id])
             if len(item.bullets) < LINES_PER_ROLE:
                 item.bullets.append(line)
-            elif not any(text_has_term(item.bullets[-1].text, t) for t in required):
+            elif not any(text_has_ask(item.bullets[-1].text, k.term, k.any_of) for k in required):
                 doc.omitted_bullet_ids = [*doc.omitted_bullet_ids, *item.bullets[-1].source_ids]
                 item.bullets[-1] = line
             else:
@@ -192,10 +222,11 @@ def reconcile_skills(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence, cv
     """
     body_lines = _body_lines(doc, cv)
     body = "\n".join(body_lines)
+    master = master_cv_text(cv)
     # What the post asks for that the CV can back, best-value first: a term the body doesn't
     # already carry is the one that moves coverage, and `required` counts double in
     # `ats_coverage`. `sorted` is stable, so the post's own order breaks ties.
-    ranked = sorted(evidence.keywords, key=lambda k: (text_has_term(body, k.term), k.weight != "required"))
+    ranked = sorted(evidence.keywords, key=lambda k: (text_has_ask(body, k.term, k.any_of), k.weight != "required"))
 
     chosen: list[str] = []
     seen: set[str] = set()
@@ -222,6 +253,22 @@ def reconcile_skills(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence, cv
             # beside it, so the line still says what the applicant wrote (14 Nov).
             respelled = _occurrences(name, keyword.term) == 0 and not _occurrences(keyword.term, name)
             add(name, f"{keyword.term} ({name})" if respelled else None)
+        elif not text_has_term(body, keyword.term) and _said_otherwise(master, keyword.term) and _skill_like(keyword.term):
+            # 3 Dec: no skill names it, but a line of the CV says it in its own words — so the
+            # post's words go on the skills line, where a parser can read the claim.
+            add(keyword.term)
+        elif (
+            not text_has_ask(body, keyword.term, keyword.any_of)
+            and (via := _stands_in(master, keyword)) is not None
+            and _skill_like(keyword.term)
+            and not names_a_product(keyword.term)
+        ):
+            # 4 Dec (M10): backed through the CV's own alternative — "Claude" for "LLM platforms"
+            # any_of [Anthropic, OpenAI]. The post's word for the ask, with the CV's word beside
+            # it, as a respelled skill is: "LLM platforms (Claude)". The bracket is always a word
+            # the CV itself names (`vocab.backed_by` finds it there). Never when the post's term is
+            # itself a product: "OpenAI (Claude)" would put a vendor on the CV it doesn't name.
+            add(via, f"{keyword.term} ({via})")
 
     # Then the model's own picks, for whatever space is left. It chose them against this job, so
     # they are better filler than master-CV order would be.
@@ -243,7 +290,7 @@ def _coverage(body_lines: list[str], skills: list[str], evidence: FitEvidence) -
     # reads `matched`), so it isn't computed here. `build_ats` fills it in properly for the report.
     return ats_coverage(
         [
-            AtsKeyword(term=k.term, weight=k.weight, matched=text_has_term(text, k.term), in_master_cv=True)
+            AtsKeyword(term=k.term, weight=k.weight, matched=text_has_ask(text, k.term, k.any_of), in_master_cv=True)
             for k in evidence.keywords
         ]
     )
@@ -270,10 +317,16 @@ def build_ats(
         AtsKeyword(
             term=k.term,
             weight=k.weight,
-            matched=text_has_term(text, k.term),
-            in_master_cv=text_has_term(master, k.term),
+            # 4 Dec (M10): literal still — the term or one of the post's own alternatives for it.
+            matched=text_has_ask(text, k.term, k.any_of),
+            # 3 Dec: backed when the CV says it, in the post's words or its own (`vocab.backs_term`).
+            # 4 Dec (M10): or through an alternative or an equivalent (`vocab.backed_by`), with the
+            # CV's word kept so the panel can say "on your CV via Claude".
+            in_master_cv=(via := backed_by(k.term, k.any_of, master)) is not None,
             category=k.category,
-            in_letter=text_has_term(letter_text, k.term) if letter_text is not None else None,
+            in_letter=text_has_ask(letter_text, k.term, k.any_of) if letter_text is not None else None,
+            any_of=k.any_of,
+            backed_by=via if via != k.term else None,
         )
         for k in evidence.keywords
     ]
@@ -321,7 +374,13 @@ def build_ats(
         best_score=best,
         parts=parts,
         suggested_skills=suggested_skills(cv, keywords),
+        cv_version=cv.version,
     )
+
+
+def _skill_like(term: str) -> bool:
+    """A term a skills line can carry: not a trait, a field of study or a degree."""
+    return not not_a_skill(term) and not looks_like_degree(term)
 
 
 def suggested_skills(cv: MasterCV, keywords: list[AtsKeyword]) -> list[str]:
@@ -333,8 +392,12 @@ def suggested_skills(cv: MasterCV, keywords: list[AtsKeyword]) -> list[str]:
     for k in keywords:
         if not k.in_master_cv or _skill_for_term(cv, k.term) is not None:
             continue
+        # 4 Dec (M10): backed by a skill the CV already lists ("Claude" for "LLM platforms"): the
+        # skills line can carry it as that skill (`reconcile_skills`), so it is no new skill to add.
+        if k.backed_by and any(text_has_term(skill_text(s), k.backed_by) for s in cv.skills):
+            continue
         key = group_key(k.term)
-        if not_a_skill(k.term) or looks_like_degree(k.term) or key in seen:
+        if not _skill_like(k.term) or key in seen:
             continue
         seen.add(key)
         out.append(k.term)
@@ -428,8 +491,8 @@ def ats_score(
     elif not shown:
         evidence, evidence_why = 0.0, "None of the post's keywords is on the CV yet."
     else:
-        in_lines = sum(text_has_term(bullet_text, k.term) for k in shown) / len(shown)
-        in_latest = sum(text_has_term(latest_text, k.term) for k in shown) / len(shown)
+        in_lines = sum(text_has_ask(bullet_text, k.term, k.any_of) for k in shown) / len(shown)
+        in_latest = sum(text_has_ask(latest_text, k.term, k.any_of) for k in shown) / len(shown)
         evidence = 0.75 * in_lines + 0.25 * in_latest
         evidence_why = f"{round(in_lines * len(shown))} of {len(shown)} matched {'required ' if shown[0].weight == 'required' else ''}keywords shown in a line of work, not only the skills list"
 
@@ -585,6 +648,27 @@ def term_spans(text: str, term: str) -> list[AtsSpan]:
     return out
 
 
+def ask_spans(text: str, term: str, any_of: list[str] | None = None) -> list[AtsSpan]:
+    """4 Dec (M10): `term_spans` for a whole ask — the term and each of the post's alternatives
+    for it — so a grouped keyword is highlighted wherever `vocab.text_has_ask` would match it.
+    Overlaps resolved as `term_spans` resolves them: the earlier start, then the longer."""
+    found = sorted({(s.start, s.end) for t in (term, *(any_of or [])) for s in term_spans(text, t)}, key=lambda p: (p[0], -p[1]))
+    out: list[AtsSpan] = []
+    for start, end in found:
+        if out and start < out[-1].end:
+            continue
+        out.append(AtsSpan(start=start, end=end))
+    return out
+
+
+def _shown_via(cv_text: str, keyword: AtsKeyword) -> str | None:
+    """The alternative that matched a grouped ask on the page, when the term itself didn't:
+    "Anthropic" for "LLM platforms" (4 Dec, M10). None when the term is on the page as written."""
+    if not keyword.any_of or text_has_term(cv_text, keyword.term):
+        return None
+    return next((m for m in keyword.any_of if text_has_term(cv_text, m)), None)
+
+
 def compare(job: Job, keywords: list[AtsKeyword], cv_text: str, *, master: str) -> AtsCompare:
     """The side-by-side view of a pack: its ATS report's keywords, found on the ad, on `cv_text`
     (the text that report measures — the CV file's) and on `master` (`vocab.master_cv_text`).
@@ -601,16 +685,22 @@ def compare(job: Job, keywords: list[AtsKeyword], cv_text: str, *, master: str) 
     rows: list[CompareKeyword] = []
     measured: list[AtsKeyword] = []
     for k in keywords:
-        cv_spans = term_spans(cv_text, k.term)
-        now = k.model_copy(update={"matched": bool(cv_spans), "in_master_cv": text_has_term(master, k.term)})
+        cv_spans = ask_spans(cv_text, k.term, k.any_of)
+        # 4 Dec (M10): backed through an alternative or an equivalent counts as in the master CV
+        # (`vocab.backed_by`), so "LLM platforms" is "could add" to a CV building on Claude, not
+        # "need new experience". `matched` stays the spans: the words a parser finds on the page.
+        via = backed_by(k.term, k.any_of, master)
+        now = k.model_copy(update={"matched": bool(cv_spans), "in_master_cv": via is not None})
         measured.append(now)
         rows.append(
             CompareKeyword(
                 term=k.term,
                 weight=k.weight,
                 status="matched" if now.matched else "in_cv" if now.in_master_cv else "missing",
-                job_spans=term_spans(job_text, k.term),
+                job_spans=ask_spans(job_text, k.term, k.any_of),
                 cv_spans=cv_spans,
+                any_of=k.any_of,
+                backed_by=_shown_via(cv_text, k) if now.matched else (via if via != k.term else None),
             )
         )
     return AtsCompare(

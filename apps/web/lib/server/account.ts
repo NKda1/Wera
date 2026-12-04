@@ -1,5 +1,7 @@
 import "server-only";
 
+import { cache } from "react";
+
 import { supabaseServer } from "../supabase/server";
 import { hostedMode } from "./env";
 import { ApiError } from "./http";
@@ -10,14 +12,17 @@ import { ApiError } from "./http";
 
 export type Account = { id: string; email: string | null };
 
-export async function currentAccount(): Promise<Account | null> {
+// 4 Dec (M4): once per request. Every agent call asks (`requireAccountIfHosted`), so a /jobs render
+// verified the same token about seven times. React's `cache` keeps one answer for one server render;
+// in a route handler it is a plain call, as before.
+export const currentAccount = cache(async (): Promise<Account | null> => {
   if (!hostedMode()) return null;
   const supabase = await supabaseServer();
   const { data } = await supabase.auth.getClaims();
   const claims = data?.claims;
   if (!claims?.sub) return null;
   return { id: claims.sub, email: typeof claims.email === "string" ? claims.email : null };
-}
+});
 
 // The account, or a 401 the screens can answer by sending the person to sign in.
 export async function requireAccount(): Promise<Account> {

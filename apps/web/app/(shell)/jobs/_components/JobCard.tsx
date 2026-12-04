@@ -11,6 +11,7 @@ import {
   formatInternational,
   formatLiveness,
   formatLocation,
+  locationTitle,
   formatOrigin,
   formatPostedAge,
   formatSalary,
@@ -161,7 +162,7 @@ export function JobCard({
               </Pill>
             ) : null}
           </h3>
-          <p className="mt-0.5 text-small text-ink-2">{meta}</p>
+          <p className="mt-0.5 text-small text-ink-2" title={locationTitle(job)}>{meta}</p>
           <p className="mt-1.5">
             <span className="inline-flex rounded-none bg-mint-100 px-2.5 py-0.5 text-[12px] font-semibold text-forest-900 sm:rounded-none">{sourceLine(job)}</span>
           </p>

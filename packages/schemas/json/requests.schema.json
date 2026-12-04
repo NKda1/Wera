@@ -333,6 +333,9 @@
         "showPreviewsOutsidePlaces": {
           "type": "boolean"
         },
+        "upskillsSummaryAuto": {
+          "type": "boolean"
+        },
         "weeklyBudgetUsd": {
           "type": "number"
         },
@@ -382,6 +385,25 @@
         "writing"
       ],
       "title": "TierModels",
+      "type": "object"
+    },
+    "UpskillsLineIn": {
+      "description": "`POST /upskills/summary/line` (4 Dec, M7): Luna's suggested CV line for a skill the person\nsays they have. `role_id` asks for a line for that role; left out, Luna picks the likeliest.",
+      "properties": {
+        "roleId": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "term": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "term"
+      ],
+      "title": "UpskillsLineIn",
       "type": "object"
     }
   },

@@ -125,6 +125,9 @@ class Settings(Model):
     # person asked to stop hiding them. Off, they are left out of the list and its count, and a
     # search's own preview reads never pick them.
     show_previews_outside_places: bool = True
+    # 3 Dec: the Upskills page's AI summary switch. On, the summary is written whenever the report
+    # moves (a search's scores, a new CV). Off by default: it's a model call nobody asked for.
+    upskills_summary_auto: bool = False
 
 
 class SecretsStatus(Model):
@@ -192,3 +195,4 @@ class SettingsPatch(Model):
     learned_ranking: Opt[bool] = None
     daily_score_limit: Opt[bool] = None
     show_previews_outside_places: Opt[bool] = None
+    upskills_summary_auto: Opt[bool] = None

@@ -961,7 +961,24 @@ def respond(task: str, variables: dict, context: dict | None, demo_input: PackIn
         if cv is None:
             raise KeyError("keywords.extract needs the master CV in validation context")
         job_text = str(variables.get("job") or "")
-        return {"keywords": _demo_keywords(job_text, cv), "education": _demo_education(job_text)}
+        keywords = _demo_keywords(job_text, cv)
+        # 4 Dec (M10): the agentic-AI post's shape, so demo mode exercises a grouped ask — the
+        # capabilities as terms and the post's example vendors as ONE term with `any_of`, as the
+        # real prompt now asks. Only for a post that lists platforms "such as Anthropic, OpenAI".
+        listed = re.search(r"([\w-]+ platforms) such as (Anthropic, OpenAI[^.;:()\n]*)", job_text)
+        if listed and "agentic" in job_text.lower():
+            names = [n.strip() for n in re.split(r",|\band\b|\bor\b", listed.group(2)) if n.strip()]
+            names = [re.split(r"\s+(?:to|for|in|with)\s+", n)[0] for n in names]
+            capabilities = ["agentic AI", "agentic solutions", "RAG", "orchestration", "context engineering", "cloud-native",
+                            "microservices", "containerisation", "serverless", "APIs"]  # fmt: skip
+            found = [c for c in capabilities if text_has_term(job_text, c)]
+            grouped = [
+                {"term": c, "weight": "required" if i < 4 else "nice", "category": "hard_skill"} for i, c in enumerate(found)
+            ]
+            grouped.append({"term": listed.group(1), "weight": "required", "category": "tool", "any_of": names})
+            taken = {n.casefold() for n in names} | {c.casefold() for c in found}
+            keywords = grouped + [k for k in keywords if k["term"].casefold() not in taken]
+        return {"keywords": keywords, "education": _demo_education(job_text)}
     if task == "fit.score":
         if cv is None:
             raise KeyError("fit.score needs the master CV in validation context")
@@ -1004,6 +1021,39 @@ def respond(task: str, variables: dict, context: dict | None, demo_input: PackIn
                 for t in (context or {}).get("upskills", [])
             ],
         }
+    if task == "upskills.summary":
+        # 3 Dec: the first candidates, easiest first as code sent them, with a plain line each.
+        # Numbers are code's either way (`upskills_summary.write`), so none are given here.
+        offered = (context or {}).get("candidates") or []
+        wins = [
+            {
+                "term": c["term"],
+                "action": f"List {c['term']} in your skills: a line on your CV already shows it."
+                if c.get("status") == "quick_win"
+                else f"Show {c['term']} through a short project or course"
+                + (f", building on {c['close_to'][0]}." if c.get("close_to") else "."),
+                "where_on_cv": "Skills list" if c.get("status") == "quick_win" else "Projects",
+            }
+            for c in offered[:4]
+        ]
+        first = offered[0]["term"] if offered else "your skills list"
+        return {"overview": f"Start with {first}: it is the easiest win on this list.", "wins": wins}
+    if task == "upskills.line":
+        # 4 Dec (M7): a plain line naming the skill under the asked-for role, else the most recent —
+        # words the CV already has around the one new thing, so it passes the same checks as Luna's.
+        ctx = context or {}
+        role = ctx.get("role_id") or (ctx.get("roles") or [""])[0]
+        return {"line": f"Used {ctx.get('term', 'it')} day to day in this role.", "roleId": role}
+    if task == "cv.review":
+        # 4 Dec (M9): the numbers as code wrote them into the prompt (`cv_strength.review_input`),
+        # the weakest part and the first gap, so it passes the same checks as Luna's reply.
+        demo = (context or {}).get("demo") or {}
+        text = f"Your CV averages {demo.get('score', 'a middling fit')} out of 10 across the jobs your searches found."
+        if demo.get("weakest"):
+            text += f" Its weakest part is {demo['weakest']}, at {demo['weakest_score']}."
+        if demo.get("gap"):
+            text += f" Start with {demo['gap']}: it is the gap these jobs name most."
+        return {"text": text}
     if task == "email.extract":
         # Demo mode never opens a mailbox (DEMO-02), so there is no email to read. Returning
         # nothing is honest; inventing cards would make the demo look like it had an inbox.

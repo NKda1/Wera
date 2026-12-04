@@ -29,11 +29,21 @@ QUERY_EXCLUDES = ("adzuna.co.uk", "careerjet.co.uk", "jobviewtrack.com", "bebee.
 COMPANY_FILLER = {"ltd", "limited", "plc", "inc", "llc", "llp", "group", "the", "uk", "co", "company", "careers", "recruitment"}
 
 
+# 4 Dec: where one site's wording of a title differs from another's — "and" or "&", a bracket, a
+# dash, a comma, a slash. Adzuna's "Junior Data and Machine Learning Engineer" is TwentyCi's
+# "Junior Data & Machine Learning Engineer", and the title quoted whole found nothing.
+TITLE_BREAKS = re.compile(r"\s+(?:and|&)\s+|\s*[()\[\],/|]\s*|\s+[-–—]\s+", re.IGNORECASE)
+# A result title Google cut short: "Manchester Career Changer Level 6 (Degree Equivalent) ...".
+CUT_SHORT = re.compile(r"\s*(?:\.\.\.|…)\s*$")
+
+
 def query_for(lead: Lead, exclude: list[str]) -> str:
+    """The title quoted in pieces, split at `TITLE_BREAKS`, then the company quoted."""
     title = re.sub(r'["]', "", lead.title)[:90]
+    pieces = " ".join(f'"{piece}"' for piece in (p.strip(" -–—") for p in TITLE_BREAKS.split(title)) if piece)
     company = re.sub(r'["]', "", lead.company)[:60]
     minus = " ".join(f"-site:{host}" for host in [*QUERY_EXCLUDES, *exclude[:6]])
-    return f'"{title}" "{company}" {minus}'.strip()
+    return f'{pieces} "{company}" {minus}'.strip()
 
 
 def original(lead: Lead, *, serper: Serper, sites: list[Site], gl: str, hl: str, exclude: list[str]) -> Result | None:
@@ -78,13 +88,28 @@ def same_job(lead: Lead, result: Result) -> bool:
     """The lead's title, by the rule that merges copies (NORM-06 across sites): the same words in
     any order, the same level and intake — a Senior result is not a lead for a Backend role — and
     the company named in the result. A result's title often trails the company and the place
-    ("… at Freetrade, London"), so those are taken off before comparing."""
-    similar = max(dedupe.title_similarity_sorted(lead.title, t) for t in (result.title, _bare(result.title, lead.company)))
-    if similar < dedupe.COPY_TITLE or not dedupe._same_kind(lead.title, result.title):
-        return False
+    ("… at Freetrade, London"), so those are taken off before comparing. A title Google cut short
+    (4 Dec) is the lead's when it is the start of the lead's title, three words or more."""
+    shown = CUT_SHORT.sub("", result.title)
+    if shown != result.title:
+        if not _starts(lead.title, shown):
+            return False
+    else:
+        similar = max(dedupe.title_similarity_sorted(lead.title, t) for t in (result.title, _bare(result.title, lead.company)))
+        if similar < dedupe.COPY_TITLE or not dedupe._same_kind(lead.title, result.title):
+            return False
     words = [w for w in re.findall(r"[a-z0-9]+", lead.company.lower()) if w not in COMPANY_FILLER and len(w) > 1]
     text = f"{result.title} {result.snippet} {result.url}".lower()
     return not words or any(w in text for w in words)
+
+
+def _words(title: str) -> list[str]:
+    return re.findall(r"[a-z0-9#+]+", title.lower().replace("&", " and "))
+
+
+def _starts(title: str, shown: str) -> bool:
+    lead, seen = _words(title), _words(shown)
+    return len(seen) >= 3 and lead[: len(seen)] == seen
 
 
 def _bare(title: str, company: str) -> str:

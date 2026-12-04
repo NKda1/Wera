@@ -296,22 +296,32 @@ def _run(
 
     # Stage 1: the plan, and its queries.
     started = time.monotonic()
+    # 3 Dec, timing only: planning's parts, for one line in the run's log. On 2 Dec planning was
+    # 26 s and the Strategist's model call 2 s of it.
+    planning: Counter[str] = Counter()
     with transaction() as session:
         store = Store(session, now)
         profile = store.get_profile()
         asking = len(strategist.target_countries(profile))
+        planning["setup"] += _ms_since(started)
+        step = time.monotonic()
         with bar.pacing(
             "planning",
             f"Planning searches for {_count(asking, 'country', 'countries')} with the Strategist",
             expected_s=store.plan_seconds(),
         ):
             planned, matrix = store.search_queries(refresh=True)
+        planning["plan"] += _ms_since(step)
+        step = time.monotonic()
         known = store.known_apply_urls()
+        planning["links"] += _ms_since(step)
         key = store.plan_key()
         pool, reader = store.pool_key(), store.reader_key()
         # SRCH-26 (17 Nov): the pool is read best match first, scored against the CV for free.
+        step = time.monotonic()
         cv = store.cv()
         rank = prefilter.lead_ranker(cv, profile.titles if profile else [], demo_mode=get_settings().wera_demo_mode)
+        planning["ranker"] += _ms_since(step)
         credits_week = store.credits_this_week()
     if not planned:
         out.errors.append(("NO_QUERIES", "Add a target title to your search profile to search."))
@@ -327,6 +337,17 @@ def _run(
     memory = rotation.Asked(client, pool, now=now)
     turned = rotation.rotate(planned, memory.recall(), now=now)
     bar.done("planning", _plan_note(planned, matrix, now, turned), started)
+    # 3 Dec, timing only, and no `ms`: the step above already counts planning's whole time.
+    planning["other"] = max(_ms_since(started) - sum(planning.values()), 0)
+    _timing_note(
+        run_ids,
+        "planning",
+        bar.edges["planning"][1],
+        f"Planning took {_secs(sum(planning.values()))}: the Strategist's plan {_secs(planning['plan'])} "
+        f"(its model call and the robots.txt checks), {len(known)} saved links {_secs(planning['links'])}, "
+        f"CV ranker {_secs(planning['ranker'])}, profile {_secs(planning['setup'])}, "
+        f"queue and the rest {_secs(planning['other'])}",
+    )
     meter = Guard(client, "serper")
     _allowance(run_ids, bar, meter, credits_week)
     serper = Serper(max_queries=caps.max_serper_queries, guard=meter)
@@ -526,6 +547,19 @@ def _run(
     read_previews = False
     floors_on_summary = False
     tried: set[str] = set()
+    # 3 Dec, timing only: where reading's time goes, added up over its rounds for two lines in the
+    # run's log — `read_*` from each harvest round, `judge_*` from each round's judging, and the
+    # Google tiers and preview reads sent from inside the loop.
+    took: Counter[str] = Counter()
+    rounds = 0
+
+    def searched(only: set[str] | None = None) -> bool:
+        step = time.monotonic()
+        try:
+            return discover_next(only)
+        finally:
+            took["search"] += _ms_since(step)
+
     with harvest.browser_lane() as fetch_html:
         while out.surfaced < surface_max:
             with transaction() as session:
@@ -536,6 +570,7 @@ def _run(
                 # under its floor makes it up from its Good leads that found no original (or got no
                 # lookup), on their summary.
                 floors_on_summary = True
+                step = time.monotonic()
                 errors = _floors_on_summary(
                     out,
                     run_ids,
@@ -550,6 +585,7 @@ def _run(
                     caps=caps,
                     at=bar.edges["reading"][0] + (bar.edges["reading"][1] - bar.edges["reading"][0]) * out.surfaced / surface_max,
                 )
+                took["previews"] += _ms_since(step)
                 # Nothing is left in the queue: a source still under its floor ran dry.
                 balance.dry_sources |= set(balance.under_floor())
                 if errors is not None:
@@ -565,11 +601,11 @@ def _run(
                     # A ticked country that ran dry under its floor gets the next tier's searches
                     # for it, once, before the search ends.
                     dry = {c for c, _got, _floor in balance.short()}
-                    if mode == "search" and dry and not topped_up and discover_next(only=dry):
+                    if mode == "search" and dry and not topped_up and searched(only=dry):
                         topped_up = True
                         continue
                     break
-                if discover_next():
+                if searched():
                     continue
                 # 22 Nov: nothing left to read or send, and short of `surface.min` — a search or
                 # "Find more" alike reads its best previews in full, best match first, until it has
@@ -577,6 +613,7 @@ def _run(
                 # "Find more" only, once every tier was sent).
                 if not read_previews:
                     read_previews = True
+                    step = time.monotonic()
                     errors = _read_short(
                         out,
                         run_ids,
@@ -595,6 +632,7 @@ def _run(
                         at=bar.edges["reading"][0]
                         + (bar.edges["reading"][1] - bar.edges["reading"][0]) * out.surfaced / surface_max,
                     )
+                    took["previews"] += _ms_since(step)
                     if errors is not None:
                         out.queries = sent()
                         if _stops(errors):
@@ -621,6 +659,8 @@ def _run(
                 redis=client,
                 on_read=reading,
             )
+            rounds += 1
+            took.update({f"read_{k}": v for k, v in read.took.items()})
             out.read += len(batch) - read.put_back
             out.by_path.update(read.by_path)
             out.rejected.update(read.rejected)
@@ -633,6 +673,7 @@ def _run(
                 continue
 
             # Stage 4: filter and score what passed, and nothing else.
+            step = time.monotonic()
             judged = intake.judge(
                 read.jobs,
                 now=now,
@@ -642,6 +683,8 @@ def _run(
                 limit=surface_max - out.surfaced,
                 only_these=True,
             )
+            took["judge"] += _ms_since(step)
+            took.update({f"judge_{k}": v for k, v in judged.took.items()})
             out.surfaced += judged.surfaced
             # New and on the shortlist: a job saved hidden is new to the database, not to the person.
             out.new_ids |= judged.visible_new
@@ -662,6 +705,8 @@ def _run(
     out.queued = queue.size(accept=here)
     out.dry = [f"{c} {got} of {floor}" for c, got, floor in balance.short()]
     out.sources_dry = [f"{s} {got} of {floor}" for s, got, floor in balance.short_sources()]
+    if rounds:
+        _reading_timing(run_ids, bar.edges["reading"][1], took, rounds=rounds, read=out.read, total=_ms_since(reading_started))
     if out.read or out.surfaced:
         bar.done("reading", _reading_note(out, balance.split()), reading_started)
     if not _stops(out.errors):
@@ -810,7 +855,8 @@ def _save_previews(found: list["strategist.Preview"], run_ids: dict[str, str], *
         return 0
     try:
         jobs = [normalise.from_lead(p.lead, p.feed, p.country, now, match=p.score, found_on=p.found_on) for p in found]
-        with transaction() as session:
+        # In the pass's turn (3 Dec, `intake.saving`): the feeds save beside the board search now.
+        with intake.saving(), transaction() as session:
             return Store(session, now).save_previews(jobs, run_ids=run_ids)
     except intake.Cancelled:
         raise
@@ -856,7 +902,7 @@ def _hunted_to_previews(
                     match=score,
                 )
             )
-        with transaction() as session:
+        with intake.saving(), transaction() as session:  # in the pass's turn (3 Dec)
             saved = Store(session, now).save_previews(jobs, run_ids=run_ids)
     except intake.Cancelled:
         raise
@@ -1195,6 +1241,51 @@ def _paid_cap(spend: SearchOutcome, caps: SearchCaps | None) -> str:
 
 def _count(n: int, noun: str, plural: str | None = None) -> str:
     return f"{n} {noun if n == 1 else plural or noun + 's'}"
+
+
+def _ms_since(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)
+
+
+def _secs(ms: int) -> str:
+    return f"{ms / 1000:.1f} s"
+
+
+def _timing_note(run_ids: dict[str, str], phase: str, progress: float, message: str) -> None:
+    """A line in the run's log saying where a step's time went (3 Dec, timing only). No `ms`: the
+    step's own line already counts its whole time, and `steps_of` would count it twice."""
+    intake.report(run_ids, phase=phase, progress=progress, stage=1.0, detail=message, note=message)
+
+
+def _reading_timing(run_ids: dict[str, str], progress: float, took: Counter, *, rounds: int, read: int, total: int) -> None:
+    """Reading's time, added up over its rounds, as three lines (3 Dec, timing only): what the
+    wall clock went on, then the readers' and the judging's own parts."""
+    parts = ("read_wall", "judge", "search", "previews")
+    rest = max(total - sum(took[k] for k in parts), 0)
+    _timing_note(
+        run_ids,
+        "harvesting",
+        progress,
+        f"Reading took {_secs(total)} over {_count(rounds, 'round')}: reading {_count(read, 'posting')} "
+        f"{_secs(took['read_wall'])}, judging {_secs(took['judge'])}, Google tiers {_secs(took['search'])}, "
+        f"previews {_secs(took['previews'])}, the rest {_secs(rest)}",
+    )
+    _timing_note(
+        run_ids,
+        "harvesting",
+        progress,
+        f"Reading's parts, summed over up to {harvest.READERS} readers: pages {_secs(took['read_page'])}, "
+        f"browser {_secs(took['read_render'])}, model {_secs(took['read_parse'])}, Firecrawl "
+        f"{_secs(took['read_firecrawl'])}, robots.txt {_secs(took['read_gate'])}, job APIs {_secs(took['read_api'])}",
+    )
+    _timing_note(
+        run_ids,
+        "harvesting",
+        progress,
+        f"Judging's parts: filters {_secs(took['judge_rules'])}, saving {_secs(took['judge_save'])}, waiting list "
+        f"{_secs(took['judge_pool'])}, scoring {_secs(took['judge_scoring'])}, fit bar and analytics "
+        f"{_secs(took['judge_after'])}, CV and profile {_secs(took['judge_setup'])}, commit {_secs(took['judge_prefilter'])}",
+    )
 
 
 def _plan_note(planned: list, matrix: object | None, now: int, turned: "rotation.Rotated | None" = None) -> str:

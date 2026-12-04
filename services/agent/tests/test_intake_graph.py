@@ -250,9 +250,9 @@ class TestClearingTheBacklog:
         with transaction() as session:
             assert Store(session)._next_id() > first
 
-    def test_it_clears_the_crawl_cache(self, client):
-        """SRCH-10: a cached search comes back without running, so leaving the cache would mean
-        the first thing tested after a reset is the cache rather than the search."""
+    def test_it_keeps_the_shared_crawl_cache(self, client):
+        """4 Dec: the crawl cache is every account's (SRCH-10), and starting fresh is one account's
+        choice, so a new CV leaves it. "Clear jobs" still clears it."""
         from wera_agent.db.models import CrawlCacheRow
 
         with transaction() as session:
@@ -264,7 +264,7 @@ class TestClearingTheBacklog:
         with transaction() as session:
             self.new_cv(Store(session))
         with transaction() as session:
-            assert session.scalars(select(CrawlCacheRow)).all() == []
+            assert len(session.scalars(select(CrawlCacheRow)).all()) == 1
 
     def test_a_running_search_is_cancelled_rather_than_left_to_block(self, client, runs):
         """Its jobs are gone, so it has nothing left to do — and both `start_rescore_if_idle` and
@@ -440,8 +440,12 @@ class TestOneChannelNeverTakesTheRun:
 
 
 class TestDeduplication:
-    def test_a_job_found_by_two_channels_is_stored_and_scored_once(self, client, runs, channels):
+    # 3 Dec: side by side too, on SQLite as well as Postgres — the watchlist saves beside the board
+    # search now, so the two channels' finds meet at the save (`intake._Pass.saved`), not before it.
+    @pytest.mark.parametrize("side_by_side", [True, False])
+    def test_a_job_found_by_two_channels_is_stored_and_scored_once(self, client, runs, channels, monkeypatch, side_by_side):
         """T-06, and the reason de-duplication happens before scoring."""
+        monkeypatch.setattr(intake, "_side_by_side", lambda: side_by_side)
         ids = runs(["board_search", "watchlist"])
         shared_url = "https://job-boards.greenhouse.io/fernhillai/jobs/42"
         channels(
@@ -954,6 +958,10 @@ class TestEachChannelFinishesOnItsOwn:
         assert summary["new_jobs"] == 2 and job_count() == before + 1  # its own "x", and the watchlist's job
 
     def test_cancelling_the_board_search_stops_the_watchlist_too(self, client, runs, channels, monkeypatch):
+        """3 Dec: the watchlist no longer waits for the board search before it saves, so this is a
+        cancel that lands while the watchlist is still fetching: it stops the watchlist's save."""
+        import time
+
         monkeypatch.setattr(intake, "_side_by_side", lambda: True)
         ids = runs(["board_search", "watchlist"])
 
@@ -962,10 +970,13 @@ class TestEachChannelFinishesOnItsOwn:
                 Store(session).cancel_run(ids["board_search"])
             raise intake.Cancelled
 
-        channels(
-            from_board_search=cancelled,
-            from_watchlist=lambda *a, **k: intake.ChannelOutcome(channel="watchlist", jobs=[job()], results=1),
-        )
+        def fetched_until_cancelled(*_a, **_k):
+            deadline = time.monotonic() + 10
+            while row_for(ids["board_search"]).status != "cancelled" and time.monotonic() < deadline:
+                time.sleep(0.02)
+            return intake.ChannelOutcome(channel="watchlist", jobs=[job()], results=1)
+
+        channels(from_board_search=cancelled, from_watchlist=fetched_until_cancelled)
         before = job_count()
         intake.run(["board_search", "watchlist"], ids)
         assert row_for(ids["board_search"]).status == "cancelled"
@@ -1002,3 +1013,186 @@ class TestEachChannelFinishesOnItsOwn:
         with pytest.raises(RuntimeError, match="judging exploded"):
             intake.run(["board_search", "watchlist"], ids)
         assert row_for(ids["board_search"]).status == "succeeded"
+
+
+class TestThePassSharesItsWaiting:
+    """3 Dec: on 2 Dec the employer feeds waited ~420 s for the board search before their filters,
+    then had nothing to score; analytics were refreshed after every scoring round (7–9 s each);
+    and every round's batch waited for one job alone before the rest."""
+
+    @staticmethod
+    def spied_judge(monkeypatch, entered):
+        """`judge`, with its `before_scoring` wrapped: `entered` is set as a wait begins, and the
+        list it returns gets an entry as each wait ends."""
+        waits: list[bool] = []
+        real = intake.judge
+
+        def judge(*a, before_scoring=None, **k):
+            def spy():
+                entered.set()
+                before_scoring()
+                waits.append(True)
+
+            return real(*a, before_scoring=spy if before_scoring is not None else None, **k)
+
+        monkeypatch.setattr(intake, "judge", judge)
+        return waits
+
+    def test_with_nothing_to_score_the_feeds_never_wait_for_the_board_search(self, client, runs, channels, monkeypatch):
+        import threading
+        import time
+
+        monkeypatch.setattr(intake, "_side_by_side", lambda: True)
+        monkeypatch.setattr(Store, "jobs_needing_score", lambda self, **_k: [])
+        ids = runs(["board_search", "watchlist"])
+        entered = threading.Event()
+        waits = self.spied_judge(monkeypatch, entered)
+        seen: dict = {}
+
+        def board(*_a, **_k):
+            # Holds the board search open until the watchlist has finished (10 s at most): with the
+            # old wait up front, the watchlist couldn't have.
+            deadline = time.monotonic() + 10
+            while row_for(ids["watchlist"]).finished_at is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            seen["watchlist finished first"] = row_for(ids["watchlist"]).finished_at is not None
+            return TestEachChannelFinishesOnItsOwn.board()
+
+        channels(
+            from_board_search=board,
+            from_watchlist=lambda *a, **k: intake.ChannelOutcome(channel="watchlist", jobs=[job()], results=1),
+        )
+        before = job_count()
+        intake.run(["board_search", "watchlist"], ids)
+
+        assert seen["watchlist finished first"]
+        assert not entered.is_set() and waits == []  # never waited
+        assert job_count() == before + 1  # its job saved all the same
+        assert row_for(ids["watchlist"]).status == "succeeded"
+
+    def test_with_something_to_score_the_feeds_save_first_and_score_after_the_board_search(
+        self, client, runs, channels, monkeypatch
+    ):
+        import threading
+        import time
+
+        from wera_agent.db import state
+
+        monkeypatch.setattr(intake, "_side_by_side", lambda: True)
+        ids = runs(["board_search", "watchlist"])
+        entered, board_finished = threading.Event(), threading.Event()
+        waits = self.spied_judge(monkeypatch, entered)
+        feed = (
+            TestAccountLevelFailures()
+            .many(100)[99]
+            .model_copy(update={"sources": [JobSource(channel="watchlist", detail="greenhouse", seen_at=iso(NOW))]})
+        )
+        scored: list[tuple[str, str, bool]] = []  # (job, thread, whether the board search had finished)
+        real = intake.fit.evidence_for
+
+        def watched(session, j, cv, *, model, now):
+            scored.append((j.id, threading.current_thread().name, board_finished.is_set()))
+            return real(session, j, cv, model=model, now=now)
+
+        monkeypatch.setattr(intake.fit, "evidence_for", watched)
+        seen: dict = {}
+
+        def saved() -> bool:
+            with transaction() as session:
+                return owned(session, JobRow, feed.id) is not None
+
+        def board(*_a, **_k):
+            deadline = time.monotonic() + 10
+            while not saved() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            seen["saved while the board search ran"] = saved()
+            while not entered.is_set() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            seen["waiting while the board search ran"] = entered.is_set()
+            # The board search scores the feed's job meanwhile: the feeds must not score it again.
+            with transaction() as session:
+                store = Store(session)
+                model = state.settings_data(session)["models"]["scoring"]
+                intake.fit.evidence_for(session, store._job(store._job_row(feed.id)), store.cv(), model=model, now=now_ms())
+            board_finished.set()
+            return TestEachChannelFinishesOnItsOwn.board()
+
+        channels(
+            from_board_search=board,
+            from_watchlist=lambda *a, **k: intake.ChannelOutcome(channel="watchlist", jobs=[feed], results=1),
+        )
+        intake.run(["board_search", "watchlist"], ids)
+
+        assert seen["saved while the board search ran"]  # the save didn't wait
+        assert seen["waiting while the board search ran"] and waits == [True]  # the scoring did
+        assert all(finished for _, thread, finished in scored if thread.startswith("score"))
+        assert [j for j, *_ in scored].count(feed.id) == 1  # scored once: by the board search
+
+    def test_analytics_are_refreshed_once_a_run_not_once_a_round(self, client, runs, channels, monkeypatch):
+        from wera_agent.services import analytics
+
+        refreshed: list[int] = []
+        monkeypatch.setattr(analytics, "refresh_quietly", lambda: refreshed.append(1))
+        ids = runs(["board_search"])
+        found = TestAccountLevelFailures().many(4)
+        seen: dict = {}
+
+        def board(_profile, _known, _caps, now, *_a, run_ids=None, **_k):
+            seen["scored"] = [
+                intake.judge(batch, now=now, run_ids=run_ids or {}, only_these=True).scored for batch in (found[:2], found[2:])
+            ]
+            return intake.ChannelOutcome(channel="board_search", judged=True)
+
+        channels(from_board_search=board)
+        intake.run(["board_search"], ids)
+        assert all(seen["scored"]) and len(seen["scored"]) == 2  # two rounds, each scored something
+        assert refreshed == [1]
+
+        # `judge` on its own, outside a pass (the preview reads), still refreshes for itself.
+        more = [
+            job(id=f"job-own-{n}", dedupe_key=f"url:https://own.example/{n}", apply_url=f"https://own.example/{n}",
+                title=f"ML Engineer, Squad {n}", company=f"Own {n}")
+            for n in range(2)
+        ]  # fmt: skip
+        assert intake.judge(more, now=now_ms(), only_these=True).scored
+        assert refreshed == [1, 1]
+
+    @pytest.mark.parametrize("in_a_pass", [True, False])
+    def test_only_a_passs_first_batch_waits_for_one_job_alone(self, client, monkeypatch, in_a_pass):
+        import contextlib
+        import threading
+        import time
+        from types import SimpleNamespace
+
+        from wera_agent.config import wera
+
+        monkeypatch.setattr(wera(), "scoring_workers", 3)
+        monkeypatch.setattr(intake, "engine", lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+        found = TestAccountLevelFailures().many(8)
+        lock, live, order = threading.Lock(), [0], []
+        real = intake.fit.evidence_for
+
+        def slow(session, j, cv, *, model, now):
+            with lock:
+                live[0] += 1
+                order[-1].append(live[0])
+            time.sleep(0.15)
+            try:
+                return real(session, j, cv, model=model, now=now)
+            finally:
+                with lock:
+                    live[0] -= 1
+
+        monkeypatch.setattr(intake.fit, "evidence_for", slow)
+        with intake._one_pass() if in_a_pass else contextlib.nullcontext():
+            for batch in (found[:4], found[4:]):
+                order.append([])
+                assert intake.judge(batch, now=now_ms(), only_these=True).scored == 4
+
+        first, second = order
+        assert first[:2] == [1, 1]  # one alone, then the rest
+        if in_a_pass:
+            assert second[:3] == [1, 2, 3]  # the provider answered this pass already: no probe
+        else:
+            assert second[:2] == [1, 1]  # on its own, each call learns for itself
+        assert max(first + second) == 3

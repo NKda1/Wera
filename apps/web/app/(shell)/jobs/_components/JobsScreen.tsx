@@ -2,20 +2,19 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, use, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiRequestError, type Decision } from "@/lib/api";
-import { formatDate, formatLocation, formatPostedAge, foundLabel, inNewView, isNew, previewReadMessage, URGENCY_GROUPS } from "@/lib/format";
-import type { IntakeChannel, IntakeRun, PlaceOption, ScoredJob, SearchProfile, ShortlistMeta, SuggestionList } from "@/lib/types";
+import { formatDate, formatLocation, formatPostedAge, locationTitle, foundLabel, inNewView, isNew, previewReadMessage } from "@/lib/format";
+import { isJobSortKey, JOB_SORTS, sortJobs, type JobSortKey } from "@/lib/sorting";
+import type { IntakeChannel, IntakeRun, PlaceOption, ScoredJob, SearchProfile, ShortlistMeta } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
-import { LearningCard } from "./LearningCard";
 import { Card } from "@/lib/ui/Card";
 import { FilterChip } from "@/lib/ui/Chip";
 import { cn } from "@/lib/ui/cn";
 import { Dialog } from "@/lib/ui/Dialog";
-import { FullAdDialog } from "@/lib/ui/FullAdDialog";
 import { Pill } from "@/lib/ui/Pill";
-import { ReasonDialog } from "@/lib/ui/ReasonDialog";
 import { ScoreRing } from "@/lib/ui/ScoreRing";
+import { SortSwitch } from "@/lib/ui/SortSwitch";
 import { useToast } from "@/lib/ui/Toast";
 import dynamic from "next/dynamic";
 import { FilterMenu } from "./FilterMenu";
@@ -25,16 +24,27 @@ import { PreviewsSection } from "./Previews";
 import { ProfileCard, type SiteOption } from "./ProfileCard";
 import { RunPanel } from "./SearchRun";
 import { ScrollJump } from "./ScrollJump";
+import { DialogError, Streamed } from "./Streamed";
 import type { Jump } from "./jump";
 
 // Opened on a click, so loaded on one: the dialogs stay out of the shortlist's first bundle.
 const ImportDialog = dynamic(() => import("./ImportDialog").then((m) => m.ImportDialog));
 const SearchDialog = dynamic(() => import("./SearchRun").then((m) => m.SearchDialog));
+// 4 Dec (M4): the same for the reject reason and "find the full ad" dialogs.
+const ReasonDialog = dynamic(() => import("@/lib/ui/ReasonDialog").then((m) => m.ReasonDialog));
+const FullAdDialog = dynamic(() => import("@/lib/ui/FullAdDialog").then((m) => m.FullAdDialog));
+
+/** 4 Dec (M4): the Search dialog once `places` has arrived (it streams; see the page). */
+function SearchDialogWithPlaces({ places, ...props }: Omit<ComponentProps<typeof SearchDialog>, "places"> & { places: Promise<PlaceOption[]> }) {
+  return <SearchDialog places={use(places)} {...props} />;
+}
 
 type Meta = ShortlistMeta;
-/** "urgency" groups rather than re-sorting; see the `groups` memo below. "found" is when a search
- *  found the job, newest first — "date" is when it was posted. */
-type Sort = "score" | "date" | "found" | "urgency";
+/** 4 Dec (M14): `lib/sorting`'s orders — best match (the server's), newest posted, recently found
+ *  (`firstSeen`), closing soon, company A–Z. "By urgency" went: its groups were posted-date buckets,
+ *  the same order as "Newest posted"; each card still says how old it is and when it closes. */
+type Sort = JobSortKey;
+const SORT_KEY = "wera.jobs.sort";
 
 /** Which facet a chip belongs to. Chips in the same group are **or**-ed, different groups are
  *  and-ed — so London + Bristol means "either", which is the only reading anyone expects.
@@ -168,16 +178,18 @@ export function JobsScreen({
   today,
   possiblyClosed = 0,
   showingPossiblyClosed = false,
-  suggestions,
+  learning,
 }: {
   possiblyClosed?: number;
   showingPossiblyClosed?: boolean;
-  suggestions?: SuggestionList;
+  /** MATCH-13's card, streamed by the page in its own `<Suspense>` (4 Dec, M4). */
+  learning?: ReactNode;
   jobs: ScoredJob[];
   meta: Meta;
   profile: SearchProfile;
-  sites: SiteOption[];
-  places: PlaceOption[];
+  /** 4 Dec (M4): not awaited by the page; read with `use()` by the parts that need them. */
+  sites: Promise<SiteOption[]>;
+  places: Promise<PlaceOption[]>;
   cvVersion: number;
   today: string;
 }) {
@@ -186,7 +198,26 @@ export function JobsScreen({
   // Facet ids, not a closed union: they are derived from the jobs, so the set depends on what
   // this shortlist happens to hold.
   const [filters, setFilters] = useState<string[]>([]);
-  const [sort, setSort] = useState<Sort>("score");
+  const [sort, setSortState] = useState<Sort>("match");
+  // 4 Dec (M14): the chosen order is remembered on this device (read after mount, so the server's
+  // first paint and the client's agree). Storage can throw in a private window; it then lasts
+  // until the page is left.
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(SORT_KEY);
+      if (isJobSortKey(saved)) setSortState(saved);
+    } catch {
+      // Blocked storage: best match, as before.
+    }
+  }, []);
+  const setSort = (v: Sort) => {
+    setSortState(v);
+    try {
+      localStorage.setItem(SORT_KEY, v);
+    } catch {
+      // Blocked storage: the choice lasts until the page is left.
+    }
+  };
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [busyId, setBusyId] = useState<string>();
   const [rejecting, setRejecting] = useState<ScoredJob>();
@@ -226,21 +257,8 @@ export function JobsScreen({
     // stays listed until the next load, as its place in the order does — it used to vanish the
     // moment it was clicked (`seen` was in this test), which read as the job disappearing.
     const list = live.filter((j) => (!newOnly || inNewView(j)) && [...chosen.values()].every((group) => group.some((f) => f.test(j))));
-    if (sort === "date") return [...list].sort((a, b) => (b.postedAt ?? "").localeCompare(a.postedAt ?? ""));
-    if (sort === "found") return [...list].sort((a, b) => (b.foundBy?.at ?? "").localeCompare(a.foundBy?.at ?? ""));
-    return list;
+    return sortJobs(list, sort);
   }, [live, facets, filters, sort, newOnly]);
-  // "By urgency" groups rather than re-sorts: inside a group the new jobs come first (SRCH-25) and
-  // then the best match, because once you've decided what to look at today you want what you
-  // haven't seen, and the best of it, at the top. New is read from the server's answer, not from
-  // this session's opens, so opening a card never moves it.
-  const groups = useMemo(() => {
-    if (sort !== "urgency") return null;
-    return URGENCY_GROUPS.map((group) => ({
-      ...group,
-      jobs: visible.filter((j) => j.urgency === group.id).sort((a, b) => Number(isNew(b)) - Number(isNew(a))),
-    })).filter((g) => g.jobs.length);
-  }, [visible, sort]);
   // Lazy: the first `PAGE` cards render, then more as the end comes into view (`useProgressive`).
   const { limit, sentinel, showAll } = useProgressive(visible.length, `${sort}|${filters.join(",")}|${newOnly}`);
   // UX-03 (23 Nov): Top and Bottom, and the Home and End keys. "Bottom" renders every card first
@@ -266,15 +284,6 @@ export function JobsScreen({
     });
     return () => cancelAnimationFrame(frame);
   }, [toEnd]);
-  const shownGroups = useMemo(() => {
-    if (!groups) return null;
-    let left = limit;
-    return groups.map((g) => {
-      const jobs = g.jobs.slice(0, Math.max(left, 0));
-      left -= g.jobs.length;
-      return { ...g, shown: jobs };
-    }).filter((g) => g.shown.length);
-  }, [groups, limit]);
   const top = [...visible].sort((a, b) => b.fit.total - a.fit.total).slice(0, 3);
 
   const markSeen = (job: ScoredJob) => {
@@ -490,7 +499,7 @@ export function JobsScreen({
           </Card>
         ) : null}
         <ProfileCard profile={profile} channels={meta.channels} sites={sites} places={places} cvVersion={cvVersion} onPasteJob={() => setImporting(true)} />
-        {suggestions ? <LearningCard suggestions={suggestions} /> : null}
+        {learning}
         {/* LIFE-03: jobs nothing has shown open for a week wait here, off the main list. */}
         {showingPossiblyClosed ? (
           <p className="text-small text-ink-2">
@@ -547,7 +556,7 @@ export function JobsScreen({
               );
             })}
           </div>
-          <SortSwitch value={sort} onChange={setSort} />
+          <SortSwitch value={sort} options={JOB_SORTS} onChange={setSort} />
         </div>
         {chosenFacets.length ? (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -578,44 +587,19 @@ export function JobsScreen({
       </div>
 
       <section aria-label="Shortlisted jobs" className="mt-4 flex flex-col gap-4">
-        {shownGroups
-          ? shownGroups.map((group) => (
-              <section key={group.id} aria-labelledby={`group-${group.id}`} className="flex flex-col gap-4">
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line pb-2">
-                  <h2 id={`group-${group.id}`} className="text-h2">
-                    {group.label}
-                  </h2>
-                  <span className="text-small font-semibold text-forest-700">{group.jobs.length}</span>
-                  <span className="text-small text-ink-2">{group.hint}</span>
-                </div>
-                {group.shown.map((job) => (
-                  <JobCard
-                    key={job.id}
-                    job={job}
-                    rank={rankOf.get(job.id) ?? 0}
-                    isNew={fresh(job)}
-                    busy={busyId === job.id}
-                    onOpen={() => markSeen(job)}
-                    onApprove={() => decide(job, { action: "approve" })}
-                    onSnooze={(days) => decide(job, { action: "snooze", days })}
-                    onReject={() => setRejecting(job)}
-                  />
-                ))}
-              </section>
-            ))
-          : visible.slice(0, limit).map((job) => (
-              <JobCard
-                key={job.id}
-                job={job}
-                rank={rankOf.get(job.id) ?? 0}
-                isNew={fresh(job)}
-                busy={busyId === job.id}
-                onOpen={() => markSeen(job)}
-                onApprove={() => decide(job, { action: "approve" })}
-                onSnooze={(days) => decide(job, { action: "snooze", days })}
-                onReject={() => setRejecting(job)}
-              />
-            ))}
+        {visible.slice(0, limit).map((job) => (
+          <JobCard
+            key={job.id}
+            job={job}
+            rank={rankOf.get(job.id) ?? 0}
+            isNew={fresh(job)}
+            busy={busyId === job.id}
+            onOpen={() => markSeen(job)}
+            onApprove={() => decide(job, { action: "approve" })}
+            onSnooze={(days) => decide(job, { action: "snooze", days })}
+            onReject={() => setRejecting(job)}
+          />
+        ))}
         {limit < visible.length ? (
           <div ref={sentinel} className="h-24 animate-pulse border border-line bg-surface" aria-label="Loading more jobs" />
         ) : null}
@@ -759,7 +743,8 @@ export function JobsScreen({
                     {j.title} · {j.company}
                   </span>
                   <span>
-                    {formatLocation(j)} · {formatPostedAge(j)} · not scored yet
+                    {/* 4 Dec (M12): a long list of countries, short, with the person's own first. */}
+                    <span title={locationTitle(j)}>{formatLocation(j, { home: profile.countries[0] })}</span> · {formatPostedAge(j)} · not scored yet
                   </span>
                 </span>
                 {j.applyUrl ? (
@@ -817,7 +802,17 @@ export function JobsScreen({
       <ScrollJump total={visible.length} rendered={Math.min(limit, visible.length)} endRef={endRef} onJump={jump} />
 
       {importing ? <ImportDialog onClose={() => setImporting(false)} /> : null}
-      {searching ? <SearchDialog profile={profile} places={places} onClose={() => setSearching(false)} onStart={startSearch} /> : null}
+      {searching ? (
+        <Streamed
+          failed={
+            <DialogError title="Couldn't open the search" onClose={() => setSearching(false)}>
+              WERA couldn&apos;t load the places to search. Reload the page to try again.
+            </DialogError>
+          }
+        >
+          <SearchDialogWithPlaces profile={profile} places={places} onClose={() => setSearching(false)} onStart={startSearch} />
+        </Streamed>
+      ) : null}
       {rejecting ? (
         <ReasonDialog
           title={`Reject ${rejecting.title}?`}
@@ -913,37 +908,6 @@ export function JobsScreen({
 
 function Count({ children }: { children: React.ReactNode }) {
   return <span className="font-normal tabular-nums opacity-70">{children}</span>;
-}
-
-const SORTS: { id: Sort; label: string }[] = [
-  { id: "score", label: "Best match" },
-  { id: "date", label: "Newest" },
-  { id: "found", label: "Just found" },
-  { id: "urgency", label: "By urgency" },
-];
-
-/** Sort as a switch, not a dropdown: three choices are faster to see than to open. */
-function SortSwitch({ value, onChange }: { value: Sort; onChange: (v: Sort) => void }) {
-  return (
-    <div role="radiogroup" aria-label="Sort" className="inline-flex shrink-0 self-start border border-line">
-      {SORTS.map((s) => (
-        <button
-          key={s.id}
-          type="button"
-          role="radio"
-          aria-checked={value === s.id}
-          onClick={() => onChange(s.id)}
-          className={cn(
-            // Four fit a 343 px phone row at 10 px a side; 14 once there is room.
-            "min-h-9 px-2.5 text-[13px] font-semibold transition-colors duration-150 sm:px-3.5 pointer-coarse:min-h-11",
-            value === s.id ? "bg-ink text-surface" : "text-ink-2 hover:bg-mint-50 hover:text-ink",
-          )}
-        >
-          {s.label}
-        </button>
-      ))}
-    </div>
-  );
 }
 
 // Twelve cards first, then twelve more as the end of the list comes into view: a long shortlist

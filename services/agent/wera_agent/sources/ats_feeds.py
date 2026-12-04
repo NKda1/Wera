@@ -262,7 +262,9 @@ def _recruitee(company: Company, body: dict[str, Any]) -> list[FeedJob]:
                 ats=Ats(vendor="recruitee", board_token=company.token, job_id=job_id),
                 title=title,
                 company=company.name,
-                location=Location(city=offer.get("city") or None, country=offer.get("country_code") or None, raw=place or "Not stated"),
+                location=Location(
+                    city=offer.get("city") or None, country=offer.get("country_code") or None, raw=place or "Not stated"
+                ),
                 apply_url=offer.get("careers_apply_url") or offer.get("careers_url") or "",
                 description=html_to_text(offer.get("description")),
                 posted_at=offer.get("published_at"),
@@ -335,7 +337,9 @@ def _smartrecruiters(company: Company, body: dict[str, Any]) -> list[FeedJob]:
         ad = (details.get(job_id) or {}).get("jobAd") or {}
         sections = ad.get("sections") or {}
         text = "\n\n".join(
-            html_to_text((sections.get(key) or {}).get("text")) for key in ("jobDescription", "qualifications") if sections.get(key)
+            html_to_text((sections.get(key) or {}).get("text"))
+            for key in ("jobDescription", "qualifications")
+            if sections.get(key)
         )
         where = item.get("location") or {}
         identifier = (item.get("company") or {}).get("identifier") or company.token
@@ -344,7 +348,9 @@ def _smartrecruiters(company: Company, body: dict[str, Any]) -> list[FeedJob]:
                 ats=Ats(vendor="smartrecruiters", board_token=company.token, job_id=job_id),
                 title=title,
                 company=company.name,
-                location=_location(where.get("fullLocation") or ", ".join(p for p in [where.get("city"), where.get("country")] if p) or None),
+                location=_location(
+                    where.get("fullLocation") or ", ".join(p for p in [where.get("city"), where.get("country")] if p) or None
+                ),
                 apply_url=f"https://jobs.smartrecruiters.com/{identifier}/{job_id}",
                 description=text,
                 posted_at=item.get("releasedDate"),
@@ -352,6 +358,23 @@ def _smartrecruiters(company: Company, body: dict[str, Any]) -> list[FeedJob]:
             )
         )
     return out
+
+
+_TT = "{https://teamtailor.com/locations}"
+
+
+def _teamtailor_place(item: ET.Element) -> str:
+    """The first office an item names, as "city, country".
+
+    3 Dec: this read the text of `tt:locations` itself, which is only the whitespace between its
+    `tt:location` children, so every Teamtailor job said "Not stated" and the location filters hid
+    them all (Stowe Family Law's eleven UK posts, for one). The city and country are a level down.
+    """
+    for loc in item.iter(f"{_TT}location"):
+        parts = [" ".join((loc.findtext(f"{_TT}{tag}") or "").split()) for tag in ("city", "country")]
+        if any(parts):
+            return ", ".join(p for p in parts if p)
+    return ""
 
 
 def _teamtailor(company: Company, text: str) -> list[FeedJob]:
@@ -363,8 +386,7 @@ def _teamtailor(company: Company, text: str) -> list[FeedJob]:
         title = (item.findtext("title") or "").strip()
         if not guid or not title:
             continue
-        locations_tag = "{https://teamtailor.com/locations}locations"
-        place = " ".join((item.findtext(locations_tag) or "").split())
+        place = _teamtailor_place(item)
         posted = item.findtext("pubDate")
         try:
             posted = parsedate_to_datetime(posted).isoformat() if posted else None
@@ -379,7 +401,7 @@ def _teamtailor(company: Company, text: str) -> list[FeedJob]:
                 apply_url=(item.findtext("link") or "").strip(),
                 description=html_to_text(item.findtext("description")),
                 posted_at=posted,
-                remote="remote" if (item.findtext("remoteStatus") or "").lower() == "remote" else None,
+                remote=remote_mode(item.findtext("remoteStatus")),
             )
         )
     return out

@@ -4,7 +4,6 @@ import { Download, Eye, EyeOff, Lock, Upload } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import YAML from "yaml";
 import { api, ApiRequestError } from "@/lib/api";
 import { rescoreNote } from "@/lib/upskills";
 import type { Contact, CvInsights, CvIssue, MasterCV } from "@/lib/types";
@@ -15,15 +14,20 @@ import { FieldError, Input, Label, Textarea } from "@/lib/ui/Field";
 import { Pill } from "@/lib/ui/Pill";
 import { useToast } from "@/lib/ui/Toast";
 import { cn } from "@/lib/ui/cn";
-import { digest, dirtySections, fieldId, SECTIONS, sectionOf, type SectionId, skillsChanged } from "./_lib/editor";
+import { digest, dirtySections, fieldId, SECTIONS, sectionOf, type SectionId, skillsChanged, valueAt } from "./_lib/editor";
 import { AddButton, IconButton, MonthField } from "./_components/fields";
-import { ImportCvDialog } from "./_components/ImportCvDialog";
 import { PreviewPane, usePreview } from "./_components/PreviewPane";
 import { Readiness } from "./_components/Readiness";
 import { RolesSection } from "./_components/RolesSection";
 import { Section } from "./_components/Section";
 import { SideMenu } from "./_components/SideMenu";
 import { SkillsEditor } from "./_components/SkillsEditor";
+import { StrengthCard } from "./_components/StrengthCard";
+import dynamic from "next/dynamic";
+
+// 4 Dec (M4): opened on a click, so loaded on one — and it brings the YAML parser with it, which the
+// editor itself needs only to export (loaded then, below).
+const ImportCvDialog = dynamic(() => import("./_components/ImportCvDialog").then((m) => m.ImportCvDialog));
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -57,12 +61,9 @@ function remember(key: string, value: unknown) {
 export function CvEditor({
   initialCv,
   initialContact,
-  allowClearJobs,
 }: {
   initialCv: MasterCV;
   initialContact: Contact;
-  /** `allow_clear_jobs`: whether starting fresh is on offer. Off, a new CV keeps the jobs and re-scores them. */
-  allowClearJobs: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -71,6 +72,10 @@ export function CvEditor({
   const [cv, setCv] = useState(initialCv);
   const [contact, setContact] = useState(initialContact);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // 4 Dec: the CV as it was when the save was refused, so an error goes once its field changes.
+  // A month typed into a refused start kept "Add the month this started" under it until the next
+  // save, which read as the month not being taken.
+  const [refused, setRefused] = useState<MasterCV | null>(null);
   const [saving, setSaving] = useState(false);
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState(false);
@@ -112,7 +117,7 @@ export function CvEditor({
       fn(n);
       return n;
     });
-  const err = (path: string) => errors[path];
+  const err = (path: string) => (errors[path] && valueAt(cv, path) === valueAt(refused, path) ? errors[path] : undefined);
 
   const setOpenSections = (next: Set<SectionId>) => {
     setOpen(next);
@@ -140,9 +145,9 @@ export function CvEditor({
   const skillsMoved = skillsChanged(cv, saved);
 
   const save = async () => {
-    // Starting fresh is only on offer when clearing is allowed; otherwise a new CV keeps the jobs
-    // and re-scores them, with nothing to choose.
-    if (imported && cvDirty && allowClearJobs) return setChoosing(true);
+    // A new CV asks what to do with the jobs: keep and re-score them, or start fresh. 4 Dec: always
+    // offered on an import, since starting fresh clears only this account's own jobs.
+    if (imported && cvDirty) return setChoosing(true);
     await persist();
   };
 
@@ -185,6 +190,7 @@ export function CvEditor({
     } catch (e) {
       if (e instanceof ApiRequestError && e.fields) {
         setErrors(e.fields);
+        setRefused(cv);
         const where = Object.keys(e.fields).map(sectionOf);
         setOpenSections(new Set([...open, ...where]));
       }
@@ -194,7 +200,8 @@ export function CvEditor({
     }
   };
 
-  const exportYaml = () => {
+  const exportYaml = async () => {
+    const { default: YAML } = await import("yaml");
     const blob = new Blob([YAML.stringify(saved)], { type: "application/yaml" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -237,6 +244,10 @@ export function CvEditor({
           {showPreview ? "Hide preview" : "Show preview"}
         </Button>
       </header>
+
+      {/* 4 Dec (M9): the CV reviewed against every scored job; its Add and "I have this" (M11) write
+          into this draft, so they are saved with everything else. */}
+      <StrengthCard version={saved.version} draft={cv} onDraft={setCv} />
 
       <Readiness insights={insights} failed={insightsError} />
 
@@ -504,3 +515,4 @@ export function CvEditor({
     </div>
   );
 }
+

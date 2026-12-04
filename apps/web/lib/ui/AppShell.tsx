@@ -1,31 +1,23 @@
+import { LogOut } from "lucide-react";
 import Link from "next/link";
-import type { ReactNode } from "react";
-import { agentIsStale, STALE_AGENT } from "../devVersion";
+import { Suspense, type ReactNode } from "react";
 import { hostedMode } from "../server/env";
-import { agent } from "../server/agent";
-import { cachedCodeVersion } from "../server/codeVersion";
-import type { NavCounts } from "../types";
 import { AppNav } from "./AppNav";
 import { Logo, LogoMark } from "./Logo";
+import { DemoBadgeSlot, loadShellStatus, NavWithCounts, NO_COUNTS, ShellNotices } from "./ShellStatus";
 import { ThemeToggle } from "./ThemeToggle";
 
 /** Sidebar on desktop, top bar under 1024 px (A11Y-02). In demo mode the badge is always visible (DEMO-04).
  *
  *  The top bar is one row — mark, badge, sections — about 56px. It was two (the wordmark and theme
  *  switch above the sections), ~108px pinned over a ~667px phone screen. The theme switch lives in
- *  Settings below 1024 px. */
-export async function AppShell({ children }: { children: ReactNode }) {
-  let counts: NavCounts | null = null;
-  const dev = process.env.NODE_ENV === "development";
-  // SET-08 (23 Nov): in development, which source the agent started with, beside the counts.
-  const [navResult, health] = await Promise.allSettled([agent.navCounts(), dev ? agent.health() : Promise.resolve(null)]);
-  if (navResult.status === "fulfilled") counts = navResult.value;
-  // Otherwise the agent isn't reachable; pages explain it, the shell still renders.
-  const stale =
-    dev &&
-    health.status === "fulfilled" &&
-    agentIsStale({ dev, web: cachedCodeVersion(), agent: health.value?.codeVersion, reachable: counts !== null });
-  const nav = counts ?? { jobs: 0, review: 0, demoMode: false };
+ *  Settings below 1024 px.
+ *
+ *  4 Dec (M4): not async any more. The badges, demo badge and agent banners stream in their own
+ *  `<Suspense>` slots (ShellStatus.tsx), from one promise started here, so the shell and the page's
+ *  skeleton no longer wait on `/nav`. */
+export function AppShell({ children }: { children: ReactNode }) {
+  const status = loadShellStatus();
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[240px_1fr]">
       <a href="#main" className="sr-only z-50 rounded-control bg-accent-strong px-4 py-2 text-white focus:not-sr-only focus:fixed focus:top-3 focus:left-3">
@@ -37,9 +29,13 @@ export async function AppShell({ children }: { children: ReactNode }) {
           <Link href="/jobs" className="mb-8 rounded-control px-1" aria-label="WERA home">
             <Logo />
           </Link>
-          <AppNav counts={nav} layout="sidebar" />
+          <Suspense fallback={<AppNav counts={NO_COUNTS} layout="sidebar" />}>
+            <NavWithCounts status={status} layout="sidebar" />
+          </Suspense>
           <div className="mt-auto space-y-3 px-1">
-            {nav.demoMode ? <DemoBadge /> : null}
+            <Suspense fallback={null}>
+              <DemoBadgeSlot status={status} />
+            </Suspense>
             <ThemeToggle />
             {hostedMode() ? (
               <form action="/auth/signout" method="post">
@@ -57,46 +53,34 @@ export async function AppShell({ children }: { children: ReactNode }) {
         <Link href="/jobs" className="flex min-h-11 shrink-0 items-center" aria-label="WERA home">
           <LogoMark className="size-8" />
         </Link>
-        {nav.demoMode ? <DemoBadge /> : null}
-        <AppNav counts={nav} layout="bar" />
+        <Suspense fallback={null}>
+          <DemoBadgeSlot status={status} />
+        </Suspense>
+        <Suspense fallback={<AppNav counts={NO_COUNTS} layout="bar" />}>
+          <NavWithCounts status={status} layout="bar" />
+        </Suspense>
+        {/* Sign out on phones too (3 Dec): the sidebar's link is hidden below 1024 px, so there was
+            no way out on a narrow screen. Last in the row; `ml-1` clears the nav's bleed (-mr-4). */}
+        {hostedMode() ? (
+          <form action="/auth/signout" method="post" className="ml-1 shrink-0">
+            <button
+              type="submit"
+              aria-label="Sign out"
+              title="Sign out"
+              className="flex size-11 items-center justify-center rounded-control text-ink-2 hover:text-forest-900"
+            >
+              <LogOut className="size-5" aria-hidden="true" />
+            </button>
+          </form>
+        ) : null}
       </header>
 
       <main id="main" className="min-w-0 px-4 pt-8 pb-24 sm:px-10 lg:px-16 lg:pt-14">
-        {counts ? null : <AgentDown />}
-        {stale ? <StaleAgent /> : null}
+        <Suspense fallback={null}>
+          <ShellNotices status={status} />
+        </Suspense>
         {children}
       </main>
     </div>
-  );
-}
-
-function DemoBadge() {
-  return (
-    <span
-      className="inline-flex shrink-0 items-center rounded-none bg-amber-50 px-2.5 py-1 text-small font-semibold text-amber-700"
-      title="Sample jobs and a mock model. No keys needed, nothing is spent."
-    >
-      Demo mode
-    </span>
-  );
-}
-
-/** SET-08: the agent started before the code the app is showing. A restart is the only fix. */
-function StaleAgent() {
-  const [before, after] = STALE_AGENT.split("`pnpm dev`");
-  return (
-    <p role="status" className="mb-6 rounded-none border border-amber-100 bg-amber-50 px-4 py-2 text-small text-amber-700">
-      {before}
-      <code className="font-mono">pnpm dev</code>
-      {after}
-    </p>
-  );
-}
-
-function AgentDown() {
-  return (
-    <p role="alert" className="mb-6 rounded-none border border-amber-100 bg-amber-50 px-4 py-3 text-[15px] text-amber-700">
-      Can&apos;t reach the WERA agent service. Start WERA with <code className="font-mono text-[14px]">pnpm dev</code>, which runs the web app and the agent together.
-    </p>
   );
 }

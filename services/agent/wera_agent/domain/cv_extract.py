@@ -735,6 +735,47 @@ def _spoken(item: str, *, labelled: bool) -> ParsedLanguage | None:
     return None
 
 
+def rejoin_items(names: list[str]) -> list[list[int]]:
+    """Skill names that were split inside a bracket, put back together (3 Dec): groups of indexes
+    into `names`, in order, each group one skill.
+
+    For a list read before `_split_items` kept brackets whole — the law CV's v13 holds "Legal
+    Research (Lexis+", "Westlaw UK", "Practical Law)". A name whose bracket is still open takes
+    the names after it until the bracket closes. A list that never closes it keeps each name on
+    its own: there is nothing to say where the skill ended.
+    """
+    groups: list[list[int]] = []
+    open_group: list[int] | None = None
+    joined = ""
+    for i, name in enumerate(names):
+        if open_group is not None:
+            open_group.append(i)
+            joined = f"{joined}, {name.strip()}"
+            if not _depth(joined):
+                groups.append(open_group)
+                open_group = None
+            continue
+        if _depth(name):
+            open_group, joined = [i], name.strip()
+        else:
+            groups.append([i])
+    if open_group is not None:
+        groups.extend([i] for i in open_group)
+    return groups
+
+
+def tidy_skill(name: str) -> str:
+    """A skill name with a bracket its pair was cut from taken off (`_tidy`); a whole one as it is."""
+    opens = sum(name.count(ch) for ch in _OPEN_BRACKETS)
+    closes = sum(name.count(ch) for ch in _CLOSE_BRACKETS)
+    return _tidy(name) if opens != closes else name.strip()
+
+
+def spoken_language(item: str) -> ParsedLanguage | None:
+    """The spoken language a skills-list item names with its level ("English (Native)"), if any."""
+    return _spoken(item, labelled=False)
+
+
 def _read_skills(lines: list[str], *, labelled_only: bool = False) -> tuple[list[str], list[ParsedLanguage]]:
     """Skills and spoken languages, from however a section lists them.
 

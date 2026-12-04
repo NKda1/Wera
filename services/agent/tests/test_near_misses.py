@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from wera_agent.clock import iso, now_ms
 from wera_agent.config import FeedConfig, wera
 from wera_agent.db.models import JobSignalRow
-from wera_agent.db.session import transaction
+from wera_agent.db.session import owned, transaction
 from wera_agent.domain import filters
 from wera_agent.nodes import fit, prefilter, strategist
 from wera_agent.services import near_misses, upskills
@@ -123,7 +123,7 @@ class TestCapture:
         assert (first.extracted, second.extracted, second.already_read) == (1, 0, 1)
         assert calls == ["Equity Analyst"]
         with transaction() as session:
-            row = session.get(JobSignalRow, near_misses.key_for(lead.url, ""))
+            row = owned(session, JobSignalRow, near_misses.key_for(lead.url, ""))
             assert (row.title, row.company, row.source, row.similarity) == ("Equity Analyst", "Barings", "lead", 0.9)
 
     def test_off_reads_nothing(self, client, monkeypatch):

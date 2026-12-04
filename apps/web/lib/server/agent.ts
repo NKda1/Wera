@@ -22,6 +22,8 @@ import type {
   ShortlistMeta,
   SiteOption,
   SuggestionList,
+  UpskillsAiSummary,
+  UpskillsAiSummaryState,
   UpskillsReport,
 } from "../types";
 import { requireAccountIfHosted } from "./account";
@@ -49,7 +51,13 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 // A preview read in full (21 Nov): a Serper lookup, the read ladder (a browser render at worst)
 // and a score, inside the request — and approving a preview reads it first.
 // 23 Nov (MATCH-04): approving a summary-only job, and "Find the full ad" on its pack, look it up first.
-const SLOW_ROUTES = [/^\/cv\/(parse|import)\b/, /^\/applications\/[^/]+\/company-brief$/, /^\/jobs\/[^/]+\/(read|decision|description)$/];
+// 3 Dec: the Upskills AI summary is written by a model inside the POST.
+const SLOW_ROUTES = [
+  /^\/cv\/(parse|import)\b/,
+  /^\/applications\/[^/]+\/company-brief$/,
+  /^\/jobs\/[^/]+\/(read|decision|description)$/,
+  /^\/upskills\/summary$/,
+];
 const SLOW_TIMEOUT_MS = 330_000;
 
 function timeoutFor(path: string): number {
@@ -83,8 +91,8 @@ async function call(path: string, init: { method?: string; body?: string; header
   }
 }
 
-async function json<T>(path: string): Promise<T> {
-  const res = await call(path);
+async function json<T>(path: string, init?: { method?: string; body?: string }): Promise<T> {
+  const res = await call(path, init);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const err = data?.error;
@@ -166,6 +174,10 @@ export const agent = {
   getSettings: () => json<SettingsResponse>("/settings"),
   upskills: (days = 60, family: string | null = null) =>
     json<UpskillsReport>(`/upskills?days=${days}${family ? `&family=${encodeURIComponent(family)}` : ""}`),
+  /** 3 Dec: the kept AI summary for the current Upskills report, and whether the report has moved since. */
+  upskillsSummary: () => json<UpskillsAiSummaryState>("/upskills/summary"),
+  /** 3 Dec: writes the AI summary for the current report with the model. Spends; budget and key errors come back as ApiError. */
+  writeUpskillsSummary: () => json<UpskillsAiSummary>("/upskills/summary", { method: "POST", body: "{}" }),
   /** MATCH-13: profile changes the person's Gate 1 decisions point at. */
   learningSuggestions: () => json<SuggestionList>("/learning/suggestions"),
 };

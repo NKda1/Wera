@@ -4,9 +4,10 @@ import { Check, Download, Lock } from "lucide-react";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { canRecheck, measuredAgainst, NOT_MEASURED, unmeasuredReason } from "@/lib/atsCoverage";
 import { upskillAnchor } from "@/lib/format";
 import type { AtsReport, FormatCheck, Pack, WritingBullet, WritingReport, WritingTarget } from "@/lib/types";
-import { buttonClass } from "@/lib/ui/Button";
+import { Button, buttonClass } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { Chip, ChipList } from "@/lib/ui/Chip";
 import { cn } from "@/lib/ui/cn";
@@ -21,6 +22,7 @@ export function ReviewRail({
   editable = false,
   busy,
   onUndo,
+  onRecheck,
 }: {
   pack: Pack;
   appId: string;
@@ -30,6 +32,8 @@ export function ReviewRail({
   editable?: boolean;
   busy?: string;
   onUndo?: (target: string, text: string) => void;
+  /** 3 Dec: measure the ATS report again against the current master CV (`POST …/ats/recheck`). */
+  onRecheck?: () => void;
 }) {
   const bullets = pack.cv.sections.flatMap((s) => s.items.flatMap((i) => i.bullets));
   const cited = bullets.filter((b) => b.sourceIds.length > 0).length;
@@ -69,10 +73,28 @@ export function ReviewRail({
       )}
 
       {cvVersion > pack.cv.cvVersion || missingSourceIds.length ? (
-        <p className="rounded-control bg-amber-50 px-3.5 py-2.5 text-small text-amber-700">
-          Built from master CV v{pack.cv.cvVersion}; you&apos;re on v{cvVersion} now.
-          {missingSourceIds.length ? ` ${missingSourceIds.join(", ")} no longer exist in your CV.` : ""} Request changes to redraft it.
-        </p>
+        <div className="rounded-control bg-amber-50 px-3.5 py-2.5 text-small text-amber-700">
+          <p>
+            Drafted for CV v{pack.cv.cvVersion}; you&apos;re on v{cvVersion} now.
+            {missingSourceIds.length ? ` ${missingSourceIds.join(", ")} no longer exist in your CV.` : ""} Request changes to redraft it.
+          </p>
+          {/* 3 Dec: the ATS card answers "does your CV back this?" for the CV it was measured
+              against. Re-checking counts what the current CV backs; the pack's CV stays as drafted. */}
+          {canRecheck(pack, cvVersion) ? (
+            <>
+              <p className="mt-1.5">
+                The ATS check reads CV v{measuredAgainst(pack)}. Re-check it against v{cvVersion} to count what your CV backs now — no model call, and this pack&apos;s CV stays as it is.
+              </p>
+              {onRecheck ? (
+                <Button variant="secondary" className="mt-2 min-h-9 px-3" busy={busy === "recheck"} disabled={!!busy} onClick={onRecheck}>
+                  Re-check ATS
+                </Button>
+              ) : null}
+            </>
+          ) : measuredAgainst(pack) > pack.cv.cvVersion ? (
+            <p className="mt-1.5">The ATS check was re-measured against CV v{measuredAgainst(pack)}.</p>
+          ) : null}
+        </div>
       ) : null}
 
       {/* EXP-01: the CV and the letter, each as PDF and DOCX. Contact details are added by the route. */}
@@ -260,6 +282,21 @@ function AtsCard({ ats }: { ats: AtsReport }) {
   const good = ats.backedCoverage >= 0.75;
   const value = Math.round(ats.coverage * 100);
   const coverable = Math.round(ats.backedCoverage * 100);
+  // 3 Dec: a post that named no keywords has nothing to cover; its 0 is arithmetic, not a result.
+  const unmeasured = unmeasuredReason(ats);
+  if (unmeasured) {
+    return (
+      <Card className="p-5">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-[16px] font-bold">ATS keyword coverage</h2>
+          <span className="text-[16px] font-semibold text-ink-2" title={unmeasured}>
+            {NOT_MEASURED}
+          </span>
+        </div>
+        <p className="mt-2 text-small text-ink-2">{unmeasured} There is nothing to count, so there is no percentage.</p>
+      </Card>
+    );
+  }
   return (
     <Card className="p-5">
       <div className="flex items-center justify-between gap-3">

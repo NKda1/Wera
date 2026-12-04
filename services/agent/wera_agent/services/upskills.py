@@ -27,12 +27,21 @@ model call, no fetch, and as current as the last search.
   merges that term's jobs into it before anything is counted or ranked, each job once and its lift
   intact; a `kind` refines the category, and a `trait` is never a gap; the evidence line and the
   family note are carried to the row. Without notes the report is exactly what it was.
+* **Only what was read for this CV** (3 Dec). A CV import (`Store.put_cv(replace=True)`) stamps
+  kv `cv_imported_at`. From then on a scored job counts only when its fit report was written at or
+  after the import, or re-scored against the imported CV version or a later one (`Cutoff`) — so a
+  job first seen before it and re-scored for the new CV counts — and a
+  near miss only when it was read at or after it; the trend fortnights start there too. A law CV
+  was being shown Python and C++ from the near misses a computer-science CV had found. Edits
+  never move the stamp, and nothing is deleted: the old rows simply stop counting.
 * **Each view carries its own charts** (20 Nov). The report's `demand`, `coverage` and
   `by_category` count the scored jobs; `with_near_misses` has the same three with the near misses
   in (UPSK-06), split by source, so the page's switch moves the charts as well as the table.
 """
 
 from collections import Counter, defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import func, select
@@ -42,7 +51,16 @@ from ..clock import iso, parse_ms
 from ..config import degrees as degrees_file
 from ..config import wera
 from ..db import state
-from ..db.models import ApplicationRow, DecisionRow, DocumentRow, FitReportRow, JobRow, JobSignalRow, SkillNoteRow
+from ..db.models import (
+    ApplicationRow,
+    DecisionRow,
+    DocumentRow,
+    FitReportRow,
+    JobRow,
+    JobSignalRow,
+    MasterCvRow,
+    SkillNoteRow,
+)
 from ..domain import degrees, role_family
 from ..domain.scoring import DEFAULT_WEIGHTS, fit_total, freshness_score
 from ..domain.vocab import cv_line_index, group_key, master_cv_text, not_a_skill, skill_text, text_has_term
@@ -203,6 +221,67 @@ def refined(category: str | None, kind: str | None) -> str | None:
     return category
 
 
+def imported_at(session: Session) -> int | None:
+    """When the account's current CV was imported (3 Dec, kv `cv_imported_at`), in ms; None when
+    no import was ever stamped — every row counts then, as before."""
+    from .store import CV_IMPORTED_KEY, get_kv
+
+    stamp = get_kv(session, CV_IMPORTED_KEY)
+    try:
+        return parse_ms(stamp) if stamp else None
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass
+class Cutoff:
+    """What counts after a CV import (3 Dec): rows from `at` on, and fit reports scored against CV
+    version `cv_version` or later — a re-score keeps its report's first `created_at`
+    (`fit.save_evidence`) but moves its `cv_version`. Both None before any import."""
+
+    at: int | None = None
+    cv_version: int | None = None
+
+    def scored(self, created_at: str | None, cv_version: int | None) -> bool:
+        if self.at is None:
+            return True
+        if created_at and parse_ms(created_at) >= self.at:
+            return True
+        return self.cv_version is not None and cv_version is not None and cv_version >= self.cv_version
+
+
+def cutoff_of(session: Session) -> Cutoff:
+    """The import cutoff: its time, and the CV version the import saved — the one saved at that
+    very time (`put_cv` and `mark_cv_import` both stamp a version's `saved_at`), else the first
+    saved after it."""
+    at = imported_at(session)
+    if at is None:
+        return Cutoff()
+    saved = session.scalar(select(func.max(MasterCvRow.version)).where(MasterCvRow.saved_at == iso(at)))
+    if saved is None:
+        saved = session.scalar(select(func.min(MasterCvRow.version)).where(MasterCvRow.saved_at >= iso(at)))
+    return Cutoff(at=at, cv_version=saved)
+
+
+def _counts(job: JobRow, created_at: str | None, cv_version: int | None, *, window: int, cutoff: Cutoff) -> bool:
+    """Whether a scored job is in the report: a posting (not hidden as a results page or a
+    duplicate), first seen in the window, and — after a CV import — scored for the new CV."""
+    hidden = str((job.data or {}).get("hiddenReason") or "")
+    if hidden.startswith(("Not a job posting", "Duplicate")):
+        return False
+    if (parse_ms(job.first_seen) if job.first_seen else 0) < window:
+        return False
+    return cutoff.scored(created_at, cv_version)
+
+
+def _cutoff_parts(session: Session) -> list[Any]:
+    cut = cutoff_of(session)
+    if cut.at is None:
+        return [None]
+    since = select(func.count()).select_from(FitReportRow).where(FitReportRow.cv_version >= (cut.cv_version or 0))
+    return [cut.at, session.scalar(since)]
+
+
 def version(session: Session, cv: MasterCV, *, titles: list[str] | None = None) -> str:
     """What the report is built from, as a short fingerprint (22 Nov): the scores and their newest
     write, the near misses read (UPSK-06, on their own thread after a search), the packs' ATS
@@ -224,6 +303,9 @@ def version(session: Session, cv: MasterCV, *, titles: list[str] | None = None) 
         ).one(),
         cv.version,
         "|".join(titles or []),
+        # 3 Dec: an import changes which rows count, so it moves the version on its own; and a
+        # re-score for the new CV keeps its report's `created_at`, so its count is read too.
+        *_cutoff_parts(session),
     ]
     return hashlib.sha1(repr(parts).encode()).hexdigest()[:16]
 
@@ -246,9 +328,13 @@ def report(
     mine = role_family.own_family(titles or [])
     seen_families: Counter = Counter()
     near_families: Counter = Counter()
-    since = now - days * DAY_MS
-    recent_from = now - TREND_DAYS * DAY_MS
-    previous_from = now - 2 * TREND_DAYS * DAY_MS
+    # 3 Dec: nothing read before the current CV's import counts (see the module docstring), and
+    # the trend fortnights start there too, so a trend never compares this CV's jobs with another's.
+    window = now - days * DAY_MS
+    cutoff = cutoff_of(session)
+    since = max(window, cutoff.at or 0)
+    recent_from = max(now - TREND_DAYS * DAY_MS, since)
+    previous_from = max(now - 2 * TREND_DAYS * DAY_MS, since)
     master = master_cv_text(cv)
     lines = cv_line_index(cv)
     applied = set(session.scalars(select(ApplicationRow.job_id).where(ApplicationRow.status != "discarded")))
@@ -258,7 +344,11 @@ def report(
     notes = notes_for(session, cv.version)
     traits = {key for key, note in notes.items() if note.kind == "trait"}
 
-    rows = session.execute(select(FitReportRow.evidence, JobRow).join(JobRow, JobRow.id == FitReportRow.job_id)).all()
+    rows = session.execute(
+        select(FitReportRow.evidence, JobRow, FitReportRow.created_at, FitReportRow.cv_version).join(
+            JobRow, JobRow.id == FitReportRow.job_id
+        )
+    ).all()
     considered = 0
     # Jobs seen in each trend period, every skill counted: the denominator that makes a trend a
     # change in demand rather than a change in how much WERA searched (14 Nov: counted raw,
@@ -269,13 +359,10 @@ def report(
     asked: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
     categories: dict[str, Counter] = defaultdict(Counter)
     education_asks: list[tuple[EducationAsk, JobRow]] = []
-    for evidence, job in rows:
-        hidden = str(job.data.get("hiddenReason") or "")
-        if hidden.startswith(("Not a job posting", "Duplicate")):
+    for evidence, job, created_at, scored_for in rows:
+        if not _counts(job, created_at, scored_for, window=window, cutoff=cutoff):
             continue
         seen = parse_ms(job.first_seen) if job.first_seen else 0
-        if seen < since:
-            continue
         kind = role_family.family_of(job.title)
         seen_families[kind] += 1
         if family and kind != family:
@@ -307,7 +394,7 @@ def report(
     # UPSK-06 (20 Nov): the jobs the CV nearly matched, at `near_miss_weight` each. One already
     # scored (unhidden since, say) counts once, from its fit report.
     near_weight = wera().upskills.near_miss_weight
-    scored_ids = {job.id for _evidence, job in rows}
+    scored_ids = {row[1].id for row in rows}
     nearly: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
     near_asks: list[EducationAsk] = []
     near_considered = near_recent = near_previous = 0
@@ -538,6 +625,112 @@ def report(
         with_near_misses=view,
         next_moves=next_moves(missing),
     )
+
+
+@dataclass
+class TermUplift:
+    """One candidate term's lift on the master CV's ATS coverage (3 Dec)."""
+
+    term: str
+    uplift_pts: float  # mean coverage rise over every job in scope, in percentage points
+    jobs: int  # jobs in scope asking for it
+
+
+@dataclass
+class Uplift:
+    """`ats_uplift`'s answer: the master CV's mean coverage over the jobs in scope, each term's rise,
+    and `combined` for several terms added at once."""
+
+    baseline_pct: float
+    jobs: int  # jobs in scope: scored, in the report's window and import cutoff, with a keyword to count
+    terms: dict[str, TermUplift] = field(default_factory=dict)  # by the term as given
+    # Per job: (group key, weight, matched) for each counted keyword. Kept for `combined`.
+    _asks: list[list[tuple[str, int, bool]]] = field(default_factory=list, repr=False)
+    _keys: dict[str, set[str]] = field(default_factory=dict, repr=False)
+
+    def combined(self, terms: Sequence[str]) -> float:
+        """The mean rise with every one of `terms` added together, in points."""
+        keys = set().union(*(self._keys.get(t, {group_key(t)}) for t in terms)) if terms else set()
+        return _mean_rise(self._asks, keys)
+
+
+def _mean_rise(asks: list[list[tuple[str, int, bool]]], keys: set[str]) -> float:
+    """Mean over the jobs of the coverage rise (points) when keywords grouped under `keys` count
+    as matched. Each job's coverage is `scoring.ats_coverage`'s: required 2, nice-to-have 1."""
+    if not asks or not keys:
+        return 0.0
+    rises = []
+    for job in asks:
+        total = sum(w for _k, w, _m in job)
+        rises.append(100 * sum(w for k, w, m in job if not m and k in keys) / total)
+    return sum(rises) / len(rises)
+
+
+def ats_uplift(
+    session: Session,
+    cv: MasterCV,
+    terms: Sequence[str],
+    *,
+    now: int,
+    days: int = WINDOW_DAYS,
+    family: str | None = None,
+    merged: dict[str, list[str]] | None = None,
+) -> Uplift:
+    """How far adding each of `terms` to the master CV would lift its ATS keyword coverage (3 Dec),
+    in code — the AI summary's numbers are these, never the model's.
+
+    The jobs are the report's scored jobs (`report`'s filter: postings only, the day window, the
+    CV import cutoff, `family` if given), each with its fit report's keywords, less what is never a
+    skill (`not_a_skill`, degrees, the analyst's traits) — those the report leaves out. A job with
+    no keyword left has no coverage to move and is left out of every mean. A keyword is matched
+    when the CV's **skills list** names it (`vocab.text_has_term` on each skill and its aliases):
+    a tailored CV's skills line is built from that list (`ats.reconcile_skills`), so it is what
+    every application carries, where a line of work reaches one only when it is kept. Coverage is
+    `scoring.ats_coverage` (required 2, nice-to-have 1).
+
+    A term "added" matches every keyword of its group (`vocab.group_key`), and of the spellings
+    `merged` into it by the analyst. Its rise is averaged over ALL the jobs in scope, so a term
+    one job in twenty asks for lifts the mean by a twentieth of what it lifts that job.
+
+    So a quick win (in a line, not in the list) rises like any gap: listing it is what puts it on
+    every tailored CV. Measured against the whole CV text instead, every quick win read +0.0.
+    """
+    listed = " · ".join(skill_text(s) for s in cv.skills)
+    window, cutoff = now - days * DAY_MS, cutoff_of(session)
+    traits = {key for key, note in notes_for(session, cv.version).items() if note.kind == "trait"}
+    rows = session.execute(
+        select(FitReportRow.evidence, JobRow, FitReportRow.created_at, FitReportRow.cv_version).join(
+            JobRow, JobRow.id == FitReportRow.job_id
+        )
+    ).all()
+    asks: list[list[tuple[str, int, bool]]] = []
+    for evidence, job, created_at, scored_for in rows:
+        if not _counts(job, created_at, scored_for, window=window, cutoff=cutoff):
+            continue
+        if family and role_family.family_of(job.title) != family:
+            continue
+        one: list[tuple[str, int, bool]] = []
+        for k in (evidence or {}).get("keywords") or []:
+            term = str(k.get("term") or "").strip()
+            if not term or not_a_skill(term) or degrees.looks_like_degree(term) or group_key(term) in traits:
+                continue
+            one.append((group_key(term), 2 if k.get("weight") == "required" else 1, text_has_term(listed, term)))
+        if one:
+            asks.append(one)
+    out = Uplift(baseline_pct=0.0, jobs=len(asks), _asks=asks)
+    if asks:
+        out.baseline_pct = round(
+            sum(100 * sum(w for _k, w, m in job if m) / sum(w for _k, w, _m in job) for job in asks) / len(asks), 2
+        )
+    for term in terms:
+        keys = {group_key(t) for t in [term, *(merged or {}).get(term, [])]}
+        out._keys[term] = keys
+        out.terms[term] = TermUplift(
+            term=term,
+            uplift_pts=round(_mean_rise(asks, keys), 2),
+            jobs=sum(any(k in keys for k, _w, _m in job) for job in asks),
+        )
+    return out
 
 
 # "Your next moves" (UPSK-08, 23 Nov): this many of the top gaps.

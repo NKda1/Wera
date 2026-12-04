@@ -95,7 +95,9 @@ def build() -> str:
     """The whole file, as one string."""
     from sqlalchemy.dialects import postgresql
 
-    dialect = postgresql.dialect()
+    # 4 Dec: `named`, not the default `pyformat`, whose compiler doubles every `%` for the driver —
+    # a partial index's `LIKE '%…%'` (0025) came out as `'%%…%%'`, which no query's text matches.
+    dialect = postgresql.dialect(paramstyle="named")
     parts = [HEADER]
 
     for table in Base.metadata.sorted_tables:

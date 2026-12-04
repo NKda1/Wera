@@ -8,7 +8,7 @@ import { allowanceParts, formatAgo, formatDate, formatTime } from "@/lib/format"
 import { countryName } from "@/lib/regions";
 import { DEFAULT_WEIGHTS, normaliseWeights } from "@/lib/scoring";
 import type { FitWeights, JobPreferences, JobsCleared, PersonaOptions, SecretStatus, SettingsResponse, SiteOption } from "@/lib/types";
-import { Button } from "@/lib/ui/Button";
+import { Button, ButtonLink } from "@/lib/ui/Button";
 import { Card, CardHeader } from "@/lib/ui/Card";
 import { cn } from "@/lib/ui/cn";
 import { Dialog } from "@/lib/ui/Dialog";
@@ -75,11 +75,14 @@ export function SettingsScreen({
   persona,
   personaOptions,
   sites,
+  account = null,
 }: {
   initial: SettingsResponse;
   persona: JobPreferences | null;
   personaOptions: PersonaOptions;
   sites: SiteOption[];
+  /** Hosted only: who is signed in. Self-hosted there is no account, and no Account card. */
+  account?: { email: string | null } | null;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -120,6 +123,7 @@ export function SettingsScreen({
       <p className="mt-2 text-small text-ink-2">Provider, models and keys for this instance.</p>
 
       <div className="mt-6 flex flex-col gap-4">
+        {account ? <AccountCard email={account.email} /> : null}
         {/* Below 1024 px only: the sidebar carries the theme switch on desktop, and the phone top
             bar gave it up to fit on one row. */}
         <Card className="p-5 sm:p-6 lg:hidden" aria-labelledby="appearance-title">
@@ -261,6 +265,27 @@ export function SettingsScreen({
         }
       />
     </div>
+  );
+}
+
+/** Hosted (3 Dec): who is signed in, a way to change the password, and a way out on every screen
+ *  size (the sidebar's sign-out is hidden below 1024 px). Both are plain links and forms: the
+ *  password form is /reset-password, and signing out is a POST the server answers with a redirect. */
+function AccountCard({ email }: { email: string | null }) {
+  return (
+    <Card className="p-5 sm:p-6" aria-labelledby="account-title">
+      <CardHeader id="account-title" title="Account" description={email ? <>Signed in as <span className="font-semibold text-ink">{email}</span></> : "Signed in."} />
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <ButtonLink href="/reset-password" variant="secondary">
+          Change password
+        </ButtonLink>
+        <form action="/auth/signout" method="post">
+          <Button type="submit" variant="ghost">
+            Sign out
+          </Button>
+        </form>
+      </div>
+    </Card>
   );
 }
 

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { CompareKeyword } from "@/lib/types";
-import { compareStats, matchBand, segments } from "./highlight";
+import { backingNote, compareStats, explained, keywordLabel, markTitle, matchBand, segments } from "./highlight";
 
 const kw = (term: string, status: CompareKeyword["status"], jobSpans: [number, number][], cvSpans: [number, number][] = []): CompareKeyword => ({
   term,
   status,
   weight: "required",
+  anyOf: [],
   jobSpans: jobSpans.map(([start, end]) => ({ start, end })),
   cvSpans: cvSpans.map(([start, end]) => ({ start, end })),
 });
@@ -48,5 +49,41 @@ describe("compareStats", () => {
   it("counts each status and rounds the weighted coverage", () => {
     const view = { keywords: [kw("A", "matched", []), kw("B", "in_cv", []), kw("C", "missing", []), kw("D", "missing", [])], coverage: 0.333, potentialCoverage: 0.5 };
     expect(compareStats(view)).toEqual({ total: 4, matched: 1, inCv: 1, missing: 2, percent: 33, potential: 50 });
+  });
+
+  it("counts a grouped ask once, however many alternatives it lists", () => {
+    const grouped = { ...kw("LLM platforms", "in_cv", []), anyOf: ["Anthropic", "OpenAI", "Google"], backedBy: "Claude" };
+    const view = { keywords: [grouped, kw("RAG", "matched", [])], coverage: 0.5, potentialCoverage: 1 };
+    expect(compareStats(view)).toMatchObject({ total: 2, matched: 1, inCv: 1, missing: 0 });
+  });
+});
+
+// 4 Dec (M10): the screenshot's post listed seven vendors as seven gaps; one ask now, met by any.
+describe("grouped and backed keywords", () => {
+  const grouped = { ...kw("LLM platforms", "in_cv", []), anyOf: ["Anthropic", "OpenAI"], backedBy: "Claude" };
+
+  it("names a grouped ask with its alternatives", () => {
+    expect(keywordLabel(grouped)).toBe("LLM platforms (any of: Anthropic, OpenAI)");
+    expect(keywordLabel(kw("RAG", "matched", []))).toBe("RAG");
+  });
+
+  it("says which CV word backs it, unless it is missing or backed as written", () => {
+    expect(backingNote(grouped)).toBe("on your CV via Claude");
+    expect(backingNote({ ...grouped, status: "matched", backedBy: "Anthropic" })).toBe("on your CV via Anthropic");
+    expect(backingNote({ ...grouped, status: "missing" })).toBeNull();
+    expect(backingNote(kw("RAG", "matched", []))).toBeNull();
+  });
+
+  it("puts both in a highlight's tooltip", () => {
+    expect(markTitle(grouped, "In your master CV, not this pack")).toBe(
+      "LLM platforms (any of: Anthropic, OpenAI) · In your master CV, not this pack · on your CV via Claude",
+    );
+    expect(markTitle(kw("RAG", "matched", []), "On your CV")).toBe("RAG · On your CV");
+  });
+
+  it("spells out only the grouped and the backed-by-another-word keywords", () => {
+    const plain = kw("RAG", "matched", []);
+    const salesforce = kw("Salesforce", "missing", []);
+    expect(explained([plain, grouped, salesforce]).map((k) => k.term)).toEqual(["LLM platforms"]);
   });
 });

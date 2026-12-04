@@ -21,7 +21,9 @@ if TYPE_CHECKING:
 # where reliability is worth paying for, and one tier could not be both.
 # `optimise` (22 Nov, ATSC-10) is the CV-for-ATS optimiser's own tier, so its model can be A/B'd
 # and changed without moving any other task.
-type Tier = Literal["fast", "select", "scoring", "writing", "optimise"]
+# `summary` (3 Dec) is the Upskills page's AI summary (`upskills.summary`): a short written answer
+# over numbers code has already worked out, on its own model. Like `optimise`, not in Settings.
+type Tier = Literal["fast", "select", "scoring", "writing", "optimise", "summary"]
 type Effort = Literal["off", "low", "on"]
 
 
@@ -167,7 +169,9 @@ class Company(BaseModel):
     """
 
     name: str
-    vendor: Literal["greenhouse", "lever", "ashby", "recruitee", "personio", "workable", "smartrecruiters", "teamtailor", "bamboohr"]
+    vendor: Literal[
+        "greenhouse", "lever", "ashby", "recruitee", "personio", "workable", "smartrecruiters", "teamtailor", "bamboohr"
+    ]
     token: str
     enabled: bool = True
     # ATS-05: set when WERA found this board itself, by searching for the watch titles.
@@ -254,6 +258,8 @@ class Models(BaseModel):
     writing: str
     # ATSC-10. Not in Settings: it follows config/wera.yaml, whose default the A/B chooses.
     optimise: str = "qwen/qwen3.7-flash"
+    # 3 Dec, the Upskills AI summary. Not in Settings either: it follows config/wera.yaml.
+    summary: str = "openai/gpt-6-luna"
 
 
 class Weights(BaseModel):

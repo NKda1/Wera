@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type DragEvent, type FormEvent } from "react";
 import { ALLOWED, STATUS_LABEL } from "@/lib/applications";
-import { employerLine, formatAgo, formatDate, formatLocation, formatTime, pct } from "@/lib/format";
+import { coverageLabel } from "@/lib/atsCoverage";
+import { employerLine, formatAgo, formatDate, formatLocation, formatTime, locationTitle } from "@/lib/format";
 import type { ApplicationListItem, ApplicationStatus } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { cn } from "@/lib/ui/cn";
@@ -251,6 +252,7 @@ export function TrackerCard({
 }) {
   const [editing, setEditing] = useState<Editing>(null);
   const drafting = app.status === "drafting" || app.status === "changes_requested";
+  const ats = coverageLabel(app.coverage, app.coverageUnmeasured);
   const dates = DATE_FIELDS.filter((f) => showsDate(app, f));
 
   return (
@@ -279,11 +281,11 @@ export function TrackerCard({
         <ActionsMenu app={app} actions={actions} onEdit={setEditing} />
       </div>
       <p className="text-[13px] leading-snug text-ink-2">
-        {employerLine(app.job)} · {formatLocation(app.job)}
+        {employerLine(app.job)} · <span title={locationTitle(app.job)}>{formatLocation(app.job)}</span>
       </p>
       <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-2 tabular-nums">
         <span>fit {app.job.fitTotal.toFixed(1)}</span>
-        {app.coverage != null ? <span>· ATS {pct(app.coverage)}</span> : null}
+        {ats ? <span title={ats.title}>· ATS {ats.title ? ats.text.toLowerCase() : ats.text}</span> : null}
         {drafting ? <span className="bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-700">{STATUS_LABEL[app.status]}</span> : null}
         {app.fromSummary ? <span className="bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-700">From a summary</span> : null}
       </p>

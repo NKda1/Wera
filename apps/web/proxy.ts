@@ -6,8 +6,9 @@ import { hostedMode, supabaseConfig } from "./lib/server/env";
 // Hosted WERA only (Phase 3, M2). Every request refreshes the person's Supabase session, and a request
 // with no session is sent to sign in. Self-hosted, this does nothing: there is no sign-in.
 
-// The only paths that need no session: the sign-in page, the routes its forms post to, and the emailed
-// links. Emailed links land on /auth/confirm (1 Dec); /auth/callback stays for `?code=` sign-ins.
+// The only paths that need no session, besides the landing page (`/`, matched exactly below): the
+// sign-in page, the routes its forms post to, and the emailed links. Emailed links land on
+// /auth/confirm (1 Dec); /auth/callback stays for `?code=` sign-ins.
 const OPEN = ["/login", "/auth/confirm", "/auth/callback", "/auth/password", "/auth/reset", "/auth/resend"];
 
 export async function proxy(request: NextRequest) {
@@ -28,9 +29,15 @@ export async function proxy(request: NextRequest) {
 
   // `getClaims` checks the token's signature on each call, so a forged cookie is not a session.
   const { data } = await supabase.auth.getClaims();
-  if (data?.claims) return response;
-
   const { pathname } = request.nextUrl;
+  if (data?.claims) {
+    // A signed-in page is never kept by the browser (3 Dec), so Back after signing out can't show it.
+    if (!pathname.startsWith("/api/") && !pathname.startsWith("/_next")) response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
+
+  // The landing page, and only it (3 Dec): "/" in OPEN would match every path through its `${path}/` test.
+  if (pathname === "/") return response;
   if (OPEN.some((path) => pathname === path || pathname.startsWith(`${path}/`))) return response;
 
   if (pathname.startsWith("/api/")) {
