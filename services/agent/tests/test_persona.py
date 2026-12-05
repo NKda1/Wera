@@ -20,11 +20,11 @@ from wera_agent.services.store import Store
 from .test_accounts import as_account, give_a_cv_and_profile
 
 ANSWERS = {
-    "family": "finance",
+    "families": ["finance", "legal"],
     "employmentTypes": ["graduate", "permanent"],
     "seniority": ["graduate", "entry"],
     "remote": "no_remote",
-    "industries": ["K", "M"],
+    "industries": ["financial-services", "legal"],
     "dealBreakers": ["Sales", "Commission only"],
     "countries": ["GB", "IE"],
     "relocate": True,
@@ -40,25 +40,39 @@ def refused(data: dict) -> str:
 class TestTheAnswers:
     def test_every_question_can_be_skipped(self):
         empty = JobPreferences.model_validate({})
-        assert empty.family is None and empty.remote is None and empty.relocate is None
+        assert empty.families == [] and empty.remote is None and empty.relocate is None
         assert empty.countries == [] and empty.deal_breakers == [] and empty.industries == []
 
     def test_a_full_set_of_answers_reads_and_is_tidied(self):
         prefs = JobPreferences.model_validate(
             {
                 **ANSWERS,
-                "industries": ["k", "K", "m"],
+                "industries": ["Legal", "legal ", "technology"],
                 "dealBreakers": ["Sales", " sales ", "Commission  only"],
                 "countries": ["gb", "GB", "ie"],
             }
         )
-        assert prefs.industries == ["K", "M"]
+        assert prefs.industries == ["legal", "technology"]
         assert prefs.deal_breakers == ["Sales", "Commission only"]
         assert prefs.countries == ["GB", "IE"]
 
     def test_an_industry_not_in_industries_yaml_is_refused(self):
-        assert "Z" not in industries()
-        assert "Not an industry WERA knows: Z" in refused({"industries": ["K", "Z"]})
+        assert "astrology" not in industries()
+        assert "Not an industry WERA knows: astrology" in refused({"industries": ["legal", "astrology"]})
+
+    def test_an_old_answer_in_nace_letters_reads_as_the_new_industries(self):
+        """4 Dec (M15): answers saved before the list changed held NACE letters."""
+        prefs = JobPreferences.model_validate({"industries": ["J", "k", "T", "Z"]})
+        # J and K through the mapping table; T maps to nothing and Z is no section: both dropped.
+        assert prefs.industries == ["technology", "telecoms", "media-publishing", "financial-services", "insurance"]
+
+    def test_an_old_single_family_reads_as_a_list(self):
+        """4 Dec (M15): an answer saved with one `family` loads as `families`."""
+        assert JobPreferences.model_validate({"family": "legal"}).families == ["legal"]
+        assert JobPreferences.model_validate({"family": None}).families == []
+        assert JobPreferences.model_validate({"family": "law", "families": ["legal"]}).families == ["legal"]
+        assert JobPreferences.model_validate({"families": ["legal", "finance", "legal"]}).families == ["legal", "finance"]
+        assert "family" not in JobPreferences.model_validate({"family": "legal"}).model_dump(by_alias=True)
 
     def test_there_is_no_salary_question(self):
         # Removed 1 Dec: an old form that still sends one has it dropped, not stored.
@@ -76,6 +90,7 @@ class TestTheAnswers:
         assert "at most 8 countries" in refused({"countries": ["GB", "IE", "FR", "DE", "NL", "BE", "ES", "IT", "PT"]})
 
     def test_only_known_choices_are_taken(self):
+        refused({"families": ["astronaut"]})
         refused({"family": "astronaut"})
         refused({"employmentTypes": ["freelance"]})
         refused({"seniority": ["director"]})
@@ -114,15 +129,15 @@ class TestTheApi:
         assert (status, body["error"]["code"]) == (404, "NOT_ANSWERED")
 
         saved = api.ok("PUT", "/persona", ANSWERS)
-        assert saved["answeredAt"] and saved["family"] == "finance"
+        assert saved["answeredAt"] and saved["families"] == ["finance", "legal"]
         assert api.ok("GET", "/persona") == saved
 
         # A second save replaces the first, whole.
-        again = api.ok("PUT", "/persona", {"family": "data"})
-        assert again["family"] == "data" and again["countries"] == [] and again["remote"] is None
+        again = api.ok("PUT", "/persona", {"families": ["data"]})
+        assert again["families"] == ["data"] and again["countries"] == [] and again["remote"] is None
 
     def test_a_bad_answer_is_refused_with_its_field(self, api):
-        status, body = api("PUT", "/persona", {"industries": ["Z"]})
+        status, body = api("PUT", "/persona", {"industries": ["astrology"]})
         assert status == 422 and body["error"]["code"] == "VALIDATION"
         assert api.code("GET", "/persona") == "NOT_ANSWERED"
 
@@ -141,14 +156,14 @@ class TestTheApi:
 
     def test_each_account_sees_only_its_own(self, client):
         ana, ben = as_account(client, "ana"), as_account(client, "ben")
-        assert ana("PUT", "/persona", {"family": "legal"}).status_code == 200
+        assert ana("PUT", "/persona", {"families": ["legal"]}).status_code == 200
         assert ben("GET", "/persona").status_code == 404
-        assert ben("PUT", "/persona", {"family": "health"}).status_code == 200
-        assert ana("GET", "/persona").json()["family"] == "legal"
-        assert ben("GET", "/persona").json()["family"] == "health"
+        assert ben("PUT", "/persona", {"families": ["health"]}).status_code == 200
+        assert ana("GET", "/persona").json()["families"] == ["legal"]
+        assert ben("GET", "/persona").json()["families"] == ["health"]
         assert as_account(client, None)("GET", "/persona").status_code == 404
         with transaction("ana") as session:
-            assert owned(session, JobPreferencesRow).data["family"] == "legal"
+            assert owned(session, JobPreferencesRow).data["families"] == ["legal"]
 
 
 class TestTheProposal:
@@ -188,7 +203,7 @@ class TestTheProposal:
         proposed = store.generate_profile().proposed
         assert (proposed.remote, proposed.countries) == (before.remote, before.countries)
 
-    def test_the_model_is_told_the_family_and_level_only(self, store, monkeypatch):
+    def test_the_model_is_told_the_families_level_and_industries(self, store, monkeypatch):
         from wera_agent.services import store as store_module
 
         seen: dict = {}
@@ -201,9 +216,12 @@ class TestTheProposal:
         monkeypatch.setattr(store_module, "structured", spy)
         persona.save(store.s, JobPreferences.model_validate(ANSWERS), store.now)
         store.generate_profile()
-        assert "Finance & banking roles" in seen["persona"]
+        assert "Role families: Finance & banking roles, Legal roles" in seen["persona"]
         assert "graduate" in seen["persona"]
+        # 4 Dec (M15): the industries go in too, by label, so the titles lean that way.
+        assert "Industries: Financial services & banking, Legal" in seen["persona"]
         assert "32000" not in seen["persona"] and "GBP" not in seen["persona"]
+        assert "IE" not in seen["persona"] and "Commission" not in seen["persona"]
         # The template takes it, and falls back to "none" for a caller that sends none.
         rendered = prompts.template("profile.generate").format_messages(**seen)[-1].content
         assert "Finance & banking roles" in rendered

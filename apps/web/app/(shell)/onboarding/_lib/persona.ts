@@ -37,7 +37,8 @@ export const REMOTE_OPTIONS: { id: RemotePreference; label: string }[] = [
 export const MAX_DEAL_BREAKERS = 15;
 
 export type PersonaForm = {
-  family: RoleFamily | "";
+  // 4 Dec (M15): several families, ticked like the industries; none ticked means "not sure yet".
+  families: RoleFamily[];
   employmentTypes: EmploymentType[];
   seniority: Seniority[];
   remote: RemotePreference | "";
@@ -49,7 +50,7 @@ export type PersonaForm = {
 
 export function emptyForm(): PersonaForm {
   return {
-    family: "",
+    families: [],
     employmentTypes: [],
     seniority: [],
     remote: "",
@@ -64,7 +65,7 @@ export function emptyForm(): PersonaForm {
 export function fromPersona(p: JobPreferences | null | undefined): PersonaForm {
   if (!p) return emptyForm();
   return {
-    family: p.family ?? "",
+    families: [...(p.families ?? [])],
     employmentTypes: [...p.employmentTypes],
     seniority: [...p.seniority],
     remote: p.remote ?? "",
@@ -83,7 +84,7 @@ export function toPersona(form: PersonaForm): PersonaPayload {
     .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()))
     .slice(0, MAX_DEAL_BREAKERS);
   return {
-    family: form.family || null,
+    families: [...new Set(form.families)],
     employmentTypes: [...new Set(form.employmentTypes)],
     seniority: [...new Set(form.seniority)],
     remote: form.remote || null,
@@ -97,7 +98,7 @@ export function toPersona(form: PersonaForm): PersonaPayload {
 /** Whether nothing was answered, so "Continue" has nothing to save. */
 export function unanswered(p: PersonaPayload): boolean {
   return (
-    p.family === null &&
+    !p.families.length &&
     p.remote === null &&
     p.relocate === null &&
     !p.employmentTypes.length &&
@@ -113,7 +114,9 @@ export function summary(p: JobPreferences | null, options: PersonaOptions, count
   if (!p) return [];
   const label = <T extends string>(list: { id: T; label: string }[], id: T) => list.find((x) => x.id === id)?.label ?? id;
   const lines: string[] = [];
-  const family = p.family ? options.families.find((f) => f.key === p.family)?.label : undefined;
+  // "Legal, Compliance": each family ticked, by its label.
+  const families = p.families.map((key) => options.families.find((f) => f.key === key)?.label ?? key);
+  const family = families.length ? families.join(", ") : undefined;
   const kinds = p.employmentTypes.map((t) => label(EMPLOYMENT_TYPES, t).toLowerCase());
   const levels = p.seniority.map((s) => label(SENIORITY_LEVELS, s));
   const work = [family, levels.length ? levels.join(", ") : undefined, kinds.length ? kinds.join(", ") : undefined].filter(Boolean);

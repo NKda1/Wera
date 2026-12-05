@@ -63,6 +63,15 @@ class Settings(BaseSettings):
     agent_token: SecretStr | None = None
     agent_host: str = "127.0.0.1"
     agent_port: int = 8787
+    # 4 Dec (M5): API worker processes for `wera serve` (AGENT_WORKERS), so a page load doesn't queue
+    # behind a running search. 1 in dev; the container defaults to 2. Ignored with `--reload`.
+    agent_workers: int = 1
+    # 4 Dec (M5): set by `pnpm dev` and the container once `wera prepare` has migrated the database and
+    # settled orphaned runs, so the API workers skip both. Unset, `wera serve` does them itself.
+    wera_prepared: bool = False
+    # 4 Dec (M5): "external" when `wera scheduler` runs the schedule in its own process. The API
+    # workers then start no scheduler and leave Settings changes to its once-a-minute reconcile.
+    wera_scheduler: str = ""
 
     llm_base_url: str = "https://openrouter.ai/api/v1"
     llm_api_key: SecretStr | None = None
@@ -105,6 +114,17 @@ class Settings(BaseSettings):
     alerts_imap_user: str | None = None
     alerts_imap_app_password: SecretStr | None = None
     alerts_folder: str = "WERA-alerts"
+    # 4 Dec (M16): email through Resend (`services/email.py`). Both unset, nothing is sent and the
+    # digest says so in the log. `EMAIL_FROM` is the sender on the verified mail subdomain, e.g.
+    # `WERA <jobs@mail.example.com>`.
+    resend_api_key: SecretStr | None = None
+    email_from: str | None = None
+    # 5 Dec: signs the digest's "turn these emails off" link (`email/links.py`). Unset, the key is
+    # derived from `RESEND_API_KEY`; not from `AGENT_TOKEN`, which `pnpm dev` makes anew each start.
+    email_link_secret: SecretStr | None = None
+    # 4 Dec (M16): the web app's public address, for the links in an email (the same `WERA_PUBLIC_URL`
+    # the web app reads for its sign-in links).
+    wera_public_url: str = "http://localhost:3000"
 
     @property
     def environment(self) -> str:

@@ -3,11 +3,11 @@ import type { JobPreferences, PersonaOptions } from "@/lib/types";
 import { emptyForm, fromPersona, questionErrors, summary, toggle, toPersona, unanswered } from "./persona";
 
 const saved: JobPreferences = {
-  family: "finance",
+  families: ["finance", "legal"],
   employmentTypes: ["graduate"],
   seniority: ["graduate", "entry"],
   remote: "no_remote",
-  industries: ["K"],
+  industries: ["financial-services"],
   dealBreakers: ["Sales"],
   countries: ["IE"],
   relocate: false,
@@ -18,7 +18,7 @@ describe("toPersona", () => {
   it("sends nothing for a form left empty", () => {
     const body = toPersona(emptyForm());
     expect(body).toEqual({
-      family: null,
+      families: [],
       employmentTypes: [],
       seniority: [],
       remote: null,
@@ -41,6 +41,12 @@ describe("toPersona", () => {
     expect(body.countries).toEqual(["GB", "IE"]);
   });
 
+  it("sends each family ticked, once", () => {
+    const body = toPersona({ ...emptyForm(), families: ["legal", "finance", "legal"] });
+    expect(body.families).toEqual(["legal", "finance"]);
+    expect(unanswered(body)).toBe(false);
+  });
+
   it("keeps relocation unanswered unless chosen", () => {
     expect(toPersona({ ...emptyForm(), relocate: "yes" }).relocate).toBe(true);
     expect(toPersona({ ...emptyForm(), relocate: "no" }).relocate).toBe(false);
@@ -56,16 +62,19 @@ describe("fromPersona", () => {
 
 describe("summary", () => {
   const options: PersonaOptions = {
-    families: [{ key: "finance", label: "Finance & banking roles" }],
-    industries: [{ code: "K", label: "Finance and insurance" }],
+    families: [
+      { key: "finance", label: "Finance & banking roles" },
+      { key: "legal", label: "Legal roles" },
+    ],
+    industries: [{ code: "financial-services", label: "Financial services & banking" }],
   };
   const name = (code: string) => ({ IE: "Ireland" })[code] ?? code;
 
   it("says each answered question in a line, and nothing for none", () => {
     expect(summary(saved, options, name)).toEqual([
-      "Finance & banking roles · Graduate, Entry level · graduate scheme",
+      "Finance & banking roles, Legal roles · Graduate, Entry level · graduate scheme",
       "Ireland · On-site or hybrid only · not relocating",
-      "Finance and insurance",
+      "Financial services & banking",
       "Not: Sales",
     ]);
     expect(summary(null, options, name)).toEqual([]);

@@ -167,6 +167,12 @@ class SiteReviewIn(Model):
     action: Literal["approve", "decline"]
 
 
+class EmailOffIn(Model):
+    """5 Dec: the signed token from a new-jobs email's "Turn these emails off" link (`email/links.py`)."""
+
+    token: str = Field(min_length=1, max_length=128)
+
+
 class JobList(Model):
     items: list[ScoredJob]
     next: None = None
@@ -334,3 +340,14 @@ class JobsCleared(Model):
     applications: int
     # Tailored CVs, cover letters and ATS reports: the packs, counted as documents.
     documents: int
+
+
+class JobTranslationOut(Model):
+    """4 Dec (M13): `POST /jobs/{id}/translate` — the ad in `to`, as Markdown. `from` is the language
+    WERA read the ad as (`normalise.detect_language`); `cached` is True when the kept translation
+    was served and no model was called."""
+
+    text: str
+    from_: str = Field(alias="from")
+    to: Literal["en", "de", "fr", "es"]
+    cached: bool

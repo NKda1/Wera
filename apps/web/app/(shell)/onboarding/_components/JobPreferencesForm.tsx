@@ -44,18 +44,17 @@ export function JobPreferencesForm({
   return (
     <div className="flex flex-col gap-8">
       <Group title="The work" level={headingLevel}>
-        <div>
-          <Label htmlFor={`${id}-family`}>Job family</Label>
-          <Select id={`${id}-family`} value={value.family} onChange={(e) => set("family", e.target.value as PersonaForm["family"])}>
-            <option value="">Not sure yet</option>
+        {/* 4 Dec (M15): several families, not one. None ticked means "not sure yet". */}
+        <fieldset>
+          <legend className={legend}>Job families</legend>
+          <Help className="mt-0">Tick every kind of role you'd take. Leave them all empty if you're not sure yet.</Help>
+          <div className="grid gap-x-3 sm:grid-cols-2">
             {options.families.map((f) => (
-              <option key={f.key} value={f.key}>
-                {f.label}
-              </option>
+              <Checkbox key={f.key} label={f.label} checked={value.families.includes(f.key)} onChange={() => set("families", toggle(value.families, f.key))} />
             ))}
-          </Select>
-          <FieldError>{errors.family}</FieldError>
-        </div>
+          </div>
+          <FieldError>{errors.families ?? errors.family}</FieldError>
+        </fieldset>
 
         <fieldset>
           <legend className={legend}>Kind of contract</legend>
@@ -82,6 +81,7 @@ export function JobPreferencesForm({
 
         <fieldset>
           <legend className={legend}>Industries</legend>
+          <Help className="mt-0">Jobs in these industries rank a little higher. None is hidden for its industry.</Help>
           <div className="grid gap-x-3 sm:grid-cols-2">
             {options.industries.map((i) => (
               <Checkbox key={i.code} label={i.label} checked={value.industries.includes(i.code)} onChange={() => set("industries", toggle(value.industries, i.code))} />

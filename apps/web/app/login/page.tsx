@@ -26,6 +26,10 @@ const MESSAGES: Record<string, string> = {
   unconfirmed: "Confirm your email first. We can send the link again.",
   resend: "Couldn't send the link. Try again in a few minutes.",
   "sent-confirm": "If that email is waiting to be confirmed, a new link is on its way. Check your inbox.",
+  // 5 Dec: the emailed sign-in link (/auth/magic).
+  "invalid-email": "Enter a valid email address.",
+  "sent-link": "If an account exists for that email, a sign-in link is on its way. It works once.",
+  magic: "Couldn't send the sign-in link. Try again in a few minutes.",
 };
 
 export default async function LoginPage({
@@ -39,7 +43,8 @@ export default async function LoginPage({
   if (await currentAccount()) redirect(safeNext);
   const creating = mode === "create";
   const resetting = mode === "reset";
-  const heading = creating ? "Create your WERA account" : resetting ? "Reset your password" : "Sign in to WERA";
+  const linking = mode === "link";
+  const heading = creating ? "Create your WERA account" : resetting ? "Reset your password" : linking ? "Email me a sign-in link" : "Sign in to WERA";
   return (
     <main className="mx-auto flex max-w-sm flex-col gap-6 px-4 py-16">
       {/* Back to the landing page (3 Dec). */}
@@ -53,20 +58,24 @@ export default async function LoginPage({
         </p>
       ) : null}
       {error === "unconfirmed" || error === "confirm" ? <ResendForm /> : null}
-      <LoginForm next={safeNext} mode={creating ? "create" : resetting ? "reset" : "signin"} />
+      <LoginForm next={safeNext} mode={creating ? "create" : resetting ? "reset" : linking ? "link" : "signin"} />
       <p className="text-small text-ink-2">
         {creating ? (
           <Link href={`/login?next=${encodeURIComponent(safeNext)}`} className="underline">
             I already have an account
           </Link>
-        ) : resetting ? (
+        ) : resetting || linking ? (
           <Link href={`/login?next=${encodeURIComponent(safeNext)}`} className="underline">
-            Back to sign in
+            Sign in with a password
           </Link>
         ) : (
           <>
             <Link href={`/login?mode=reset&next=${encodeURIComponent(safeNext)}`} className="underline">
               Forgot your password?
+            </Link>
+            {" · "}
+            <Link href={`/login?mode=link&next=${encodeURIComponent(safeNext)}`} className="underline">
+              Email me a sign-in link
             </Link>
             {" · "}
             <Link href={`/login?mode=create&next=${encodeURIComponent(safeNext)}`} className="underline">

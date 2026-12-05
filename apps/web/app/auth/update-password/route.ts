@@ -21,12 +21,15 @@ export async function POST(request: NextRequest) {
   const form = await request.formData();
   const password = String(form.get("password") ?? "");
   const confirm = String(form.get("confirm") ?? "");
+  // 5 Dec: an invited person setting their first password goes on to onboarding.
+  const invited = form.get("invited") === "1";
 
-  const back = (error: string) => NextResponse.redirect(new URL(`/reset-password?error=${error}`, publicUrl()), { status: 303 });
+  const back = (error: string) =>
+    NextResponse.redirect(new URL(`/reset-password?${invited ? "invited=1&" : ""}error=${error}`, publicUrl()), { status: 303 });
   if (password !== confirm) return back("mismatch");
   if (password.length < 8) return back("short");
 
-  const response = NextResponse.redirect(new URL("/jobs?notice=password", publicUrl()), { status: 303 });
+  const response = NextResponse.redirect(new URL(invited ? "/onboarding" : "/jobs?notice=password", publicUrl()), { status: 303 });
   const { url, key } = supabaseConfig();
   const supabase = createServerClient(url, key, {
     cookies: {

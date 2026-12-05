@@ -685,7 +685,7 @@ class TestIndustryTags:
     """ATS-05 (30 Nov): one batched call per pass, tags only in the NACE list, a label never a filter."""
 
     def test_the_sections_are_the_21_nace_letters_with_labels(self):
-        sections = config.industries()
+        sections = config.nace_sections()
         assert set(sections) == set("ABCDEFGHIJKLMNOPQRSTU")
         assert all(label.strip() for label in sections.values())
 
@@ -705,7 +705,7 @@ class TestIndustryTags:
         with transaction() as session:
             assert watchlist.classify_pending(session) == 2
         assert row("greenhouse", "a").industry_code == "K"
-        assert row("greenhouse", "a").industry_label == config.industries()["K"]
+        assert row("greenhouse", "a").industry_label == config.nace_sections()["K"]
         assert row("greenhouse", "b").industry_code is None
         assert row("greenhouse", "c").industry_code == "C"
 

@@ -2,6 +2,11 @@
 // `pnpm dev`: runs the agent service (Python, via uv) and the web app together.
 // Both get the same random AGENT_TOKEN, so only this web app can talk to this agent.
 // Ctrl+C stops both; if either one exits, the other is stopped too.
+//
+// 4 Dec (M5): first `wera prepare` once (migrate, seed, settle runs a dead process left running), then
+// three processes: the agent API ([agent], one worker, no reload — restart by hand), the schedule in its
+// own process ([sched], `wera scheduler`) and the web app ([web]). The agent and the scheduler get
+// WERA_PREPARED=1 and WERA_SCHEDULER=external, so neither redoes the start-up steps and only one runs jobs.
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -82,7 +87,40 @@ function stop(code = 0) {
 process.on("SIGINT", () => stop(0));
 process.on("SIGTERM", () => stop(0));
 
-start("agent", "32", "uv", ["run", "--project", "services/agent", "wera", "serve"], root);
+// 4 Dec (M5): the one-time start-up steps, before anything serves. Its output is prefixed like the rest.
+function prepare() {
+  return new Promise((resolve) => {
+    const child = spawn("uv", ["run", "--project", "services/agent", "wera", "prepare"], {
+      cwd: root,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const tag = "\x1b[33m[prep]\x1b[0m ";
+    for (const stream of [child.stdout, child.stderr]) {
+      let buffer = "";
+      stream.on("data", (chunk) => {
+        buffer += chunk;
+        const lines = buffer.split("\n");
+        buffer = lines.pop();
+        for (const line of lines) process.stdout.write(tag + line + "\n");
+      });
+      stream.on("end", () => buffer && process.stdout.write(tag + buffer + "\n"));
+    }
+    child.on("error", () => resolve(1));
+    child.on("exit", (code) => resolve(code ?? 1));
+  });
+}
+
+const prepared = await prepare();
+if (prepared !== 0) {
+  console.error(`\`wera prepare\` failed (${prepared}); WERA didn't start.`);
+  process.exit(prepared);
+}
+if (stopping) process.exit(0); // Ctrl+C during prepare
+
+const agentEnv = { ...env, WERA_PREPARED: "1", WERA_SCHEDULER: "external", AGENT_WORKERS: "1" };
+start("agent", "32", "uv", ["run", "--project", "services/agent", "wera", "serve"], root, agentEnv);
+start("sched", "35", "uv", ["run", "--project", "services/agent", "wera", "scheduler"], root, agentEnv);
 start(
   "web",
   "36",

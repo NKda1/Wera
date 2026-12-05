@@ -773,6 +773,53 @@ class JobSummaryOutput(Model):
         return self
 
 
+# ---- job.translate (4 Dec, M13) ----
+
+# A translation runs a little shorter or longer than its source (German ~1.2× English), never half
+# or double: outside these it dropped part of the ad, or added to it.
+TRANSLATION_RATIO = (0.5, 2.0)
+# Below this the ratio says nothing: "Python-Entwickler" → "Python developer" is fine at any ratio.
+_RATIO_FROM = 120
+# A number as an ad writes it, its thousands marks and decimal point in any of the four languages'
+# styles: "50.000", "50,000", "50 000", "3,5". Compared by its digits alone, so a translation that
+# writes "50,000" for "50.000" still keeps the number.
+_AD_NUMBER = re.compile(r"\d+(?:[.,'   ]\d{3}(?!\d))*(?:[.,]\d+)?")
+
+
+def ad_numbers(text: str) -> set[str]:
+    """The numbers in `text`, as their digits with leading zeros off ("01.03.2025" → "1032025")."""
+    return {re.sub(r"\D", "", m).lstrip("0") or "0" for m in _AD_NUMBER.findall(text)}
+
+
+class JobTranslation(Model):
+    """A job ad in another language, as Markdown (`job.translate`). Validation context: `source`
+    (the ad as written). Asked again (the gateway's one retry) when it is empty, when a number of the
+    source is missing from it — a salary, a date, a number of years — or when its length is outside
+    `TRANSLATION_RATIO` of the source's. Without a `source` only emptiness is checked."""
+
+    text: str
+
+    @model_validator(mode="after")
+    def _the_whole_ad(self, info: ValidationInfo) -> "JobTranslation":
+        self.text = self.text.strip()
+        if not self.text:
+            raise fail("text", "Return the whole ad, translated, as Markdown.")
+        source = str((info.context or {}).get("source") or "")
+        if not source:
+            return self
+        problems: list[str] = []
+        if missing := sorted(ad_numbers(source) - ad_numbers(self.text)):
+            problems.append(f"Keep every number exactly as the ad writes it; these are missing: {', '.join(missing[:8])}.")
+        if len(source) >= _RATIO_FROM:
+            ratio = len(self.text) / len(source)
+            low, high = TRANSLATION_RATIO
+            if not low <= ratio <= high:
+                problems.append(f"The translation is {ratio:.1f} times the ad's length; translate all of it and add nothing.")
+        if problems:
+            raise fail("translation", " ".join(problems))
+        return self
+
+
 # ---- company.brief (18 Nov) ----
 
 BRIEF_PER_TOPIC = 2

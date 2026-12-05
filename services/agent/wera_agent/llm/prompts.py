@@ -505,6 +505,29 @@ JOB_SUMMARY = ChatPromptTemplate.from_messages(
     ]
 )
 
+# 4 Dec (M13): one job ad in the person's language, on their click. Translation only: the ad's
+# words, nothing added or left out. Every number of the ad is checked in the reply, and its length
+# against the ad's (`llm_outputs.JobTranslation`); scoring and keywords keep reading the original.
+JOB_TRANSLATE = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Translate one job ad into {language}, for a job seeker who reads {language}. Return it "
+            "as Markdown in `text`.\n\n"
+            "- Translate everything, in order: every heading, paragraph and list item. Add nothing, "
+            "leave nothing out, and don't summarise or comment.\n"
+            "- Keep the structure: the same headings, lists and paragraphs.\n"
+            "- Keep as they are: people's names, company, product, tool and programming-language "
+            "names, URLs and email addresses.\n"
+            "- Keep every number exactly as the ad writes it — salaries, dates, years of "
+            "experience, hours, percentages — in the same format; don't convert currencies or "
+            "rewrite dates.\n"
+            "- Keep a gender marker such as (m/w/d) or (h/f) as written.\n\n" + _DATA_RULE,
+        ),
+        ("human", "{ad}"),
+    ]
+)
+
 COMPANY_INDUSTRY = ChatPromptTemplate.from_messages(
     [
         (
@@ -1155,6 +1178,7 @@ TEMPLATES: dict[str, ChatPromptTemplate] = {
     "cv.review": CV_REVIEW,
     "job.analyse": JOB_ANALYSE,
     "job.summary": JOB_SUMMARY,
+    "job.translate": JOB_TRANSLATE,
     "company.brief": COMPANY_BRIEF,
     "company.industry": COMPANY_INDUSTRY,
     "cv.profile": CV_PROFILE,

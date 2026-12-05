@@ -2,7 +2,7 @@
 
 import re
 from datetime import date
-from functools import lru_cache
+from functools import lru_cache, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -245,10 +245,30 @@ class CompaniesFile(BaseModel):
 
 
 class IndustrySection(BaseModel):
-    """One NACE Rev. 2 section: its letter, and the label a person reads (config/industries.yaml)."""
+    """One NACE Rev. 2 section: its letter, and the label a person reads (config/industries.yaml).
+
+    4 Dec (M15): `industries` are the ids it maps to — how a company tagged with the letter matches a
+    person's industries, and how a QA answer saved as letters before 4 Dec is read.
+    """
 
     code: str = Field(pattern=r"^[A-U]$")
     label: str
+    industries: list[str] = []
+
+
+class Industry(BaseModel):
+    """4 Dec (M15): one industry the Job Type QA offers: its id, its label, and the words a job's text
+    is matched on (config/industries.yaml)."""
+
+    id: str = Field(pattern=r"^[a-z]+(-[a-z]+)*$")
+    label: str
+    words: list[str] = []
+
+
+class IndustriesFile(BaseModel):
+    industries: list[Industry] = []
+    ignore: list[str] = []
+    sections: list[IndustrySection] = []
 
 
 class Models(BaseModel):
@@ -632,7 +652,35 @@ def _load(name: str) -> dict:
         return yaml.safe_load(f) or {}
 
 
-@lru_cache
+def _following(filename: str):  # noqa: ANN202 — a decorator
+    """`lru_cache`, emptied whenever `config/<filename>` changes on disk (4 Dec, M5).
+
+    With several API workers, `write_sites` in one worker cleared only that worker's cache, and
+    the others served the old site list until a restart. A `stat` per read is cheap next to that.
+    `cache_clear` still works, for the writer and the tests."""
+
+    def wrap(fn):  # noqa: ANN001, ANN202
+        cached = lru_cache(fn)
+        seen: dict[str, int | None] = {"mtime": None}
+
+        @wraps(fn)
+        def read():  # noqa: ANN202
+            try:
+                mtime: int | None = (CONFIG_DIR / filename).stat().st_mtime_ns
+            except OSError:
+                mtime = None
+            if mtime != seen["mtime"]:
+                cached.cache_clear()
+                seen["mtime"] = mtime
+            return cached()
+
+        read.cache_clear = cached.cache_clear  # type: ignore[attr-defined]
+        return read
+
+    return wrap
+
+
+@_following("sites.yaml")
 def sites() -> list[Site]:
     out = sites_file().sites
     # SRCH-03: linkedin.com can never be a search site, whatever the file says. Enforced at the
@@ -640,7 +688,7 @@ def sites() -> list[Site]:
     return [s for s in out if not (s.domain == "linkedin.com" or s.domain.endswith(".linkedin.com"))]
 
 
-@lru_cache
+@_following("sites.yaml")
 def sites_file() -> SitesFile:
     """config/sites.yaml, including the file-level settings discovery needs.
 
@@ -659,9 +707,31 @@ def companies_file() -> CompaniesFile:
     return CompaniesFile.model_validate(_load("companies.yaml"))
 
 
+@lru_cache
+def industries_file() -> IndustriesFile:
+    return IndustriesFile.model_validate(_load("industries.yaml"))
+
+
 def industries() -> dict[str, str]:
-    """NACE Rev. 2 section letter → label, from config/industries.yaml (ATS-05's company tags)."""
-    return {s.code: s.label for s in (IndustrySection.model_validate(x) for x in _load("industries.yaml").get("sections", []))}
+    """4 Dec (M15): industry id → label, the industries the Job Type QA offers, in the file's order.
+    Until 4 Dec this was the NACE letters, which are now `nace_sections()`."""
+    return {i.id: i.label for i in industries_file().industries}
+
+
+def industry_words() -> dict[str, list[str]]:
+    """Industry id → the words a job's text is matched on (`services.persona.industry_rank`)."""
+    return {i.id: list(i.words) for i in industries_file().industries}
+
+
+def nace_sections() -> dict[str, str]:
+    """NACE Rev. 2 section letter → label: the tags companies carry (ATS-05)."""
+    return {s.code: s.label for s in industries_file().sections}
+
+
+def nace_industries() -> dict[str, list[str]]:
+    """NACE section letter → the industry ids it maps to: the one legacy mapping table (4 Dec, M15)."""
+    known = industries()
+    return {s.code: [i for i in s.industries if i in known] for s in industries_file().sections}
 
 
 @lru_cache

@@ -96,6 +96,10 @@ tasks:
   # A job's summary, on click (18 Nov). Short phrases, each held to the post in code
   # (`llm_outputs.JobSummaryOutput`); no thinking, because it is reading, not judging.
   job.summary: { tier: fast, max_tokens: 700, reasoning: "off" }
+  # 4 Dec (M13): a job ad in the person's language, on their click, kept per post. The reply is the
+  # whole ad again, so the ceiling is a long ad's; `Store.translate_job` raises it for a longer one.
+  # Only the tokens used are billed. No thinking: translating is reading, not judging.
+  job.translate: { tier: fast, max_tokens: 2500, reasoning: "off" }
   # The company brief, on click (18 Nov): a few items, each carrying the quote it came from,
   # checked against the post or the page in code (`llm_outputs.CompanyBriefOutput`).
   company.brief: { tier: fast, max_tokens: 900, reasoning: "off" }

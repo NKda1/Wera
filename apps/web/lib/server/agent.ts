@@ -64,12 +64,16 @@ function timeoutFor(path: string): number {
   return SLOW_ROUTES.some((re) => re.test(path)) ? SLOW_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
 }
 
-async function call(path: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}): Promise<Response> {
+type CallInit = { method?: string; body?: string; headers?: Record<string, string>; as?: { id: string; email?: string | null } };
+
+async function call(path: string, init: CallInit = {}): Promise<Response> {
   const { url, token } = agentConfig();
   if (!token) throw new ApiError(503, "AGENT_NOT_CONFIGURED", "AGENT_TOKEN isn't set on the web server. Start WERA with `pnpm dev`.");
   // Hosted: the signed-in account, which the agent believes only because this request carries its
   // service token. Self-hosted: no account is named, and the agent answers for the local one.
-  const account = await requireAccountIfHosted();
+  // `as` (5 Dec) names an account without a session: only for a route the agent authorises itself,
+  // like the new-jobs email's signed off switch.
+  const account = init.as ?? (await requireAccountIfHosted());
   try {
     return await fetch(`${url}${path}`, {
       method: init.method ?? "GET",
@@ -109,6 +113,13 @@ async function bytes(path: string): Promise<Uint8Array> {
     throw new ApiError(res.status, err?.code ?? `HTTP_${res.status}`, err?.message ?? "The agent couldn't render that file.", err?.fields);
   }
   return new Uint8Array(await res.arrayBuffer());
+}
+
+/** The new-jobs email's off switch (5 Dec): signed out, for the account the link names. The agent checks
+ *  the link's token against that account, so naming another account gets a 403. */
+export async function turnOffDigest(accountId: string, token: string): Promise<boolean> {
+  const res = await call("/email/unsubscribe", { method: "POST", body: JSON.stringify({ token }), as: { id: accountId } });
+  return res.ok;
 }
 
 /** Encodes one path segment, so an id can never reach a different agent route. */

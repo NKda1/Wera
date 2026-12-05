@@ -1,31 +1,139 @@
-# The industry each company is tagged with (ATS-05): NACE Rev. 2 sections, the standard coarse
-# classification used across the UK, EU and Switzerland. A company's section is a label for
-# grouping and matching. It is never a reason to leave a company out.
+# Industries: what a person picks in the Job Type QA, and what companies are tagged with.
 #
-# The LLM classifier (`services.companies.classify_pending`) may answer only with a letter from
-# this list. Any other answer is dropped, and the company stays untagged until a later pass.
+# 4 Dec (M15): `industries` is the list the QA offers — ~30 industries as people name them, because
+# the 21 NACE sections it showed before had no "Technology" or "Legal" (both sat inside "Information
+# and communication" and "Professional and scientific services"). An industry guides search and
+# ranking and never hides a job: the profile generator is told them, and a job at a company in one
+# of them, or whose title or description reads like one, moves up a little in the order
+# (`services.persona.industry_rank`). Its score is never touched.
 #
-# Source: Eurostat, NACE Rev. 2 (2008), section level.
+# `words` are what a job's text is matched on, whole words, any case, a plural "s" allowed. A hit in
+# the title or the company name counts; in the description it takes two different words, because
+# one ("legal", "cloud") turns up in almost any advert. Keep them specific to the industry.
+#
+# `sections` stays the NACE Rev. 2 list (Eurostat, 2008, section level): companies are still tagged
+# with a section letter by the LLM classifier (`services.companies.classify_pending`, ATS-05; the
+# column holds one letter), which may answer only with a letter listed here. Each section's
+# `industries` is the one mapping table from the old letters to the new ids: it is how a company's
+# tag matches a person's industries, and how a QA answer saved before 4 Dec (letters) is read. A
+# section mapping to nothing (T) is dropped from an old answer.
+
+industries:
+  - id: technology
+    label: Technology & software
+    words: [software, saas, tech company, tech startup, technology company, software engineer, software developer, cloud computing, cloud platform, machine learning, artificial intelligence, cybersecurity, it services, devops, b2b software, edtech, healthtech, proptech]
+  - id: legal
+    label: Legal
+    words: [law firm, legal services, solicitor, barrister, paralegal, attorney, litigation, legal counsel, general counsel, conveyancing, chambers, trainee solicitor, legal practice, magic circle]
+  - id: financial-services
+    label: Financial services & banking
+    words: [bank, banking, investment bank, investment banking, asset management, wealth management, private equity, hedge fund, venture capital, fintech, capital markets, payments, lending, fund management, brokerage, financial services]
+  - id: insurance
+    label: Insurance
+    words: [insurance, insurer, reinsurance, underwriting, underwriter, actuarial, actuary, claims handler, lloyd's, broking, insurtech]
+  - id: accounting-audit
+    label: Accounting & audit
+    words: [accounting firm, accountancy, audit, auditor, chartered accountant, tax advisory, big four, acca, cpa, bookkeeping]
+  - id: consulting
+    label: Consulting & professional services
+    words: [consultancy, consulting, management consulting, strategy consulting, professional services, advisory firm]
+  - id: healthcare
+    label: Healthcare
+    words: [hospital, nhs, clinic, clinical, healthcare, healthcare assistant, nursing, nurse, physician, medical, care home, gp practice, health service]
+  - id: pharma-biotech
+    label: Pharma & biotech
+    words: [pharmaceutical, pharma, biotech, biotechnology, life sciences, drug discovery, clinical trials, medical devices, cro, gmp, regulatory affairs]
+  - id: education
+    label: Education
+    words: [school, teacher, teaching, education, academy, tutor, curriculum, pupils, edtech, further education, college]
+  - id: government
+    label: Government & public sector
+    words: [civil service, government, public sector, council, local authority, ministry, department for, federal agency, public administration, hm treasury, cabinet office]
+  - id: non-profit
+    label: Non-profit & international organisations
+    words: [charity, non-profit, nonprofit, ngo, foundation, united nations, humanitarian, international organisation, international organization, development sector, unicef, unhcr, red cross]
+  - id: media-publishing
+    label: Media & publishing
+    words: [publishing, publisher, newspaper, magazine, journalism, journalist, editorial, broadcaster, broadcasting, newsroom, media company, podcast]
+  - id: marketing-advertising
+    label: Marketing & advertising
+    words: [advertising agency, marketing agency, creative agency, digital agency, media agency, advertising, brand agency, pr agency, public relations]
+  - id: retail-ecommerce
+    label: Retail & e-commerce
+    words: [retail, retailer, e-commerce, ecommerce, online retailer, retail stores, merchandising, marketplace, omnichannel, supermarket]
+  - id: consumer-goods
+    label: Consumer goods
+    words: [fmcg, consumer goods, cpg, consumer products, beauty brand, cosmetics, beverages, household brands, fashion brand, apparel]
+  - id: energy-utilities
+    label: Energy & utilities
+    words: [energy, utilities, utility company, renewable energy, renewables, power generation, electricity, national grid, wind farm, solar, nuclear, water company]
+  - id: oil-gas-mining
+    label: Oil, gas & mining
+    words: [oil and gas, oil & gas, petroleum, upstream, offshore, drilling, mining, mine site, minerals, refinery, lng]
+  - id: manufacturing-engineering
+    label: Manufacturing & engineering
+    words: [manufacturing, manufacturer, factory, production line, manufacturing plant, industrial, engineering firm, mechanical engineering, lean manufacturing, cnc, fabrication]
+  - id: automotive-aerospace
+    label: Automotive & aerospace
+    words: [automotive, vehicle, vehicles, car manufacturer, oem, electric vehicle, aerospace, aircraft, aviation, avionics, space industry, satellite]
+  - id: construction-real-estate
+    label: Construction & real estate
+    words: [construction, contractor, building site, civil engineering, real estate, property, estate agent, surveying, surveyor, housebuilder, quantity surveyor, facilities management]
+  - id: transport-logistics
+    label: Transport & logistics
+    words: [logistics, freight, shipping, supply chain, warehouse, warehousing, haulage, courier, distribution centre, rail, airline, port, fleet]
+  - id: hospitality-travel
+    label: Hospitality & travel
+    words: [hotel, hospitality, restaurant, travel, tourism, catering, resort, airline, cruise, leisure, chef, front of house]
+  - id: telecoms
+    label: Telecoms
+    words: [telecoms, telecommunications, telecom, mobile network, broadband, 5g, fibre network, network operator, isp]
+  - id: gaming-entertainment
+    label: Gaming & entertainment
+    words: [games studio, game studio, video games, gaming, game developer, esports, entertainment, film, television, tv production, music industry, streaming, theatre]
+  - id: agriculture-food
+    label: Agriculture & food
+    words: [agriculture, agricultural, farming, farm, agritech, food production, food manufacturing, crop, livestock, horticulture, food and drink, food & beverage]
+  - id: defence-security
+    label: Defence & security
+    words: [defence, defense, military, armed forces, security clearance, sc clearance, dv clearance, national security, mod, ministry of defence, homeland security]
+  - id: sport-fitness
+    label: Sport & fitness
+    words: [sport, sports, fitness, football club, athletics, leisure centre, personal trainer, sports club, sportswear]
+  - id: environment-sustainability
+    label: Environment & sustainability
+    words: [sustainability, environmental, climate, net zero, carbon, esg, conservation, ecology, circular economy, waste management, recycling, decarbonisation]
+  - id: recruitment-hr
+    label: Recruitment & HR services
+    words: [recruitment agency, recruitment consultancy, staffing, recruiter, talent acquisition, executive search, headhunter, hr services, employment agency, rpo]
+  - id: research-academia
+    label: Research & academia
+    words: [university, research institute, research centre, research center, academic, postdoctoral, postdoc, phd, laboratory, faculty, lecturer, research council]
+
+# Phrases taken out of a job's text before it is matched: the benefits and boilerplate almost every
+# advert carries ("25 days plus bank holidays", "private medical insurance"), which would otherwise
+# read as banking, healthcare or insurance.
+ignore: [bank holiday, bank holidays, private medical, medical insurance, private healthcare, health insurance, life insurance, dental insurance, travel insurance, income protection insurance, gym membership, legal right to work, legally entitled, cycle to work, employee assistance]
 
 sections:
-  - { code: A, label: Agriculture, forestry and fishing }
-  - { code: B, label: Mining and quarrying }
-  - { code: C, label: Manufacturing }
-  - { code: D, label: Energy supply }
-  - { code: E, label: Water, waste and remediation }
-  - { code: F, label: Construction }
-  - { code: G, label: Retail and wholesale trade }
-  - { code: H, label: Transport and storage }
-  - { code: I, label: Hospitality and food service }
-  - { code: J, label: Information and communication }
-  - { code: K, label: Finance and insurance }
-  - { code: L, label: Real estate }
-  - { code: M, label: Professional and scientific services }
-  - { code: N, label: Administrative and support services }
-  - { code: O, label: Public administration and defence }
-  - { code: P, label: Education }
-  - { code: Q, label: Health and social care }
-  - { code: R, label: Arts, entertainment and recreation }
-  - { code: S, label: Other services }
-  - { code: T, label: Households as employers }
-  - { code: U, label: Extraterritorial organisations }
+  - { code: A, label: "Agriculture, forestry and fishing", industries: [agriculture-food] }
+  - { code: B, label: "Mining and quarrying", industries: [oil-gas-mining] }
+  - { code: C, label: "Manufacturing", industries: [manufacturing-engineering] }
+  - { code: D, label: "Energy supply", industries: [energy-utilities] }
+  - { code: E, label: "Water, waste and remediation", industries: [energy-utilities, environment-sustainability] }
+  - { code: F, label: "Construction", industries: [construction-real-estate] }
+  - { code: G, label: "Retail and wholesale trade", industries: [retail-ecommerce] }
+  - { code: H, label: "Transport and storage", industries: [transport-logistics] }
+  - { code: I, label: "Hospitality and food service", industries: [hospitality-travel] }
+  - { code: J, label: "Information and communication", industries: [technology, telecoms, media-publishing] }
+  - { code: K, label: "Finance and insurance", industries: [financial-services, insurance] }
+  - { code: L, label: "Real estate", industries: [construction-real-estate] }
+  - { code: M, label: "Professional and scientific services", industries: [consulting, legal, accounting-audit] }
+  - { code: N, label: "Administrative and support services", industries: [recruitment-hr] }
+  - { code: O, label: "Public administration and defence", industries: [government, defence-security] }
+  - { code: P, label: "Education", industries: [education] }
+  - { code: Q, label: "Health and social care", industries: [healthcare] }
+  - { code: R, label: "Arts, entertainment and recreation", industries: [gaming-entertainment, sport-fitness] }
+  - { code: S, label: "Other services", industries: [non-profit] }
+  - { code: T, label: "Households as employers", industries: [] }
+  - { code: U, label: "Extraterritorial organisations", industries: [non-profit] }

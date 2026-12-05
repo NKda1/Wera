@@ -73,6 +73,17 @@ describe("the proxy", () => {
     }
   });
 
+  // 4 Dec (M16): a mail client loads the emails' logo with no session.
+  it("serves the email images to a signed-out mail client, and nothing that only starts like /email", async () => {
+    Object.assign(process.env, HOSTED);
+    for (const path of ["/email/logo.png", "/email/logo@2x.png"]) {
+      const response = await proxy(request(path));
+      expect(response.headers.get("location")).toBeNull();
+    }
+    const other = await proxy(request("/emails"));
+    expect(other.status).toBe(307);
+  });
+
   it("lets a signed-out visitor see the landing page, and only that exact path", async () => {
     Object.assign(process.env, HOSTED);
     const landing = await proxy(request("/"));

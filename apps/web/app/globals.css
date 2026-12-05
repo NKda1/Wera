@@ -119,12 +119,12 @@
 :root {
   color-scheme: light;
   --c-surface: #ffffff;
-  --c-forest-900: #0b3d26;
-  --c-forest-800: #0f5a37;
-  --c-forest-700: #146c43;
-  --c-accent: #146c43;
-  --c-accent-hover: #0f5a37;
-  --c-accent-strong: #0b3d26;
+  --c-forest-900: #004524;
+  --c-forest-800: #006434;
+  --c-forest-700: #007a3f;
+  --c-accent: #007a3f;
+  --c-accent-hover: #006434;
+  --c-accent-strong: #004524;
   --c-leaf-500: #4c9a6b;
   --c-mint-200: #d4e6da;
   --c-mint-100: #e9f2ec;
@@ -139,7 +139,7 @@
   --c-red-700: #a3261b;
   --c-red-50: #fcebe9;
   --c-code: #0f2419;
-  --c-viz-covered: #146c43;
+  --c-viz-covered: #007a3f;
   --c-viz-quick: #4c9a6b;
   --c-viz-missing: #b87503;
 }
@@ -150,9 +150,9 @@
   --c-forest-900: #d3ecdc;
   --c-forest-800: #a9d9bb;
   --c-forest-700: #63c58f;
-  --c-accent: #23804f;
-  --c-accent-hover: #2b965d;
-  --c-accent-strong: #1b6640;
+  --c-accent: #007a3f;
+  --c-accent-hover: #008a47;
+  --c-accent-strong: #006635;
   --c-leaf-500: #4fae78;
   --c-mint-200: #2a3a31;
   --c-mint-100: #1c2721;
@@ -167,7 +167,7 @@
   --c-red-700: #ff8f84;
   --c-red-50: #2b1513;
   --c-code: #080c0a;
-  --c-viz-covered: #1e7347;
+  --c-viz-covered: #006e39;
   --c-viz-quick: #51a974;
   --c-viz-missing: #c2851b;
 }

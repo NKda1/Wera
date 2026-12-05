@@ -391,6 +391,9 @@
           ],
           "type": "string"
         },
+        "jobId": {
+          "type": "string"
+        },
         "jobText": {
           "type": "string"
         },
@@ -399,6 +402,9 @@
             "$ref": "#/$defs/CompareKeyword"
           },
           "type": "array"
+        },
+        "language": {
+          "type": "string"
         },
         "potentialCoverage": {
           "type": "number"
@@ -2921,15 +2927,12 @@
           },
           "type": "array"
         },
-        "family": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RoleFamily"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "families": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RoleFamily"
+          },
+          "type": "array"
         },
         "industries": {
           "default": [],
@@ -2972,7 +2975,7 @@
         }
       },
       "required": [
-        "family",
+        "families",
         "employmentTypes",
         "seniority",
         "remote",
@@ -3077,6 +3080,37 @@
         "createdAt"
       ],
       "title": "JobSummary",
+      "type": "object"
+    },
+    "JobTranslationOut": {
+      "description": "4 Dec (M13): `POST /jobs/{id}/translate` \u2014 the ad in `to`, as Markdown. `from` is the language\nWERA read the ad as (`normalise.detect_language`); `cached` is True when the kept translation\nwas served and no model was called.",
+      "properties": {
+        "cached": {
+          "type": "boolean"
+        },
+        "from": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "to": {
+          "enum": [
+            "en",
+            "de",
+            "fr",
+            "es"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "from",
+        "to",
+        "cached"
+      ],
+      "title": "JobTranslationOut",
       "type": "object"
     },
     "JobsCleared": {
@@ -4725,6 +4759,9 @@
         "id": {
           "type": "string"
         },
+        "industry": {
+          "$ref": "#/$defs/LearnedRank"
+        },
         "international": {
           "$ref": "#/$defs/InternationalPost"
         },
@@ -5066,8 +5103,22 @@
         "demoMode": {
           "type": "boolean"
         },
+        "emailDigest": {
+          "default": false,
+          "type": "boolean"
+        },
         "inbox": {
           "$ref": "#/$defs/InboxSettings"
+        },
+        "language": {
+          "default": "en",
+          "enum": [
+            "en",
+            "de",
+            "fr",
+            "es"
+          ],
+          "type": "string"
         },
         "learnedRanking": {
           "default": true,
@@ -5119,7 +5170,9 @@
         "learnedRanking",
         "dailyScoreLimit",
         "showPreviewsOutsidePlaces",
-        "upskillsSummaryAuto"
+        "upskillsSummaryAuto",
+        "language",
+        "emailDigest"
       ],
       "title": "Settings",
       "type": "object"
@@ -5147,8 +5200,22 @@
         "demoMode": {
           "type": "boolean"
         },
+        "emailDigest": {
+          "default": false,
+          "type": "boolean"
+        },
         "inbox": {
           "$ref": "#/$defs/InboxSettings"
+        },
+        "language": {
+          "default": "en",
+          "enum": [
+            "en",
+            "de",
+            "fr",
+            "es"
+          ],
+          "type": "string"
         },
         "learnedRanking": {
           "default": true,
@@ -5214,6 +5281,8 @@
         "dailyScoreLimit",
         "showPreviewsOutsidePlaces",
         "upskillsSummaryAuto",
+        "language",
+        "emailDigest",
         "secrets",
         "llmProvider",
         "allowClearJobs",

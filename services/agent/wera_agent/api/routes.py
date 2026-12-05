@@ -7,7 +7,9 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 
+from ..db import state
 from ..db.session import transaction
+from ..email import links as email_links
 from ..errors import ApiError, FullAdNeeded, error_body
 from ..graphs.application import advance
 from ..graphs.intake import run_intake, run_rescore
@@ -22,10 +24,12 @@ from ..schemas.api import (
     DecisionIn,
     DescriptionIn,
     DocumentPatchIn,
+    EmailOffIn,
     ImportTextIn,
     ImportUrlIn,
     JobList,
     JobsCleared,
+    JobTranslationOut,
     NavCounts,
     PlaceOption,
     PreviewRead,
@@ -204,6 +208,14 @@ def get_job(s: S, job_id: str) -> ScoredJob:
 def summarise_job(s: S, job_id: str) -> ScoredJob:
     """The post in a minute's reading, written on click and kept until the post changes."""
     return s.summarise_job(job_id)
+
+
+@router.post("/jobs/{job_id}/translate")
+def translate_job(s: S, job_id: str, to: Annotated[str | None, Query()] = None) -> JobTranslationOut:
+    """4 Dec (M13): the job ad in `to` (en, de, fr or es; the person's language when not given), as
+    Markdown — one fast-tier call on the first click, kept until the post changes. 409 when the ad
+    is already in `to`, 422 when there is no ad. Scoring keeps reading the original."""
+    return s.translate_job(job_id, to)
 
 
 # Before `/jobs/{job_id}/read`, which would otherwise take "previews" for a job's id.
@@ -393,7 +405,9 @@ def compare_application(s: S, app_id: str) -> AtsCompare:
     from ..nodes.ats import compare
 
     pack, job, _, text = s.ats_view(app_id)
-    return compare(job, pack.ats.keywords, text, master=master_cv_text(s.cv()))
+    view = compare(job, pack.ats.keywords, text, master=master_cv_text(s.cv()))
+    # 4 Dec (M13): which job, in which language, so the ad side can offer "Translate".
+    return view.model_copy(update={"job_id": job.id, "language": job.language})
 
 
 @router.post("/applications/{app_id}/ats/recheck")
@@ -817,6 +831,24 @@ def get_settings(s: S) -> SettingsResponse:
 @router.put("/settings")
 def put_settings(s: S, body: SettingsPatch) -> SettingsResponse:
     return s.put_settings(body)
+
+
+@router.post("/email/unsubscribe", status_code=status.HTTP_204_NO_CONTENT)
+def email_unsubscribe(body: EmailOffIn, request: Request) -> Response:
+    """5 Dec: a new-jobs email's off switch, from the signed link (`email/links.py`). The web app names
+    the account the link carries, signed out; the token is what proves the link was ours for it. No
+    `Store` dependency: that would create an account for any name before the token was checked."""
+    account = request.state.account
+    if not email_links.verify(account, body.token):
+        raise ApiError(403, "BAD_EMAIL_LINK", "This link isn't valid. Turn the emails off in Settings instead.")
+    with transaction(account) as session:
+        try:
+            data = state.settings_data(session)
+        except ApiError:  # no settings, so no email to stop
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+        if data.get("emailDigest"):
+            state.save_settings_data(session, {**data, "emailDigest": False})
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/settings/test/{provider}")

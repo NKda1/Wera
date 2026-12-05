@@ -371,3 +371,7 @@ class ScoredJob(Job):
     # MATCH-12: moved in the order by what the person's decisions taught, and why. Absent when it
     # wasn't moved, or learned ranking is off.
     learned: Opt[LearnedRank] = None
+    # 4 Dec (M15): moved up a little because it is in one of the person's industries (its company's
+    # tag or its own text), and why: "In your industries: Legal". The order only, never `fit.total`;
+    # absent when it isn't in one, or they chose none (`services.persona.industry_rank`).
+    industry: Opt[LearnedRank] = None

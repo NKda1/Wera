@@ -9,7 +9,11 @@ import { hostedMode, supabaseConfig } from "./lib/server/env";
 // The only paths that need no session, besides the landing page (`/`, matched exactly below): the
 // sign-in page, the routes its forms post to, and the emailed links. Emailed links land on
 // /auth/confirm (1 Dec); /auth/callback stays for `?code=` sign-ins.
-const OPEN = ["/login", "/auth/confirm", "/auth/callback", "/auth/password", "/auth/reset", "/auth/resend"];
+// 4 Dec (M16): /email holds the images emails load (`public/email/logo.png`), fetched by mail clients
+// that have no session.
+// 5 Dec: /auth/magic (the sign-in link form); /email/off and /email/unsubscribe, the new-jobs email's
+// off switch, which a signed token authorises instead of a session.
+const OPEN = ["/login", "/auth/confirm", "/auth/callback", "/auth/password", "/auth/reset", "/auth/resend", "/auth/magic", "/email"];
 
 export async function proxy(request: NextRequest) {
   if (!hostedMode()) return NextResponse.next();
@@ -53,5 +57,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png).*)"],
 };

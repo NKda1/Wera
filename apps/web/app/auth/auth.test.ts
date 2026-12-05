@@ -17,6 +17,8 @@ vi.mock("@supabase/ssr", () => ({
 }));
 
 import { GET as confirm } from "./confirm/route";
+import { POST as changeEmail } from "./email/route";
+import { POST as magic } from "./magic/route";
 import { POST as password } from "./password/route";
 import { POST as reset } from "./reset/route";
 import { POST as resend } from "./resend/route";
@@ -348,6 +350,77 @@ describe("auth routes", () => {
       expect(updateUser).toHaveBeenCalledWith({ password: "long-enough-1" });
       expect(response.status).toBe(303);
       expect(where(response).href).toBe("https://wera.test/jobs?notice=password");
+    });
+  });
+
+  // 5 Dec: the sign-in link, the email change from Settings, and an invited person's first password.
+  describe("/auth/magic", () => {
+    it("asks for a sign-in link for an existing account, through /auth/confirm, on to next", async () => {
+      const signInWithOtp = vi.fn(async () => ({ data: {}, error: null }));
+      ssr.auth = { signInWithOtp };
+      const response = await magic(post("/auth/magic", { email: " Jane@Example.com ", next: "/review" }));
+      expect(signInWithOtp).toHaveBeenCalledWith({
+        email: "jane@example.com",
+        options: { shouldCreateUser: false, emailRedirectTo: "https://wera.test/auth/confirm?next=%2Freview" },
+      });
+      expect(response.status).toBe(303);
+      expect(where(response).search).toBe("?mode=link&error=sent-link");
+    });
+
+    it("answers an address with no account as sent, so the page doesn't say who is registered", async () => {
+      ssr.auth = { signInWithOtp: vi.fn(async () => ({ data: {}, error: authError("otp_disabled") })) };
+      expect(where(await magic(post("/auth/magic", { email: "nobody@example.com" }))).searchParams.get("error")).toBe("sent-link");
+    });
+
+    it("passes on a rate limit, and refuses a bad address without asking Supabase", async () => {
+      ssr.auth = { signInWithOtp: vi.fn(async () => ({ data: {}, error: authError("over_email_send_rate_limit") })) };
+      expect(where(await magic(post("/auth/magic", { email: "jane@example.com" }))).searchParams.get("error")).toBe("ratelimit");
+      const signInWithOtp = vi.fn();
+      ssr.auth = { signInWithOtp };
+      expect(where(await magic(post("/auth/magic", { email: "not-an-email" }))).searchParams.get("error")).toBe("invalid-email");
+      expect(signInWithOtp).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("/auth/email", () => {
+    const signedIn = (email: string) => vi.fn(async () => ({ data: { user: { email } }, error: null }));
+
+    it("asks Supabase to confirm the new address, coming back to Settings with a notice", async () => {
+      const updateUser = vi.fn(async () => ({ data: {}, error: null }));
+      ssr.auth = { getUser: signedIn("old@example.com"), updateUser };
+      const response = await changeEmail(post("/auth/email", { email: "New@Example.com" }, "sb=1"));
+      expect(updateUser).toHaveBeenCalledWith(
+        { email: "new@example.com" },
+        { emailRedirectTo: "https://wera.test/auth/confirm?next=%2Fsettings%3Fnotice%3Demail-changed" },
+      );
+      expect(response.status).toBe(303);
+      expect(where(response).href).toBe("https://wera.test/settings?notice=email-sent");
+    });
+
+    it("says when the address is already the sign-in email, or already has an account", async () => {
+      const updateUser = vi.fn(async () => ({ data: {}, error: authError("email_exists") }));
+      ssr.auth = { getUser: signedIn("jane@example.com"), updateUser };
+      expect(where(await changeEmail(post("/auth/email", { email: "jane@example.com" }))).search).toBe("?notice=email-same");
+      expect(updateUser).not.toHaveBeenCalled();
+      expect(where(await changeEmail(post("/auth/email", { email: "taken@example.com" }))).search).toBe("?notice=email-taken");
+    });
+
+    it("needs a session and a valid address", async () => {
+      const updateUser = vi.fn();
+      ssr.auth = { getUser: vi.fn(async () => ({ data: { user: null }, error: null })), updateUser };
+      expect(where(await changeEmail(post("/auth/email", { email: "new@example.com" }))).search).toBe("?notice=email-signin");
+      expect(where(await changeEmail(post("/auth/email", { email: "nope" }))).search).toBe("?notice=email-invalid");
+      expect(updateUser).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("an accepted invitation", () => {
+    it("sets the first password and goes on to onboarding, keeping the invitation on an error", async () => {
+      ssr.auth = { updateUser: vi.fn(async () => ({ data: {}, error: null })) };
+      const saved = await updatePassword(post("/auth/update-password", { password: "a-long-password", confirm: "a-long-password", invited: "1" }));
+      expect(where(saved).href).toBe("https://wera.test/onboarding");
+      const mismatch = await updatePassword(post("/auth/update-password", { password: "a-long-password", confirm: "other-password", invited: "1" }));
+      expect(where(mismatch).search).toBe("?invited=1&error=mismatch");
     });
   });
 });

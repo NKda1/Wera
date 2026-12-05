@@ -32,6 +32,7 @@ import { Menu } from "@/lib/ui/Menu";
 import { Pill } from "@/lib/ui/Pill";
 import { ScoreRing } from "@/lib/ui/ScoreRing";
 import { SubScoreBar } from "@/lib/ui/SubScoreBar";
+import { TranslateToggle } from "@/lib/ui/TranslateToggle";
 
 /** Where a posting date came from, which is what decides whether to trust it to the day. */
 const POSTED_SOURCE: Record<ScoredJob["postedPrecision"], string> = {
@@ -201,6 +202,8 @@ export function JobCard({
           {/* MATCH-12: why it sits where it does when the person's decisions moved it. The score
               ring is the fit and stays it; this explains only the order. */}
           {job.learned ? <p className="mt-1.5 text-small text-ink-2">{job.learned.reason}.</p> : null}
+          {/* 4 Dec (M15): moved up for being in one of the person's industries. Order only, like above. */}
+          {job.industry ? <p className="mt-1.5 text-small text-ink-2">{job.industry.reason}.</p> : null}
         </div>
 
         {/* One row on a phone, with tighter padding there: at the buttons' usual padding the three
@@ -335,11 +338,18 @@ function PostPanel({ job }: { job: ScoredJob }) {
         </button>
       </div>
       {view === "full" ? (
-        job.descriptionView ? (
-          <JobDescription view={job.descriptionView} />
-        ) : (
-          <Markdown source={job.descriptionMd ?? ""} />
-        )
+        // 4 Dec (M13): an ad in another language offers "Translate to <the person's language>".
+        <TranslateToggle jobId={job.id} language={job.language}>
+          {(translated) =>
+            translated ? (
+              <Markdown source={translated} />
+            ) : job.descriptionView ? (
+              <JobDescription view={job.descriptionView} />
+            ) : (
+              <Markdown source={job.descriptionMd ?? ""} />
+            )
+          }
+        </TranslateToggle>
       ) : busy ? (
         <p className="text-[14px] text-ink-2" role="status">
           Reading the post…

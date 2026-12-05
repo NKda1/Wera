@@ -7,6 +7,7 @@ import { api, ApiRequestError } from "@/lib/api";
 import { allowanceParts, formatAgo, formatDate, formatTime } from "@/lib/format";
 import { countryName } from "@/lib/regions";
 import { DEFAULT_WEIGHTS, normaliseWeights } from "@/lib/scoring";
+import { AD_LANGUAGES, isAdLanguage, type AdLanguage } from "@/lib/translate";
 import type { FitWeights, JobPreferences, JobsCleared, PersonaOptions, SecretStatus, SettingsResponse, SiteOption } from "@/lib/types";
 import { Button, ButtonLink } from "@/lib/ui/Button";
 import { Card, CardHeader } from "@/lib/ui/Card";
@@ -15,6 +16,7 @@ import { Dialog } from "@/lib/ui/Dialog";
 import { Checkbox, FieldError, Help, Input, Label, Select } from "@/lib/ui/Field";
 import { ThemeToggle } from "@/lib/ui/ThemeToggle";
 import { useToast } from "@/lib/ui/Toast";
+import { rememberLanguage } from "@/lib/ui/TranslateToggle";
 import { JobPreferencesForm } from "../onboarding/_components/JobPreferencesForm";
 import { fromPersona, questionErrors, summary, toPersona } from "../onboarding/_lib/persona";
 
@@ -40,7 +42,7 @@ type Schedule = { enabled: boolean; cron: string };
 
 type Draft = Pick<
   SettingsResponse,
-  "redactContact" | "weeklyBudgetUsd" | "cvPages" | "baseUrl" | "models" | "weights" | "scheduledIntake" | "learnedRanking" | "dailyScoreLimit"
+  "redactContact" | "weeklyBudgetUsd" | "cvPages" | "baseUrl" | "models" | "weights" | "scheduledIntake" | "learnedRanking" | "dailyScoreLimit" | "emailDigest" | "language"
 > & {
   senders: string[];
   searchSchedule: Schedule;
@@ -59,6 +61,8 @@ const toDraft = (s: SettingsResponse): Draft => ({
   scheduledIntake: s.scheduledIntake,
   learnedRanking: s.learnedRanking,
   dailyScoreLimit: s.dailyScoreLimit,
+  emailDigest: s.emailDigest,
+  language: s.language,
 });
 
 // Schedules a person can pick without knowing cron. Each is at least six hours apart, which the
@@ -106,6 +110,7 @@ export function SettingsScreen({
       const next = await api.putSettings({ ...rest, weeklyBudgetUsd: budget, inbox: { senders } });
       setSettings(next);
       setDraft(toDraft(next));
+      rememberLanguage(next.language); // 4 Dec (M13): the ads on this visit translate into it
       setBudgetText(next.weeklyBudgetUsd.toFixed(2));
       toast({ tone: "ok", message: "Settings saved." });
       router.refresh();
@@ -130,9 +135,17 @@ export function SettingsScreen({
           <CardHeader id="appearance-title" title="Appearance" description="Light, dark, or follow this device." action={<ThemeToggle />} />
         </Card>
         <JobPreferencesCard initial={persona} options={personaOptions} sites={sites} />
+        <AdLanguageCard value={draft.language} onChange={(v) => set("language", v)} />
         <KeysCard settings={settings} />
         <InboxCard settings={settings} senders={draft.senders} onSenders={(s) => set("senders", s)} onChecked={(at) => setSettings((s) => ({ ...s, inbox: { ...s.inbox, lastCheckedAt: at } }))} />
-        <ScheduleCard settings={settings} value={draft.searchSchedule} onChange={(v) => set("searchSchedule", v)} error={errors["searchSchedule.cron"]} />
+        <ScheduleCard
+          settings={settings}
+          value={draft.searchSchedule}
+          onChange={(v) => set("searchSchedule", v)}
+          error={errors["searchSchedule.cron"]}
+          digest={draft.emailDigest}
+          onDigest={(v) => set("emailDigest", v)}
+        />
         <DailyIntakeCard settings={settings} value={draft.scheduledIntake} onChange={(v) => set("scheduledIntake", v)} />
         <LearnedRankingCard value={draft.learnedRanking} onChange={(v) => set("learnedRanking", v)} />
         <DailyLimitCard settings={settings} value={draft.dailyScoreLimit} onChange={(v) => set("dailyScoreLimit", v)} />
@@ -268,7 +281,7 @@ export function SettingsScreen({
   );
 }
 
-/** Hosted (3 Dec): who is signed in, a way to change the password, and a way out on every screen
+/** Hosted (3 Dec): who is signed in, a way to change the password (and, 5 Dec, the email), and a way out on every screen
  *  size (the sidebar's sign-out is hidden below 1024 px). Both are plain links and forms: the
  *  password form is /reset-password, and signing out is a POST the server answers with a redirect. */
 function AccountCard({ email }: { email: string | null }) {
@@ -285,6 +298,17 @@ function AccountCard({ email }: { email: string | null }) {
           </Button>
         </form>
       </div>
+      {/* 5 Dec: a plain form to /auth/email, which asks Supabase to email a confirmation link. */}
+      <form action="/auth/email" method="post" className="mt-5 flex flex-col gap-2 border-t border-line pt-4 sm:flex-row sm:items-end">
+        <div className="flex-1">
+          <Label htmlFor="new-email">Change sign-in email</Label>
+          <Input id="new-email" name="email" type="email" autoComplete="email" required placeholder="new@example.com" />
+        </div>
+        <Button type="submit" variant="secondary">
+          Send confirmation link
+        </Button>
+      </form>
+      <p className="mt-2 text-small text-ink-2">The new-jobs email goes to whichever address you sign in with.</p>
     </Card>
   );
 }
@@ -705,6 +729,30 @@ function LearnedRankingCard({ value, onChange }: { value: boolean; onChange: (v:
 
 /** MATCH-05's 24-hour scoring ceiling, switchable for A/B testing (17 Nov). Off, the weekly
  *  budget is what stops spending — said here, so turning it off isn't read as "no limit". */
+/** 4 Dec (M13): the language job ads are translated into. An ad in another one shows "Translate";
+ *  the translation is made on that click and kept, and scoring keeps reading the original. */
+function AdLanguageCard({ value, onChange }: { value: AdLanguage; onChange: (v: AdLanguage) => void }) {
+  return (
+    <Card className="p-5 sm:p-6" aria-labelledby="ad-language-title">
+      <CardHeader
+        id="ad-language-title"
+        title="Language for job ads"
+        description="An ad written in another language offers to translate itself into this one. Scores, keywords and packs still read the ad as it was written."
+      />
+      <div className="mt-4 max-w-60">
+        <Label htmlFor="ad-language">Translate job ads into</Label>
+        <Select id="ad-language" value={value} onChange={(e) => isAdLanguage(e.target.value) && onChange(e.target.value)} className="text-[14px]">
+          {AD_LANGUAGES.map((l) => (
+            <option key={l.code} value={l.code}>
+              {l.label}
+            </option>
+          ))}
+        </Select>
+      </div>
+    </Card>
+  );
+}
+
 function DailyLimitCard({ settings, value, onChange }: { settings: SettingsResponse; value: boolean; onChange: (v: boolean) => void }) {
   return (
     <Card className="p-5 sm:p-6" aria-labelledby="daily-limit-title">
@@ -722,7 +770,21 @@ function DailyLimitCard({ settings, value, onChange }: { settings: SettingsRespo
 
 /** SCH-01's opt-in search: the Strategist plans, the Harvester reads the boards, on a schedule
  *  the person chose. Off until they turn it on, because it spends Firecrawl credits. */
-function ScheduleCard({ settings, value, onChange, error }: { settings: SettingsResponse; value: Schedule; onChange: (v: Schedule) => void; error?: string }) {
+function ScheduleCard({
+  settings,
+  value,
+  onChange,
+  error,
+  digest,
+  onDigest,
+}: {
+  settings: SettingsResponse;
+  value: Schedule;
+  onChange: (v: Schedule) => void;
+  error?: string;
+  digest: boolean;
+  onDigest: (v: boolean) => void;
+}) {
   const preset = SCHEDULE_PRESETS.find((p) => p.cron === value.cron);
   const [custom, setCustom] = useState(!preset);
   const saved = settings.searchSchedule;
@@ -790,6 +852,18 @@ function ScheduleCard({ settings, value, onChange, error }: { settings: Settings
           {credits ? ` ${credits} Firecrawl credits used this week; at the limit, runs stop paying and postings WERA can read for free are still read.` : ""}
         </p>
         <AllowanceLine schedule={saved} />
+        {/* 4 Dec (M16): the new-jobs email, sent by the agent after a scheduled search. Off by default. */}
+        <Checkbox
+          label="Email me the best new jobs after a scheduled search"
+          checked={digest && value.enabled}
+          disabled={!value.enabled}
+          onChange={(e) => onDigest(e.target.checked)}
+          description={
+            value.enabled
+              ? "Up to five of the new jobs that fit your CV best, sent to your sign-in email. Only when a search finds a good fit."
+              : "Turn on the scheduled search first: the email comes after one."
+          }
+        />
       </div>
     </Card>
   );

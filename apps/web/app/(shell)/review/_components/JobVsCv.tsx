@@ -5,9 +5,11 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { NOT_MEASURED, unmeasuredReason } from "@/lib/atsCoverage";
 import { foldCountryLists } from "@/lib/format";
+import { plainText } from "@/lib/translate";
 import type { AtsCompare, AtsReport } from "@/lib/types";
 import { Card } from "@/lib/ui/Card";
 import { cn } from "@/lib/ui/cn";
+import { useAdTranslation } from "@/lib/ui/TranslateToggle";
 import { backingNote, compareStats, explained, keywordLabel, markTitle, matchBand, segments, type Mark } from "./highlight";
 
 // The three marks, styled apart by fill *and* underline, so they read without colour too.
@@ -119,7 +121,7 @@ export function JobVsCv({ appId, ats }: { appId: string; ats: AtsReport }) {
       </Card>
 
       <div className="grid items-start gap-4 @4xl:grid-cols-2">
-        <Page title="Job ad" note={view.descriptionStatus === "full" ? undefined : "Only part of the post could be read, so some keywords may be missing from it."} text={view.jobText} view={view} side="job" />
+        <AdPage view={view} />
         <Page title="Your CV" note="What the CV file prints, as a parser reads it." text={view.cvText} view={view} side="cv" />
       </div>
     </div>
@@ -135,7 +137,31 @@ function Stat({ label, value }: { label: string; value: number }) {
   );
 }
 
-function Page({ title, note, text, view, side }: { title: string; note?: string; text: string; view: AtsCompare; side: "job" | "cv" }) {
+/** The ad side (4 Dec, M13): an ad in another language offers "Translate"; the translation shows as
+ *  plain text, without highlights — the keywords were found on the original. */
+function AdPage({ view }: { view: AtsCompare }) {
+  const { bar, translated } = useAdTranslation({ jobId: view.jobId, language: view.language });
+  const partial = view.descriptionStatus === "full" ? undefined : "Only part of the post could be read, so some keywords may be missing from it.";
+  return <Page title="Job ad" note={partial} text={view.jobText} view={view} side="job" bar={bar} translated={translated} />;
+}
+
+function Page({
+  title,
+  note,
+  text,
+  view,
+  side,
+  bar,
+  translated,
+}: {
+  title: string;
+  note?: string;
+  text: string;
+  view: AtsCompare;
+  side: "job" | "cv";
+  bar?: React.ReactNode;
+  translated?: string | null;
+}) {
   // 4 Dec (M10): a highlight's tooltip names its whole ask ("LLM platforms (any of: …)") and the
   // CV's word that backs it, which the segment's term alone can't.
   const byTerm = new Map(view.keywords.map((k) => [k.term, k]));
@@ -143,7 +169,13 @@ function Page({ title, note, text, view, side }: { title: string; note?: string;
     <Card className="min-w-0 p-5">
       <h2 className="text-[16px] font-bold">{title}</h2>
       {note ? <p className="mt-0.5 text-small text-ink-2">{note}</p> : null}
-      {text ? (
+      {bar ? <div className="mt-2">{bar}</div> : null}
+      {translated ? (
+        <>
+          <p className="text-small text-ink-2">Highlights are on the original.</p>
+          <p className="mt-3 text-[14px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{plainText(translated)}</p>
+        </>
+      ) : text ? (
         <p className="mt-3 text-[14px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
           {segments(text, view.keywords, side).map((s, i) =>
             s.mark ? (

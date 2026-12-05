@@ -453,8 +453,10 @@ export interface AtsCompare {
   coverage: number;
   cvText: string;
   descriptionStatus: "full" | "partial" | "missing";
+  jobId?: string;
   jobText: string;
   keywords: CompareKeyword[];
+  language?: string;
   potentialCoverage: number;
   stale: boolean;
 }
@@ -1148,6 +1150,7 @@ export interface ScoredJob {
   foundOn?: FoundOn;
   hiddenReason?: string;
   id: string;
+  industry?: LearnedRank;
   international?: InternationalPost;
   language: string;
   lastCheckedAt?: string;
@@ -1191,11 +1194,22 @@ export interface JobPreferences {
   countries: string[];
   dealBreakers: string[];
   employmentTypes: EmploymentType[];
-  family: RoleFamily | null;
+  families: RoleFamily[];
   industries: string[];
   relocate: boolean | null;
   remote: ("any" | "remote_only" | "no_remote") | null;
   seniority: Seniority[];
+}
+/**
+ * 4 Dec (M13): `POST /jobs/{id}/translate` — the ad in `to`, as Markdown. `from` is the language
+ * WERA read the ad as (`normalise.detect_language`); `cached` is True when the kept translation
+ * was served and no model was called.
+ */
+export interface JobTranslationOut {
+  cached: boolean;
+  from: string;
+  text: string;
+  to: "en" | "de" | "fr" | "es";
 }
 /**
  * SRCH-27: what "Clear jobs" removed — or, before it runs, what it would remove.
@@ -1568,7 +1582,9 @@ export interface Settings {
   cvPages: 1 | 2;
   dailyScoreLimit: boolean;
   demoMode: boolean;
+  emailDigest: boolean;
   inbox: InboxSettings;
+  language: "en" | "de" | "fr" | "es";
   learnedRanking: boolean;
   models: TierModels;
   redactContact: boolean;
@@ -1592,7 +1608,9 @@ export interface SettingsResponse {
   cvPages: 1 | 2;
   dailyScoreLimit: boolean;
   demoMode: boolean;
+  emailDigest: boolean;
   inbox: InboxSettings;
+  language: "en" | "de" | "fr" | "es";
   learnedRanking: boolean;
   llmLastCheckedAt?: string;
   llmProvider: string;

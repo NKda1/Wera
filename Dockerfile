@@ -2,6 +2,8 @@
 #
 # WERA as one image: the Next.js web app (public, :3000) and the Python agent (loopback, :8787),
 # started together by scripts/container-start.sh, as `pnpm dev` does on a laptop.
+# 4 Dec (M5): the agent is several processes in this one container — `wera prepare` once, then the
+# schedule (`wera scheduler`) and AGENT_WORKERS API workers (default 2) — before the web app.
 #
 #   docker build \
 #     --build-arg NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co \
@@ -104,6 +106,7 @@ ENV WERA_ROOT=/app \
     XDG_CACHE_HOME=/app/.cache \
     FASTEMBED_CACHE_PATH=/app/.cache/fastembed \
     HOME=/home/wera \
+    AGENT_WORKERS=2 \
     PATH=/app/services/agent/.venv/bin:$PATH
 
 WORKDIR /app

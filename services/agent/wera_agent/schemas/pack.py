@@ -310,6 +310,10 @@ class AtsCompare(Model):
     # Whether the ad is the full post. A partial description has fewer keywords to show.
     description_status: Literal["full", "partial", "missing"]
     stale: bool = False
+    # 4 Dec (M13): the job and the language its ad is written in, so the ad side can offer
+    # "Translate" (`POST /jobs/{id}/translate`). Set by the compare route.
+    job_id: Opt[str] = None
+    language: Opt[str] = None
 
 
 class WritingBullet(Model):

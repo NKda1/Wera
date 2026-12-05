@@ -25,6 +25,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     serve = sub.add_parser("serve", help="run the agent API (loopback only by default)")
     serve.add_argument("--reload", action="store_true")
+    serve.add_argument(
+        "--workers", type=int, default=None, help="API worker processes (default: AGENT_WORKERS, else 1; 1 with --reload)"
+    )
+    # 4 Dec (M5): the one-time start-up steps, and the schedule in a process of its own.
+    sub.add_parser("prepare", help="once before starting: migrate, seed, settle runs a dead process left running")
+    sub.add_parser("scheduler", help="run the schedule in its own process (with WERA_SCHEDULER=external on the API)")
     reset = sub.add_parser("reset", help="delete this mode's database and seed it again (PRIV-05)")
     reset.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     sub.add_parser("migrate", help="apply database migrations")
@@ -162,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd == "serve":
-        return _serve(args.reload)  # uvicorn builds the app, and `create_app` configures both
+        return _serve(args.reload, args.workers)  # uvicorn builds the app, and `create_app` configures both
 
     if args.cmd == "eval":
         # Before anything reads the settings: Logfire's environment is fixed when it is configured
@@ -202,6 +208,10 @@ def _dispatch(args: argparse.Namespace) -> int:
     """Run the chosen command. Split from `main` so every exit path gets the flush above."""
     if args.cmd == "reset":
         return _reset(args.yes)
+    if args.cmd == "prepare":
+        return _prepare()
+    if args.cmd == "scheduler":
+        return _scheduler()
     if args.cmd == "migrate":
         from .migrate import upgrade
 
@@ -1060,7 +1070,7 @@ def _eval(model: str | None, cv: Path | None, out: Path | None, only: list[str] 
     return 0
 
 
-def _serve(reload: bool) -> int:
+def _serve(reload: bool, workers: int | None = None) -> int:
     import uvicorn
 
     from .settings import get_settings
@@ -1069,9 +1079,48 @@ def _serve(reload: bool) -> int:
     if s.agent_token is None:
         print("AGENT_TOKEN isn't set. Start WERA with `pnpm dev`, which sets it for both processes.", file=sys.stderr)
         return 1
+    # 4 Dec (M5): several workers, so a page load doesn't queue behind a search. uvicorn can't reload
+    # and run workers at once, so `--reload` means one. Each worker runs `create_app` and its lifespan.
+    count = max(1, workers if workers is not None else s.agent_workers)
+    if reload and count > 1:
+        print(f"--reload runs one worker, not {count}.", file=sys.stderr)
+        count = 1
+    if count > 1 and not (s.wera_prepared and s.wera_scheduler.strip().lower() == "external"):
+        print(
+            "Several workers without `wera prepare` (WERA_PREPARED=1) and `wera scheduler` (WERA_SCHEDULER=external)"
+            " would each migrate, settle runs and run the schedule. Start WERA with `pnpm dev` or the container.",
+            file=sys.stderr,
+        )
+        return 1
     uvicorn.run(
-        "wera_agent.main:create_app", factory=True, host=s.agent_host, port=s.agent_port, reload=reload, log_level="warning"
+        "wera_agent.main:create_app",
+        factory=True,
+        host=s.agent_host,
+        port=s.agent_port,
+        reload=reload,
+        workers=count,
+        log_level="warning",
     )
+    return 0
+
+
+def _prepare() -> int:
+    """`wera prepare` (4 Dec, M5): migrate, seed, settle orphaned runs and secure the tables, once,
+    before the API workers and the scheduler start with WERA_PREPARED=1."""
+    from .main import prepare
+
+    settled = prepare()
+    print(f"Database is ready{f'; {settled} interrupted run(s) marked failed' if settled else ''}.")
+    return 0
+
+
+def _scheduler() -> int:
+    """`wera scheduler` (4 Dec, M5): the schedule alone, until stopped."""
+    import asyncio
+
+    from .api import scheduler
+
+    asyncio.run(scheduler.run_process())
     return 0
 
 

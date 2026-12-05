@@ -2,18 +2,28 @@
 
 The answers are the person's own, like where they search: a proposed profile takes its seniority,
 work mode and countries from them, and their deal-breakers join its exclusions, all in code. Only the
-family and level reach the model, as context for the titles it proposes (`profile.generate`).
+families, level, contract and industries reach the model, as context for the titles it proposes
+(`profile.generate`).
+
+4 Dec (M15): industries guide search and ranking. The model is told them, and `industry_rank` moves a
+job at a company in one of them, or whose text reads like one, a little up the order — never its
+score, and nothing is ever hidden for its industry.
 """
+
+import re
+from functools import lru_cache
+from typing import Any
 
 from sqlalchemy.orm import Session
 
 from ..clock import iso
-from ..config import industries
+from ..config import industries, industries_file
 from ..db.models import JobPreferencesRow
 from ..db.session import owned
 from ..domain.filters import LEVEL_ACCEPTS
 from ..domain.role_family import LABELS
 from ..errors import ApiError
+from ..schemas.learning import LearnedRank
 from ..schemas.persona import FamilyOption, IndustryOption, JobPreferences, PersonaOptions
 from ..schemas.profile import SearchProfile
 
@@ -82,21 +92,88 @@ def options() -> PersonaOptions:
 
 
 def prompt_text(prefs: JobPreferences | None) -> str:
-    """What `profile.generate` is told: the kind of role and level asked for, and nothing else.
+    """What `profile.generate` is told: the kinds of role, level, contract and industry asked for.
 
-    Pay, industries and countries stay out. The model proposes titles and skills; those answers are
-    applied in code or stored, and a figure in a prompt is one more thing it could repeat.
+    Pay and countries stay out. The model proposes titles and skills; those answers are applied in
+    code or stored, and a figure in a prompt is one more thing it could repeat. 4 Dec (M15): the
+    industries go in now (they were left out while nothing used them), so the titles it proposes
+    lean that way: "Legal" alongside a finance family reads as compliance or legal-finance roles.
     """
     if prefs is None:
         return "none"
     lines: list[str] = []
-    if prefs.family and prefs.family != "other":
-        lines.append(f"Role family: {LABELS[prefs.family]}")
+    if named := [LABELS[f] for f in prefs.families if f != "other"]:
+        lines.append("Role families: " + ", ".join(named))
     if prefs.seniority:
         lines.append("Levels: " + ", ".join(prefs.seniority))
     if prefs.employment_types:
         lines.append("Kinds of contract: " + ", ".join(EMPLOYMENT_LABELS[t] for t in prefs.employment_types))
+    labels = industries()
+    if named_industries := [labels[i] for i in prefs.industries if i in labels]:
+        lines.append("Industries: " + ", ".join(named_industries))
     return "\n".join(lines) or "none"
+
+
+# 4 Dec (M15): how far a job in the person's industries moves up, on the 0–10 order only. Small on
+# purpose: it breaks near-ties toward their industries and never lifts a weak match over a strong one.
+INDUSTRY_BOOST = 0.3
+# A description has to name an industry this many different ways to count; one word ("cloud",
+# "legal") turns up in almost any advert. A hit in the title or company name counts alone.
+DESCRIPTION_HITS = 2
+
+
+def _pattern(words: list[str]) -> re.Pattern[str] | None:
+    """Whole words or phrases, any case, a plural "s" allowed; longest first so a phrase wins."""
+    words = sorted({w.strip().lower() for w in words if w.strip()}, key=len, reverse=True)
+    if not words:
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(w) for w in words) + r")s?(?!\w)", re.IGNORECASE)
+
+
+@lru_cache
+def _matchers() -> tuple[dict[str, re.Pattern[str]], re.Pattern[str] | None]:
+    """Each industry's pattern, and the boilerplate taken out first (`ignore` in the file)."""
+    file = industries_file()
+    patterns = {i.id: p for i in file.industries if (p := _pattern(i.words)) is not None}
+    return patterns, _pattern(file.ignore)
+
+
+def _hits(pattern: re.Pattern[str], text: str) -> set[str]:
+    return {m.group(0).lower().rstrip("s") for m in pattern.finditer(text)}
+
+
+def text_industries(job: Any, chosen: list[str]) -> list[str]:
+    """Which of `chosen` a job's own text reads like: a word in its title or company name, or
+    `DESCRIPTION_HITS` different ones in its description, after benefits boilerplate is removed."""
+    patterns, ignore = _matchers()
+    head = f"{job.title} {job.company or ''}"
+    body = job.description_md or ""
+    if ignore is not None:
+        head, body = ignore.sub(" ", head), ignore.sub(" ", body)
+    out: list[str] = []
+    for industry in chosen:
+        p = patterns.get(industry)
+        if p is not None and (p.search(head) or len(_hits(p, body)) >= DESCRIPTION_HITS):
+            out.append(industry)
+    return out
+
+
+def industry_rank(job: Any, chosen: list[str], company: list[str] | None = None) -> LearnedRank | None:
+    """4 Dec (M15): the nudge for a job in the person's industries, and the reason shown, or None.
+
+    In one when its company is tagged with it (`company`, from `companies.industries_of_jobs`) or its
+    text reads like it (`text_industries`). The adjustment is for the order only, like MATCH-12's:
+    `fit.total` is never touched, and a job in none of them is neither moved down nor hidden.
+    """
+    if not chosen:
+        return None
+    tagged = set(company or ())
+    from_text = set(text_industries(job, [i for i in chosen if i not in tagged]))
+    matched = [i for i in chosen if i in tagged or i in from_text]
+    if not matched:
+        return None
+    labels = industries()
+    return LearnedRank(adjustment=INDUSTRY_BOOST, reason="In your industries: " + ", ".join(labels.get(i, i) for i in matched))
 
 
 def apply(proposed: SearchProfile, prefs: JobPreferences | None) -> SearchProfile:

@@ -15,6 +15,8 @@ The rules this module keeps:
   another's watches, and a board's own row is changed only by a fetch or a confirmed find.
 * **Industry is a label, never a filter.** `classify_pending` tags companies with a NACE section in one
   batched call; a tag the config doesn't list is dropped, and an untagged company is still watched.
+  4 Dec (M15): the tag stays a NACE letter (the column holds one); `industries_of_jobs` reads it as
+  the Job Type QA's industry ids through config/industries.yaml's mapping, for the ranking nudge.
 """
 
 from collections import Counter
@@ -22,11 +24,11 @@ from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..clock import iso, now_ms
-from ..config import Company, industries
+from ..config import Company, nace_industries, nace_sections
 from ..db.models import AccountWatchRow, CompanyRow
 from ..db.session import account_of
 from ..domain.role_family import OTHER, family_of
@@ -346,7 +348,7 @@ def classify_pending(session: Session, *, limit: int = CLASSIFY_BATCH) -> int:
     from ..llm.prompts import untrusted
     from ..schemas.llm_outputs import IndustryPickList
 
-    sections = industries()
+    sections = nace_sections()
     rows = session.scalars(
         select(CompanyRow)
         .where(CompanyRow.enabled.is_(True), CompanyRow.industry_code.is_(None))
@@ -374,3 +376,41 @@ def classify_pending(session: Session, *, limit: int = CLASSIFY_BATCH) -> int:
         tagged += 1
     session.flush()
     return tagged
+
+
+def industries_of_jobs(session: Session, jobs: Iterable[Any]) -> dict[str, list[str]]:
+    """4 Dec (M15): each job's company's industry ids, by job id, in one query whatever the count.
+
+    A job meets its company by its own ATS identity (vendor and board token, ATS-05's key) or, when
+    it has none, by the company's name, any case. The tag is a NACE letter; it becomes the Job Type
+    QA's ids through config/industries.yaml's mapping, so companies tagged before 4 Dec still match.
+    An untagged company, or a job with no company found, is simply missing from the answer.
+    """
+    jobs = list(jobs)
+    boards = {(j.ats.vendor, j.ats.board_token) for j in jobs if j.ats is not None}
+    names = {j.company.strip().casefold() for j in jobs if j.company and j.company.strip()}
+    if not boards and not names:
+        return {}
+    conditions = []
+    if boards:
+        conditions.append(and_(CompanyRow.vendor.in_({v for v, _ in boards}), CompanyRow.token.in_({t for _, t in boards})))
+    if names:
+        conditions.append(func.lower(CompanyRow.name).in_(names))
+    rows = session.execute(
+        select(CompanyRow.vendor, CompanyRow.token, CompanyRow.name, CompanyRow.industry_code).where(
+            CompanyRow.industry_code.is_not(None), or_(*conditions)
+        )
+    ).all()
+    mapping = nace_industries()
+    by_board = {(r.vendor, r.token): mapping.get(r.industry_code, []) for r in rows}
+    by_name: dict[str, list[str]] = {}
+    for r in rows:
+        by_name.setdefault(r.name.strip().casefold(), []).extend(mapping.get(r.industry_code, []))
+    out: dict[str, list[str]] = {}
+    for j in jobs:
+        found = by_board.get((j.ats.vendor, j.ats.board_token)) if j.ats is not None else None
+        if found is None:
+            found = by_name.get(j.company.strip().casefold()) if j.company else None
+        if found:
+            out[j.id] = list(dict.fromkeys(found))
+    return out

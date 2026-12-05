@@ -25,8 +25,9 @@ from .settings import get_settings
 from .tenancy import LOCAL, acting_for
 
 
-def ensure_database() -> None:
-    """Migrate to the latest schema and seed an empty database."""
+def ensure_database() -> int:
+    """Migrate to the latest schema, seed an empty database and settle orphaned runs. Returns how many
+    runs were settled."""
     from sqlalchemy.engine import make_url
     from sqlalchemy.exc import OperationalError
 
@@ -41,7 +42,7 @@ def ensure_database() -> None:
     with transaction() as session:
         if not is_seeded(session):
             seed(session, now_ms())
-    settle_orphaned_runs()
+    return settle_orphaned_runs()
 
 
 def settle_orphaned_runs() -> int:
@@ -72,6 +73,15 @@ def settle_orphaned_runs() -> int:
     if rows:
         logfire.warn("Settled {count} run(s) left running by the last process", count=len(rows))
     return len(rows)
+
+
+def prepare() -> int:
+    """`wera prepare` (4 Dec, M5): the start-up steps that must run once, not once per API worker —
+    migrate, seed an empty database, settle runs a dead process left `running`, secure the tables.
+    Returns how many runs were settled."""
+    settled = ensure_database()
+    asyncio.run(secure_database())
+    return settled
 
 
 async def secure_database() -> None:
@@ -127,19 +137,28 @@ async def lifespan(_app: FastAPI):
     # filtering a feed, encoding spans). Hundreds of hand-backs a pass made a 4–7 s freeze (14
     # Nov). Here rather than in `wera serve`, which with `--reload` isn't the serving process.
     sys.setswitchinterval(SWITCH_INTERVAL_S)
-    ensure_database()
-    await secure_database()
+    # 4 Dec (M5): `wera prepare` has already migrated, seeded, settled orphaned runs and secured the
+    # tables when WERA_PREPARED is set. With several workers each would otherwise do it again — and
+    # settling would mark the other workers' live runs as failed.
+    if not get_settings().wera_prepared:
+        ensure_database()
+        await secure_database()
     tasks.bind(asyncio.get_running_loop())
-    # REL-03: a thread that stopped mid-draft because the process went away is picked up here.
-    # One waiting at a gate is left alone — that one is waiting for a person, not for WERA.
-    from .graphs.application import resume_unfinished
+    # 4 Dec (M5): with the schedule in its own process (`wera scheduler`), the resume and the start-up
+    # sweep go with it (`scheduler._start_up_work`), so N workers don't resume each draft N times.
+    if not scheduler.external():
+        # REL-03: a thread that stopped mid-draft because the process went away is picked up here.
+        # One waiting at a gate is left alone — that one is waiting for a person, not for WERA.
+        from .graphs.application import resume_unfinished
 
-    resumed = await resume_unfinished()
-    if resumed:
-        logfire.info("Resumed {count} unfinished application thread(s) after restart", count=resumed)
-    # SCH-01: boards in the morning, the inbox through the day. Off in demo mode.
+        resumed = await resume_unfinished()
+        if resumed:
+            logfire.info("Resumed {count} unfinished application thread(s) after restart", count=resumed)
+    # SCH-01: boards in the morning, the inbox through the day. Off in demo mode, and not started
+    # here when it runs in its own process (M5).
     scheduler.start()
-    _sweep_if_due()
+    if not scheduler.external():
+        _sweep_if_due()
     # A.9: evidence for the next stall, if there is one. Live only — demo mode makes no slow calls.
     stop_watchdog = None if get_settings().wera_demo_mode else watchdog.start(asyncio.get_running_loop())
     yield

@@ -128,6 +128,12 @@ class Settings(Model):
     # 3 Dec: the Upskills page's AI summary switch. On, the summary is written whenever the report
     # moves (a search's scores, a new CV). Off by default: it's a model call nobody asked for.
     upskills_summary_auto: bool = False
+    # 4 Dec (M13): the language job ads are translated into, on request ("Translate"). The four WERA
+    # offers; an ad already in it shows no toggle.
+    language: Literal["en", "de", "fr", "es"] = "en"
+    # 4 Dec (M16): email the best new jobs after a scheduled search. Off unless turned on: an email
+    # nobody asked for is spam, whoever sends it.
+    email_digest: bool = False
 
 
 class SecretsStatus(Model):
@@ -196,3 +202,5 @@ class SettingsPatch(Model):
     daily_score_limit: Opt[bool] = None
     show_previews_outside_places: Opt[bool] = None
     upskills_summary_auto: Opt[bool] = None
+    language: Opt[Literal["en", "de", "fr", "es"]] = None
+    email_digest: Opt[bool] = None

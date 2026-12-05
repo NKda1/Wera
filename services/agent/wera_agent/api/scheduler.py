@@ -23,13 +23,23 @@ Two settings do the real work:
 
 Off in demo mode: a demo that quietly made network calls in the background would be a lie
 (DEMO-02).
+
+4 Dec (M5): **where it runs.** With `WERA_SCHEDULER=external` (set by `pnpm dev` and the container)
+the schedule lives in its own process, `wera scheduler` (`run_process`), and the API workers start
+none: with several workers, each would otherwise run every job once. A Settings change in a worker
+can't reach that process's jobs, so the process reads every account's settings once a minute
+(`reconcile`) and adds, moves or removes its jobs to match. `apply_*_schedule` are then no-ops in
+the workers. Unset — the tests, a single `wera serve` — the schedule stays in the API process and a
+save applies at once, as before.
 """
 
+import asyncio
 from typing import Any
 
 import logfire
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from ..settings import get_settings
 
@@ -62,6 +72,23 @@ ROLLUP_JOB = "provider-rollup"
 
 _scheduler: AsyncIOScheduler | None = None
 
+# 4 Dec (M5): the once-a-minute pass that matches each account's jobs to its settings.
+RECONCILE_JOB = "reconcile-accounts"
+RECONCILE_SECONDS = 60
+
+# 4 Dec (M5): true only in the `wera scheduler` process, which owns the schedule when it is external.
+_owner = False
+
+
+def external() -> bool:
+    """4 Dec (M5): whether the schedule runs in its own process (`WERA_SCHEDULER=external`)."""
+    return get_settings().wera_scheduler.strip().lower() == "external"
+
+
+def _elsewhere() -> bool:
+    """4 Dec (M5): this process is an API worker and the schedule belongs to `wera scheduler`."""
+    return external() and not _owner
+
 
 async def _run_channels(channels: list[str], *, key: str = "scheduledIntake", account: str | None = None) -> None:
     """One scheduled pass, for each account that switched it on (M2). Failures are swallowed
@@ -89,6 +116,24 @@ async def _run_channels(channels: list[str], *, key: str = "scheduledIntake", ac
                     await asyncio.to_thread(intake.run, channels, ids)
             except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
                 logfire.exception("Scheduled intake for {channels} failed for an account", channels=channels)
+                continue
+            if "board_search" in ids:
+                await asyncio.to_thread(_digest_after, one, ids["board_search"])
+
+
+def _digest_after(account: str, run_id: str) -> None:
+    """4 Dec (M16): the new-jobs email for a scheduled search, when the account asked for it
+    (`after_scheduled_search` decides, and marks the run so a retry never sends twice). Never raises:
+    an email that couldn't go is no reason for the scheduler to lose its job."""
+    from ..clock import now_ms
+    from ..db.session import transaction
+    from ..services.email_digest import after_scheduled_search
+
+    try:
+        with transaction(account) as session:
+            after_scheduled_search(session, account, run_id, now_ms())
+    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
+        logfire.exception("The new-jobs email failed for an account")
 
 
 # SCH-05: the jobs `scheduledIntake` turns on — off by default, every one of them.
@@ -153,15 +198,22 @@ def _add_intake_jobs(scheduler: AsyncIOScheduler) -> None:
 
 
 def apply_intake_schedule(enabled: bool) -> None:
-    """Add or remove the daily intake jobs to match the person's setting (SCH-05). At once."""
-    if _scheduler is None:
+    """Add or remove the daily intake jobs to match the person's setting (SCH-05). At once.
+
+    4 Dec (M5): a no-op in an API worker when the schedule runs in its own process — that process's
+    `reconcile` picks the change up within a minute."""
+    if _scheduler is None or _elsewhere():
         return
-    for job_id in INTAKE_JOBS:
-        if _scheduler.get_job(job_id) is not None:
-            _scheduler.remove_job(job_id)
-    if enabled:
-        _add_intake_jobs(_scheduler)
+    _set_intake_jobs(_scheduler, enabled)
     logfire.info("Daily intake (watchlist, inbox, open-job sweep) is {state}", state="on" if enabled else "off")
+
+
+def _set_intake_jobs(scheduler: AsyncIOScheduler, enabled: bool) -> None:
+    for job_id in INTAKE_JOBS:
+        if scheduler.get_job(job_id) is not None:
+            scheduler.remove_job(job_id)
+    if enabled:
+        _add_intake_jobs(scheduler)
 
 
 def stored_intake_enabled() -> bool:
@@ -202,25 +254,40 @@ async def _scheduled_search(account: str | None = None) -> None:
 
 def apply_search_schedule(schedule: dict[str, Any], *, account: str | None = None) -> None:
     """Add, move or remove one account's scheduled search to match its setting. Applies at once; a
-    no-op in demo mode, where nothing is scheduled at all. `account` defaults to the one in context."""
+    no-op in demo mode, where nothing is scheduled at all. `account` defaults to the one in context.
+
+    4 Dec (M5): also a no-op in an API worker when the schedule runs in its own process; its
+    `reconcile` moves the job within a minute."""
     from ..tenancy import current_user
 
-    if _scheduler is None:
+    if _scheduler is None or _elsewhere():
         return
-    account = account or current_user()
+    _set_search_job(_scheduler, account or current_user(), schedule)
+
+
+def _search_trigger(schedule: dict[str, Any]) -> CronTrigger | None:
+    """The trigger a saved schedule asks for, or None when it is off or isn't a schedule."""
+    if not schedule.get("enabled"):
+        return None
+    try:
+        return CronTrigger.from_crontab(str(schedule.get("cron") or ""))
+    except ValueError:
+        return None
+
+
+def _set_search_job(scheduler: AsyncIOScheduler, account: str, schedule: dict[str, Any]) -> None:
     job_id = search_job_id(account)
-    if _scheduler.get_job(job_id) is not None:
-        _scheduler.remove_job(job_id)
+    if scheduler.get_job(job_id) is not None:
+        scheduler.remove_job(job_id)
     if not schedule.get("enabled"):
         logfire.info("Scheduled search is off")
         return
     cron = str(schedule.get("cron") or "")
-    try:
-        trigger = CronTrigger.from_crontab(cron)
-    except ValueError:
+    trigger = _search_trigger(schedule)
+    if trigger is None:
         logfire.warn("Scheduled search not set: {cron!r} isn't a schedule", cron=cron)
         return
-    job = _scheduler.add_job(_scheduled_search, trigger, args=[account], id=job_id, replace_existing=True)
+    job = scheduler.add_job(_scheduled_search, trigger, args=[account], id=job_id, replace_existing=True)
     logfire.info("Scheduled search set: {cron}, next at {next}", cron=cron, next=str(getattr(job, "next_run_time", None)))
 
 
@@ -315,10 +382,15 @@ def _archive_due() -> bool:
 
 
 def start() -> AsyncIOScheduler | None:
-    """Starts the schedule, or doesn't, in demo mode. Idempotent."""
+    """Starts the schedule, or doesn't, in demo mode. Idempotent.
+
+    4 Dec (M5): nor in an API worker when `wera scheduler` runs it (`WERA_SCHEDULER=external`)."""
     global _scheduler
     if get_settings().wera_demo_mode:
         logfire.info("Demo mode: intake is not scheduled")
+        return None
+    if _elsewhere():
+        logfire.info("The schedule runs in its own process (`wera scheduler`)")
         return None
     if _scheduler is not None:
         return _scheduler
@@ -347,7 +419,7 @@ def start() -> AsyncIOScheduler | None:
         logfire.warn("Scheduled searches not set: the accounts can't be read yet")
         accounts = []
     for account in accounts:
-        apply_search_schedule(_stored_search_schedule(account), account=account)
+        _set_search_job(scheduler, account, _stored_search_schedule(account))
     if _archive_due():
         from datetime import datetime, timedelta
 
@@ -399,3 +471,138 @@ def describe() -> list[dict[str, Any]]:
     if _scheduler is None:
         return []
     return [{"id": job.id, "next": str(getattr(job, "next_run_time", None))} for job in _scheduler.get_jobs()]
+
+
+# ---- 4 Dec (M5): the schedule in its own process ------------------------------------------------
+
+
+def _accounts_settings() -> dict[str, dict[str, Any]]:
+    """Every account's saved settings, in one read. An account with no settings row is not scheduled,
+    as in `accounts.scheduled_for`."""
+    from sqlalchemy import select
+
+    from ..db.models import SettingsRow
+    from ..db.session import transaction
+    from ..tenancy import LOCAL
+
+    with transaction(LOCAL) as session:
+        rows = session.execute(select(SettingsRow.user_id, SettingsRow.data).execution_options(all_accounts=True))
+        return {user_id: dict(data or {}) for user_id, data in rows}
+
+
+def reconcile(
+    scheduler: AsyncIOScheduler | None = None, settings: dict[str, dict[str, Any]] | None = None
+) -> dict[str, list[str]]:
+    """Match the jobs to what every account has saved: add, move or remove each account's scheduled
+    search, and keep the daily intake jobs while any account has them on (4 Dec, M5).
+
+    Run once a minute by `wera scheduler`, because a Settings save lands in an API worker, which can't
+    reach this process's jobs. A job whose time hasn't changed is left exactly as it is: removing and
+    re-adding it would forget a run missed while the machine slept, which `misfire_grace_time` exists
+    to catch. Settings that can't be read change nothing. Returns what changed, by job id.
+    """
+    changes: dict[str, list[str]] = {"added": [], "moved": [], "removed": []}
+    scheduler = scheduler or _scheduler
+    if scheduler is None:
+        return changes
+    if settings is None:
+        try:
+            settings = _accounts_settings()
+        except Exception:  # noqa: BLE001 — a database blip leaves the schedule as it was
+            logfire.exception("Couldn't read the accounts' settings; the schedule is unchanged")
+            return changes
+
+    # The daily intake is one set of jobs for everyone: `_run_channels` and `_recheck` skip each
+    # account that didn't turn it on, so the jobs are wanted while any account has.
+    want_intake = any(bool(data.get("scheduledIntake")) for data in settings.values())
+    have = [job_id for job_id in INTAKE_JOBS if scheduler.get_job(job_id) is not None]
+    if want_intake and len(have) < len(INTAKE_JOBS):
+        _set_intake_jobs(scheduler, True)
+        changes["added"].extend(job_id for job_id in INTAKE_JOBS if job_id not in have)
+    elif not want_intake and have:
+        _set_intake_jobs(scheduler, False)
+        changes["removed"].extend(have)
+
+    wanted: dict[str, tuple[str, CronTrigger]] = {}
+    for account, data in settings.items():
+        trigger = _search_trigger(dict(data.get("searchSchedule") or {}))
+        if trigger is not None:
+            wanted[search_job_id(account)] = (account, trigger)
+    for job in scheduler.get_jobs():
+        if job.id.startswith(f"{SEARCH_JOB}:") and job.id not in wanted:
+            scheduler.remove_job(job.id)
+            changes["removed"].append(job.id)
+    for job_id, (account, trigger) in wanted.items():
+        job = scheduler.get_job(job_id)
+        if job is not None and str(job.trigger) == str(trigger):
+            continue
+        if job is not None:
+            scheduler.remove_job(job_id)
+        scheduler.add_job(_scheduled_search, trigger, args=[account], id=job_id, replace_existing=True)
+        changes["moved" if job is not None else "added"].append(job_id)
+
+    if any(changes.values()):
+        logfire.info("Schedule matched to the accounts' settings: {changes}", changes=changes)
+    return changes
+
+
+async def _reconcile_job() -> None:
+    """The minute's reconcile: the read off the event loop, the jobs changed on it."""
+    try:
+        settings = await asyncio.to_thread(_accounts_settings)
+    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
+        logfire.exception("Couldn't read the accounts' settings; the schedule is unchanged")
+        return
+    reconcile(settings=settings)
+
+
+def _start_up_work() -> None:
+    """What the API's lifespan did once per start and must not do once per worker: pick up drafts a
+    dead process left half-done (REL-03) and the open-job sweep if it is due (SRCH-13). Both in the
+    background, so the schedule is running while they go."""
+    from .. import tasks
+    from ..main import _sweep_if_due
+
+    async def resume() -> None:
+        from ..graphs.application import resume_unfinished
+
+        resumed = await resume_unfinished()
+        if resumed:
+            logfire.info("Resumed {count} unfinished application thread(s) after restart", count=resumed)
+
+    tasks.spawn(resume(), name="resume:startup")
+    _sweep_if_due()
+
+
+async def run_process(until: asyncio.Event | None = None) -> None:
+    """`wera scheduler`: the schedule, alone in its process, until SIGINT or SIGTERM (or `until`).
+
+    In demo mode nothing is scheduled, but the process stays up: `pnpm dev` and the container stop
+    all of WERA when any one process exits.
+    """
+    import contextlib
+    import signal
+
+    from .. import tasks
+
+    global _owner
+    loop = asyncio.get_running_loop()
+    tasks.bind(loop)
+    until = until or asyncio.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        # Not the main thread (a test), or Windows: then only `until` stops it.
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+            loop.add_signal_handler(sig, until.set)
+    _owner = True
+    try:
+        started = start()
+        if started is not None:
+            reconcile(started)
+            started.add_job(_reconcile_job, IntervalTrigger(seconds=RECONCILE_SECONDS), id=RECONCILE_JOB, replace_existing=True)
+            logfire.info("Scheduler process running; settings are matched every {seconds}s", seconds=RECONCILE_SECONDS)
+        _start_up_work()
+        await until.wait()
+    finally:
+        stop()
+        await tasks.adrain()
+        _owner = False

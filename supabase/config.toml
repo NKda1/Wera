@@ -1,0 +1,53 @@
+# 4 Dec (M16): WERA's auth emails, for the Supabase CLI (`supabase start` locally, `supabase config push`).
+#
+# The hosted project (Wera Flow) is set up in the dashboard — see supabase/templates/README.md. If you
+# ever run `supabase config push`, check every value here first: it overwrites the project's auth
+# settings with this file's, including the Site URL.
+#
+# The templates are rendered from services/agent/wera_agent/email/auth_templates.py; after changing a
+# line there, run `uv run --project services/agent python -m wera_agent.email.auth_templates`.
+
+project_id = "wera"
+
+[auth]
+# Where links in the auth emails point (`{{ .SiteURL }}`): the public web app, the same address as
+# WERA_PUBLIC_URL. The logo in every email is served from here too (`/email/logo.png`).
+site_url = "env(WERA_PUBLIC_URL)"
+additional_redirect_urls = ["env(WERA_PUBLIC_URL)/auth/confirm", "env(WERA_PUBLIC_URL)/auth/callback"]
+
+[auth.email]
+enable_signup = true
+enable_confirmations = true
+# An email change is confirmed from both the old and the new address.
+double_confirm_changes = true
+
+[auth.email.template.confirmation]
+subject = "Confirm your email for WERA"
+content_path = "./supabase/templates/confirm-signup.html"
+
+[auth.email.template.recovery]
+subject = "Reset your WERA password"
+content_path = "./supabase/templates/reset-password.html"
+
+[auth.email.template.magic_link]
+subject = "Your WERA sign-in link"
+content_path = "./supabase/templates/magic-link.html"
+
+[auth.email.template.email_change]
+subject = "Confirm your new email for WERA"
+content_path = "./supabase/templates/email-change.html"
+
+[auth.email.template.invite]
+subject = "You're invited to WERA"
+content_path = "./supabase/templates/invite.html"
+
+# Resend as Supabase's custom SMTP. Uncomment, and set the sender to an address on the verified mail
+# subdomain. The password is the Resend API key, read from the environment, never written here.
+# [auth.email.smtp]
+# enabled = true
+# host = "smtp.resend.com"
+# port = 465
+# user = "resend"
+# pass = "env(RESEND_API_KEY)"
+# admin_email = "no-reply@mail.example.com"
+# sender_name = "WERA"

@@ -46,7 +46,9 @@ def ensure_account(session: Session, account: str, *, email: str | None = None) 
     # The configured admins are admins: the claim is made by the sign-in, which verified the address.
     if email and email.lower() in admin_emails() and not row.is_admin:
         row.is_admin = True
-    if email and row.email is None:
+    # The sign-in's address, kept current (5 Dec): an email change confirmed in Supabase arrives here as
+    # the new address, and the new-jobs email goes to `users.email`.
+    if email and row.email != email:
         row.email = email
     return row
 
@@ -119,5 +121,3 @@ def is_admin(session: Session) -> bool:
     """Whether the session's account may do what only an admin may (clearing jobs)."""
     row: Any = session.get(UserRow, account_of(session))
     return bool(row is not None and row.is_admin)
-
-

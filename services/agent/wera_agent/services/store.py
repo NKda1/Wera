@@ -77,6 +77,7 @@ from ..schemas.api import (
     DocumentPatchIn,
     FoundCounts,
     JobsCleared,
+    JobTranslationOut,
     NavCounts,
     PlaceOption,
     PreviewCutoffs,
@@ -226,6 +227,10 @@ def current_view(job: Job) -> Job:
         view, key = job.description_view, description.source_key(job.description_md, title=job.title, company=job.company)
         if view is None or view.version != description.VERSION or view.of != key:
             job.description_view = description.describe(job.description_md, title=job.title, company=job.company)
+    # 4 Dec (M13): the ad's language read again, so a job saved under the old marker-word check (or
+    # whose ad was pasted in since) offers "Translate" as it should. Pure Python on the ad's first
+    # few thousand characters, no query, so it is cheap on every read.
+    job.language = normalise.detect_language(job.description_md)
     if job.summary is not None:
         from ..nodes import fit
 
@@ -1197,9 +1202,24 @@ class Store:
             if learned.words or learned.pay_floor:
                 for j in items:
                     j.learned = learning.adjust(j, learned)
+        # 4 Dec (M15): a job in one of the person's industries (Job Type QA) moves up a little, with
+        # its reason, on the order only — never `fit.total`, and no job is hidden for its industry.
+        # The companies' tags in one query for the whole list, never one per job.
+        from . import companies, persona
+
+        prefs = persona.load(self.s)
+        if prefs is not None and prefs.industries and items:
+            tagged = companies.industries_of_jobs(self.s, items)
+            for j in items:
+                j.industry = persona.industry_rank(j, prefs.industries, tagged.get(j.id))
         if sort != "date":
             # Stable: ties stay newest-first.
-            items.sort(key=lambda j: j.fit.total + (j.learned.adjustment if j.learned else 0), reverse=True)
+            items.sort(
+                key=lambda j: (
+                    j.fit.total + (j.learned.adjustment if j.learned else 0) + (j.industry.adjustment if j.industry else 0)
+                ),
+                reverse=True,
+            )
         loc = location.lower() if location else None
         return [
             j
@@ -3520,6 +3540,79 @@ class Store:
             )
             save_job(self.s, job)
         return self.get_job(job_id)
+
+    # 4 Dec (M13): the languages a job ad can be translated into (`Settings.language`), by name as
+    # the prompt asks for them.
+    TRANSLATE_TO = {"en": "English", "de": "German", "fr": "French", "es": "Spanish"}
+    # A longer ad's translation needs more room than the task's ceiling: about a token for every two
+    # characters of the ad, up to this. Only the tokens used are billed.
+    TRANSLATE_MAX_TOKENS = 8000
+
+    @staticmethod
+    def _translation_key(job_id: str, to: str, job_hash: str = "") -> str:
+        """`translation:{job id}:{to}:{8 of the job's hash}` — under `kv`'s 64 characters, so a job
+        id too long for it goes in hashed. Without a hash, the prefix of every one for (job, to)."""
+        import hashlib
+
+        jid = job_id if len(job_id) <= 36 else hashlib.sha256(job_id.encode()).hexdigest()[:16]
+        return f"translation:{jid}:{to}:{job_hash[:8]}"
+
+    def translate_job(self, job_id: str, to: str | None = None) -> JobTranslationOut:
+        """`job.translate`, on click (4 Dec, M13): the ad in `to` (the person's language when not
+        given), as Markdown. One fast-tier call, kept in `kv` under the job's hash, so a second click
+        is free and a changed post is translated afresh. Scoring, keywords and packs keep reading
+        the original; nothing on the job changes but its `language`, read again from the ad.
+
+        409 `SAME_LANGUAGE` when the ad is already in `to`; 422 `NO_DESCRIPTION` when there is no ad.
+        """
+        from sqlalchemy import delete
+
+        from ..nodes import fit
+        from ..schemas.llm_outputs import JobTranslation
+
+        self.settle()
+        target = to or self._settings().get("language") or "en"
+        if target not in self.TRANSLATE_TO:
+            raise ApiError(422, "BAD_LANGUAGE", "WERA translates job ads into English, German, French or Spanish.")
+        row = self._job_row(job_id)
+        job = self._job(row)  # `current_view` reads the ad's language again
+        if not job.description_md:
+            raise ApiError(422, "NO_DESCRIPTION", "This job has no description to translate. Paste the post in to get one.")
+        if row.data.get("language") != job.language:  # the backfill, kept
+            row.data = {**row.data, "language": job.language}
+        if job.language == target:
+            raise ApiError(409, "SAME_LANGUAGE", f"This ad is already in {self.TRANSLATE_TO[target]}.")
+        key = self._translation_key(job.id, target, fit.job_hash(job))
+        kept = get_kv(self.s, key)
+        if isinstance(kept, dict) and kept.get("text"):
+            return JobTranslationOut(text=kept["text"], from_=job.language, to=target, cached=True)
+        self._assert_budget()
+        source = job.description_md
+        ceiling = max(wera().task("job.translate").max_tokens, min(self.TRANSLATE_MAX_TOKENS, len(source) // 2))
+        out = structured(
+            self.s,
+            "job.translate",
+            JobTranslation,
+            {"ad": untrusted("job ad", source), "language": self.TRANSLATE_TO[target]},
+            context={"source": source, "to": target},
+            max_tokens=ceiling,
+        )
+        # A post that changed leaves its old translations behind; only the current one is kept.
+        prefix = self._translation_key(job.id, target)
+        self.s.execute(delete(KvRow).where(KvRow.user_id == account_of(self.s), KvRow.key.like(f"{prefix}%"), KvRow.key != key))
+        set_kv(
+            self.s,
+            key,
+            {
+                "text": out.text,
+                "from": job.language,
+                "to": target,
+                "model": self._settings()["models"]["fast"],
+                "createdAt": iso(self.now),
+            },
+        )
+        self.s.flush()
+        return JobTranslationOut(text=out.text, from_=job.language, to=target, cached=False)
 
     def reformat_saved(self) -> tuple[int, int]:
         """Stores every saved job's description view under the current formatter. Returns how

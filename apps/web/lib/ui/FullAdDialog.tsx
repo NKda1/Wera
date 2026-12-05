@@ -3,10 +3,12 @@
 import { useId, useState } from "react";
 import { api, ApiRequestError } from "../api";
 import { pasteProblem } from "../fullAd";
+import { plainText } from "../translate";
 import type { ScoredJob } from "../types";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { Help, Label, Textarea } from "./Field";
+import { TranslateToggle } from "./TranslateToggle";
 
 /** 23 Nov (MATCH-04): the full ad for a job WERA has only a summary of.
  *
@@ -23,7 +25,8 @@ export function FullAdDialog({
 }: {
   open: boolean;
   mode: "approve" | "redraft";
-  job: { id: string; title: string; company: string };
+  /** `language` (4 Dec, M13): the ad's, so a summary in another language offers "Translate". */
+  job: { id: string; title: string; company: string; language?: string };
   summary?: string | null;
   onClose: () => void;
   onDone: (job: ScoredJob, how: "pasted" | "anyway") => void;
@@ -81,7 +84,15 @@ export function FullAdDialog({
       {mode === "approve" && summary ? (
         <figure className="mb-4">
           <figcaption className="text-small font-semibold text-ink-2">What WERA has ({summary.length} characters)</figcaption>
-          <blockquote className="mt-1 border-l-2 border-line pl-3 text-[14px] text-ink-2">{summary}</blockquote>
+          <div className="mt-1">
+            <TranslateToggle jobId={job.id} language={job.language}>
+              {(translated) => (
+                <blockquote className={`border-l-2 border-line pl-3 text-[14px] text-ink-2${translated ? " whitespace-pre-wrap" : ""}`}>
+                  {translated ? plainText(translated) : summary}
+                </blockquote>
+              )}
+            </TranslateToggle>
+          </div>
         </figure>
       ) : null}
       <Label htmlFor={boxId}>The full ad</Label>

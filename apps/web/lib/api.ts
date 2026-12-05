@@ -20,6 +20,7 @@ import type {
   IntakeRun,
   JobPreferences,
   JobsCleared,
+  JobTranslationOut,
   MasterCV,
   MasterCvPreview,
   PreviewRead,
@@ -119,6 +120,9 @@ export const api = {
   markSeen: (jobId: string) => call<{ seen: boolean }>(`/api/jobs/${encodeURIComponent(jobId)}/seen`, { method: "POST", body: {} }),
   /** The post in a minute's reading. The first click is one fast-tier model call; the summary is kept until the post changes. */
   summariseJob: (jobId: string) => call<ScoredJob>(`/api/jobs/${encodeURIComponent(jobId)}/summary`, { method: "POST", body: {} }),
+  /** 4 Dec (M13): the job's ad in `to` — one fast-tier call on the first click, then kept until the post changes. */
+  translateJob: (jobId: string, to: JobTranslationOut["to"]) =>
+    call<JobTranslationOut>(`/api/jobs/${encodeURIComponent(jobId)}/translate?to=${to}`, { method: "POST", body: {} }),
   markAllSeen: () => call<{ marked: number }>("/api/jobs/seen", { method: "POST", body: {} }),
   /** 21 Nov: a preview read in full — its employer's ad found and read, else its summary — and
    *  scored. Counts towards the day's scoring limit; can take a few seconds. */

@@ -161,6 +161,21 @@
       "title": "DocumentPatchIn",
       "type": "object"
     },
+    "EmailOffIn": {
+      "description": "5 Dec: the signed token from a new-jobs email's \"Turn these emails off\" link (`email/links.py`).",
+      "properties": {
+        "token": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "title": "EmailOffIn",
+      "type": "object"
+    },
     "ImportTextIn": {
       "properties": {
         "text": {
@@ -312,8 +327,20 @@
         "dailyScoreLimit": {
           "type": "boolean"
         },
+        "emailDigest": {
+          "type": "boolean"
+        },
         "inbox": {
           "$ref": "#/$defs/InboxPatch"
+        },
+        "language": {
+          "enum": [
+            "en",
+            "de",
+            "fr",
+            "es"
+          ],
+          "type": "string"
         },
         "learnedRanking": {
           "type": "boolean"

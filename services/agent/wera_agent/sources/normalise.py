@@ -25,13 +25,47 @@ from ..sources.ats_feeds import FeedJob
 if TYPE_CHECKING:
     from .feeds import Lead
 
-# Enough to tell a European job ad from an English one without a language model.
-NON_ENGLISH = {
-    "de": ("und", "wir suchen", "aufgaben", "kenntnisse", "mitarbeiter"),
-    "fr": ("et", "nous recherchons", "vous serez", "compétences", "poste"),
-    "nl": ("en", "wij zoeken", "ervaring", "jij", "functie"),
-    "es": ("y", "buscamos", "experiencia", "puesto", "requisitos"),
+
+def _wordset(words: str) -> frozenset[str]:
+    return frozenset(words.split())
+
+
+# 4 Dec (M13): the commonest short words of each language a European job ad comes in, plus a few
+# words every ad in it uses. `detect_language` counts what share of an ad's words are each list's:
+# a German ad is a third "der, die, und, wir, für…", an English one a third "the, and, to, you…".
+# Some words sit on two lists ("la", "de", "en"); the words only one language uses decide.
+STOPWORDS: dict[str, frozenset[str]] = {
+    "en": _wordset(
+        "the and of to a in is you for with our we will are on be as your this that or an at by from have "
+        "who it about can all which their they us has into would should what more within across"
+    ),
+    "de": _wordset(
+        "der die das und ist mit für wir sie ein eine einen einem einer zu von auf den dem des im sich bei als "
+        "oder auch nicht werden wird du dein deine deinen ihr ihre ihren unser unsere unseren uns über sowie "
+        "nach aus zur zum durch haben bist hast sind bieten suchen kenntnisse aufgaben erfahrung mitarbeiter"
+    ),
+    "fr": _wordset(
+        "le la les des du et est une un pour dans avec sur au aux vous nous votre vos notre nos qui que par ce "
+        "cette ses son sont être avez êtes ou plus poste expérience équipe compétences profil missions"
+    ),
+    "es": _wordset(
+        "el la los las del y es una un para con por que se su sus al como nuestro nuestra nuestros tu tus te "
+        "ofrecemos buscamos experiencia equipo puesto requisitos conocimientos más será serás"
+    ),
+    "nl": _wordset(
+        "de het een en van is met voor op je jij wij we zijn ons onze jouw bij als aan naar die dat er ook "
+        "om tot uit hebt heb werken ervaring functie vacature"
+    ),
+    "it": _wordset(
+        "il lo la gli le di del della e è un una per con che su sono nostro nostra ti tuo tua ai al dei delle "
+        "nel nella esperienza ruolo cerchiamo offriamo competenze"
+    ),
 }
+# Read from the ad's start: a few hundred words decide it, and a long ad costs no more to place.
+_LANGUAGE_SAMPLE = 4000
+_TAGS = re.compile(r"<[^>]+>")
+_URLS = re.compile(r"\(?\bhttps?://\S+|\bwww\.\S+", re.I)
+_WORDS = re.compile(r"[^\W\d_]+")
 
 SENIORITY = (
     ("intern", ("intern", "internship", "placement", "industrial year")),
@@ -101,13 +135,28 @@ def parse_salary(text: str | None) -> Salary | None:
 
 
 def detect_language(text: str | None) -> str:
-    """Which language the ad is written in, well enough to skip one WERA can't read."""
-    body = (text or "").lower()
-    if len(body) < 80:
+    """Which language the ad is written in: "en", "de", "fr", "es", "nl" or "it" (4 Dec, M13).
+
+    The share of the ad's words that are each language's commonest (`STOPWORDS`), after tags, URLs
+    and Markdown marks are taken out. Another language wins only when its words are a real part of
+    the ad (at least 15%, and at least 2 of them in a short ad or 3 in a longer one) and clearly
+    outnumber the English ones — so an English ad with a German footer, a title of product names or
+    a snippet too short to tell all stay "en". Pure Python, and cheap enough to run on every read.
+    """
+    body = html.unescape(_TAGS.sub(" ", (text or "")[:_LANGUAGE_SAMPLE]))
+    words = _WORDS.findall(_URLS.sub(" ", body).lower())
+    if len(words) < 4:
         return "en"
-    scores = {code: sum(1 for w in words if f" {w} " in body) for code, words in NON_ENGLISH.items()}
-    best = max(scores, key=lambda c: scores[c]) if scores else "en"
-    return best if scores.get(best, 0) >= 3 else "en"
+    counts = {code: sum(1 for w in words if w in common) for code, common in STOPWORDS.items()}
+    # Ties go to English, then to the order above: "unsure" is English.
+    best = max(counts, key=lambda c: counts[c])
+    if best == "en":
+        return "en"
+    hits = counts[best]
+    enough = 2 if len(words) < 12 else 3
+    if hits < enough or hits / len(words) < 0.15 or hits < 1.3 * counts["en"]:
+        return "en"
+    return best
 
 
 _RELATIVE = re.compile(r"(\d+)\+?\s*(minute|min|hour|hr|day|week|month)s?\s*ago", re.I)

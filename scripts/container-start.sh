@@ -2,10 +2,14 @@
 # The container's entrypoint: what `pnpm dev` (scripts/dev.mjs) does, for one production image.
 #
 #   1. One random AGENT_TOKEN for both processes, unless the environment already sets one.
-#   2. The agent (`wera serve`) on loopback only, 127.0.0.1:8787. It migrates the database on start.
-#   3. Wait for the agent's GET /healthz, then the web app (`node server.js`) on 0.0.0.0:3000,
+#   2. `wera prepare`, once: migrate, seed, settle runs a dead process left running (4 Dec, M5).
+#   3. The schedule in its own process (`wera scheduler`), so only one process runs the jobs.
+#   4. The agent (`wera serve`) on loopback only, 127.0.0.1:8787, with AGENT_WORKERS worker processes
+#      (default 2), so a page load doesn't queue behind a search. Both 3 and 4 run with
+#      WERA_PREPARED=1 and WERA_SCHEDULER=external: no worker redoes step 2 or starts a scheduler.
+#   5. Wait for the agent's GET /healthz, then the web app (`node server.js`) on 0.0.0.0:3000,
 #      the only port the container publishes.
-#   4. ngrok in front of the web app, only when NGROK_AUTHTOKEN and NGROK_DOMAIN are both set.
+#   6. ngrok in front of the web app, only when NGROK_AUTHTOKEN and NGROK_DOMAIN are both set.
 #
 # Each process gets only the environment it needs: provider keys stay with the agent (SEC-04), the
 # web app gets the agent's address and token plus the browser-safe settings, ngrok gets its token.
@@ -18,7 +22,7 @@ APP_DIR="${WERA_ROOT:-/app}"
 AGENT_PORT="${AGENT_PORT:-8787}"
 WEB_PORT="${PORT:-3000}"
 AGENT_BIN="${APP_DIR}/services/agent/.venv/bin"
-AGENT_START_TIMEOUT="${AGENT_START_TIMEOUT:-60}"   # seconds; the first start migrates the database
+AGENT_START_TIMEOUT="${AGENT_START_TIMEOUT:-60}"   # seconds; workers load the app before /healthz answers
 STOP_TIMEOUT="${STOP_TIMEOUT:-25}"                 # seconds each process gets to stop on SIGTERM
 
 log() { printf '[wera] %s\n' "$*" >&2; }
@@ -31,6 +35,10 @@ export AGENT_HOST=127.0.0.1
 export AGENT_PORT
 export AGENT_URL="http://127.0.0.1:${AGENT_PORT}"
 export WERA_ROOT="${APP_DIR}"
+# 4 Dec (M5): see steps 2–4 above.
+export AGENT_WORKERS="${AGENT_WORKERS:-2}"
+export WERA_PREPARED=1
+export WERA_SCHEDULER=external
 
 pids=()
 names=()
@@ -59,19 +67,34 @@ on_signal() {
 }
 trap on_signal TERM INT
 
-# --- Agent: loopback only. NGROK_AUTHTOKEN is not its business. -----------------------------------
-log "Starting the agent on 127.0.0.1:${AGENT_PORT}."
-(cd "${APP_DIR}" && exec env -u NGROK_AUTHTOKEN "${AGENT_BIN}/wera" serve) &
+# --- Prepare (4 Dec, M5): the one-time start-up steps, before anything serves. ---------------------
+log "Preparing the database."
+if ! (cd "${APP_DIR}" && env -u NGROK_AUTHTOKEN "${AGENT_BIN}/wera" prepare); then
+  log "\`wera prepare\` failed; WERA didn't start."
+  exit 1
+fi
+
+# --- Scheduler (4 Dec, M5): the schedule's own process, same environment as the agent. -------------
+log "Starting the scheduler."
+(cd "${APP_DIR}" && exec env -u NGROK_AUTHTOKEN "${AGENT_BIN}/wera" scheduler) &
 pids+=("$!")
+names+=("sched")
+
+# --- Agent: loopback only. NGROK_AUTHTOKEN is not its business. -----------------------------------
+log "Starting the agent on 127.0.0.1:${AGENT_PORT} with ${AGENT_WORKERS} worker(s)."
+(cd "${APP_DIR}" && exec env -u NGROK_AUTHTOKEN "${AGENT_BIN}/wera" serve) &
+agent_pid=$!
+pids+=("${agent_pid}")
 names+=("agent")
 
 waited=0
 until "${AGENT_BIN}/python" -c "import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=2)" \
   "${AGENT_URL}/healthz" >/dev/null 2>&1; do
-  if ! kill -0 "${pids[0]}" 2>/dev/null; then
+  if ! kill -0 "${agent_pid}" 2>/dev/null; then
     status=0
-    wait "${pids[0]}" || status=$?
+    wait "${agent_pid}" || status=$?
     log "The agent exited during start-up (status ${status})."
+    stop_all
     exit $((status == 0 ? 1 : status))
   fi
   if ((waited >= AGENT_START_TIMEOUT)); then

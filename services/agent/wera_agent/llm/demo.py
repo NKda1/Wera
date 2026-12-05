@@ -702,6 +702,15 @@ def _demo_summary(context: dict[str, object]) -> dict[str, object]:
     }
 
 
+def _demo_translation(context: dict[str, object]) -> dict[str, str]:
+    """`job.translate` (4 Dec, M13), deterministically: the ad as it is, each paragraph tagged with the
+    language asked for ("[EN] …"), so the screen shows that a translation came back. The words and
+    numbers are the ad's own, so it passes the checks a real translation is held to."""
+    source = str(context.get("source") or "")
+    tag = f"[{str(context.get('to') or 'en').upper()}] "
+    return {"text": "\n\n".join(tag + p.strip() for p in re.split(r"\n\s*\n", source) if p.strip())}
+
+
 def _demo_analysis(post: str) -> dict:
     """`job.analyse`, deterministically: real sentences from the post, or null.
 
@@ -987,6 +996,8 @@ def respond(task: str, variables: dict, context: dict | None, demo_input: PackIn
         return _demo_analysis(str((context or {}).get("post") or ""))
     if task == "job.summary":
         return _demo_summary(context or {})
+    if task == "job.translate":
+        return _demo_translation(context or {})
     if task == "company.brief":
         return _demo_brief(context or {})
     if task == "cv.profile":

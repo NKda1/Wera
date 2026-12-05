@@ -128,6 +128,47 @@ class TestScheduledRun:
         # Must not raise: the schedule has to survive a bad morning.
         asyncio.run(scheduler._run_channels(["board_search"]))
 
+    def test_a_scheduled_search_offers_its_run_to_the_new_jobs_email(self, client, live, monkeypatch):
+        """4 Dec (M16): after the search, once, with the run that found the jobs; the digest itself
+        decides whether anything is sent (`after_scheduled_search`)."""
+        import asyncio
+
+        from wera_agent.db.session import transaction
+        from wera_agent.services.store import Store
+
+        with transaction() as session:
+            store = Store(session)
+            store._save_settings({**store._settings(), "scheduledIntake": True})
+        offered: list[tuple[str, str]] = []
+        monkeypatch.setattr("wera_agent.graphs.intake.run", lambda _channels, _ids: None)
+        monkeypatch.setattr(
+            "wera_agent.services.email_digest.after_scheduled_search",
+            lambda _session, account, run_id, _now: offered.append((account, run_id)) or False,
+        )
+        asyncio.run(scheduler._run_channels(["board_search"]))
+        assert len(offered) == 1 and offered[0][1]
+
+    def test_a_failed_search_sends_no_email(self, client, live, monkeypatch):
+        import asyncio
+
+        from wera_agent.db.session import transaction
+        from wera_agent.services.store import Store
+
+        with transaction() as session:
+            store = Store(session)
+            store._save_settings({**store._settings(), "scheduledIntake": True})
+
+        def boom(_channels, _ids):
+            raise RuntimeError("firecrawl down")
+
+        offered: list[str] = []
+        monkeypatch.setattr("wera_agent.graphs.intake.run", boom)
+        monkeypatch.setattr(
+            "wera_agent.services.email_digest.after_scheduled_search", lambda *_a: offered.append("sent") or False
+        )
+        asyncio.run(scheduler._run_channels(["board_search"]))
+        assert offered == []
+
     def test_a_scheduled_run_is_not_refused_by_a_spent_budget(self, client, live, monkeypatch):
         """A person's click is refused when the budget is gone (COST-01); tomorrow's scheduled
         run still needs to create its rows, so the refusal is recorded on the run instead."""
@@ -266,3 +307,123 @@ class TestEachAccountsSearch:
         scheduler.apply_search_schedule({"enabled": False, "cron": "30 18 * * *"}, account="ben")
         assert pending.get_job(scheduler.search_job_id("ben")) is None
         assert pending.get_job(scheduler.search_job_id("ana")) is not None
+
+
+def _search(cron: str, *, enabled: bool = True) -> dict:
+    return {"searchSchedule": {"enabled": enabled, "cron": cron}}
+
+
+class TestTheReconcile:
+    """4 Dec (M5): `wera scheduler` matches its jobs to every account's saved settings each minute,
+    since a Settings save lands in an API worker that can't reach them."""
+
+    @pytest.fixture
+    def pending(self):
+        return scheduler.build()
+
+    def test_it_adds_moves_and_removes_each_accounts_search(self, pending):
+        changes = scheduler.reconcile(pending, {"ana": _search("0 8 * * 1-5"), "ben": _search("30 18 * * *")})
+        assert sorted(changes["added"]) == [scheduler.search_job_id("ana"), scheduler.search_job_id("ben")]
+        ana = pending.get_job(scheduler.search_job_id("ana"))
+        assert "hour='8'" in str(ana.trigger) and tuple(ana.args) == ("ana",)
+
+        changes = scheduler.reconcile(pending, {"ana": _search("0 9 * * 1-5"), "ben": _search("30 18 * * *", enabled=False)})
+        assert changes == {"added": [], "moved": [scheduler.search_job_id("ana")], "removed": [scheduler.search_job_id("ben")]}
+        assert "hour='9'" in str(pending.get_job(scheduler.search_job_id("ana")).trigger)
+        assert pending.get_job(scheduler.search_job_id("ben")) is None
+
+    def test_an_unchanged_schedule_is_left_alone(self, pending):
+        """Re-adding a job each minute would forget a run missed while the machine slept."""
+        settings = {"ana": _search("0 8 * * 1-5")}
+        scheduler.reconcile(pending, settings)
+        job = pending.get_job(scheduler.search_job_id("ana"))
+        assert scheduler.reconcile(pending, settings) == {"added": [], "moved": [], "removed": []}
+        assert pending.get_job(scheduler.search_job_id("ana")) is job
+
+    def test_a_deleted_account_or_a_schedule_it_cant_read_loses_its_job(self, pending):
+        scheduler.reconcile(pending, {"ana": _search("0 8 * * *"), "ben": _search("0 7 * * *")})
+        changes = scheduler.reconcile(pending, {"ben": _search("whenever")})
+        assert sorted(changes["removed"]) == [scheduler.search_job_id("ana"), scheduler.search_job_id("ben")]
+        assert not [j for j in pending.get_jobs() if j.id.startswith(scheduler.SEARCH_JOB)]
+
+    def test_the_daily_intake_runs_while_any_account_has_it_on(self, pending):
+        scheduler.reconcile(pending, {"ana": {"scheduledIntake": False}, "ben": {"scheduledIntake": True}})
+        assert set(scheduler.INTAKE_JOBS) <= {j.id for j in pending.get_jobs()}
+        scheduler.reconcile(pending, {"ana": {"scheduledIntake": False}, "ben": {"scheduledIntake": False}})
+        assert not set(scheduler.INTAKE_JOBS) & {j.id for j in pending.get_jobs()}
+        # The always-on jobs are not the reconcile's business.
+        assert {"nightly-backup", "telemetry-archive", "provider-rollup"} <= {j.id for j in pending.get_jobs()}
+
+    def test_it_reads_the_saved_settings(self, api, pending):
+        from wera_agent.tenancy import LOCAL
+
+        api.ok("PUT", "/settings", {"searchSchedule": {"enabled": True, "cron": "0 9 * * 1,3,5"}, "scheduledIntake": True})
+        scheduler.reconcile(pending)
+        assert "day_of_week='1,3,5'" in str(pending.get_job(scheduler.search_job_id(LOCAL)).trigger)
+        assert set(scheduler.INTAKE_JOBS) <= {j.id for j in pending.get_jobs()}
+
+    def test_settings_it_cant_read_change_nothing(self, pending, monkeypatch):
+        scheduler.reconcile(pending, {"ana": _search("0 8 * * *")})
+
+        def broken():
+            raise RuntimeError("database away")
+
+        monkeypatch.setattr(scheduler, "_accounts_settings", broken)
+        assert scheduler.reconcile(pending) == {"added": [], "moved": [], "removed": []}
+        assert pending.get_job(scheduler.search_job_id("ana")) is not None
+
+
+class TestTheScheduleElsewhere:
+    """4 Dec (M5): with `WERA_SCHEDULER=external` the API workers leave the schedule alone."""
+
+    @pytest.fixture
+    def external(self, monkeypatch):
+        monkeypatch.setenv("WERA_SCHEDULER", "external")
+        get_settings.cache_clear()
+        yield
+        get_settings.cache_clear()
+
+    def test_a_workers_apply_calls_do_nothing(self, external, monkeypatch):
+        built = scheduler.build()
+        monkeypatch.setattr(scheduler, "_scheduler", built)
+        before = {j.id for j in built.get_jobs()}
+        scheduler.apply_search_schedule({"enabled": True, "cron": "0 8 * * *"}, account="ana")
+        scheduler.apply_intake_schedule(True)
+        assert {j.id for j in built.get_jobs()} == before
+
+    def test_the_scheduler_process_still_applies_them(self, external, monkeypatch):
+        built = scheduler.build()
+        monkeypatch.setattr(scheduler, "_scheduler", built)
+        monkeypatch.setattr(scheduler, "_owner", True)
+        scheduler.apply_search_schedule({"enabled": True, "cron": "0 8 * * *"}, account="ana")
+        assert built.get_job(scheduler.search_job_id("ana")) is not None
+
+    def test_a_worker_starts_no_scheduler(self, live, external):
+        assert scheduler.start() is None
+        assert scheduler.describe() == []
+
+    def test_the_next_run_still_comes_from_the_setting(self, external):
+        assert scheduler.next_search_at({"enabled": True, "cron": "0 8 * * *"}) is not None
+
+    def test_the_process_runs_the_schedule_and_reconciles_until_stopped(self, client, live, external, monkeypatch):  # noqa: ARG002
+        import asyncio
+
+        started: list[str] = []
+        monkeypatch.setattr(scheduler, "_start_up_work", lambda: started.append("start-up"))
+
+        async def go() -> list[str]:
+            until = asyncio.Event()
+            task = asyncio.create_task(scheduler.run_process(until))
+            for _ in range(100):
+                if scheduler.describe():
+                    break
+                await asyncio.sleep(0.01)
+            ids = [job["id"] for job in scheduler.describe()]
+            until.set()
+            await task
+            return ids
+
+        ids = asyncio.run(go())
+        assert scheduler.RECONCILE_JOB in ids and "nightly-backup" in ids
+        assert started == ["start-up"]
+        assert scheduler.describe() == [] and scheduler._owner is False
