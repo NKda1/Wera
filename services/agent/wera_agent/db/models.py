@@ -489,3 +489,16 @@ class JobPreferencesRow(Base):
     user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     data: Mapped[dict[str, Any]]
     updated_at: Mapped[str] = mapped_column(Iso)
+
+
+class MasterLetterRow(Base):
+    """6 Dec: the account's master cover letter, as `MasterLetter`. Migration 0027.
+
+    One row per account, absent until the person saves one: the letter is optional, and with no
+    row every pack's letter is written the way it was before (`nodes.tailor.write_letter`).
+    """
+
+    __tablename__ = "master_letter"
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
+    data: Mapped[dict[str, Any]]
+    saved_at: Mapped[str] = mapped_column(Iso)

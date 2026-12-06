@@ -23,19 +23,15 @@ class ApiError(Exception):
 class FullAdNeeded(ApiError):
     """23 Nov (MATCH-04): WERA has only a job API's summary of this ad and couldn't find the ad.
 
-    Answered as a 409 **after the request's work is committed** (`api.routes`): a preview read and
-    scored on its summary, or the note that the lookup found nothing, is kept — the read cost a
-    score and a lookup, and the person's next step (paste it, or draft anyway) builds on it. So it
-    is raised only before anything the request shouldn't keep is changed. `fields.summary` is the
-    summary, for the dialog to show."""
+    6 Dec: only "Find the full ad" on a pack drafted from a summary answers it now — an approve
+    drafts from the summary instead of asking. Answered as a 409 **after the request's work is
+    committed** (`api.routes`), so the note that the lookup found nothing is kept."""
 
-    def __init__(self, title: str, company: str, summary: str | None):
+    def __init__(self, title: str, company: str):
         super().__init__(
             409,
             "FULL_AD_NEEDED",
-            f"WERA has only a short summary of {title} at {company} and couldn't find the full ad. "
-            "Paste the ad, or draft from the summary.",
-            {"summary": (summary or "")[:800]},
+            f"WERA couldn't find {company}'s own ad for {title}. Paste the ad to redraft the pack from it.",
         )
 
 

@@ -18,7 +18,7 @@ from ..errors import ApiError
 from ..llm.demo import PackInput
 from ..nodes.analyse import analyse as analyse_job
 from ..nodes.answers import answers as draft_answers
-from ..nodes.ats import build_ats, place_required, reconcile_skills
+from ..nodes.ats import build_ats, fit_page, place_required, reconcile_skills
 from ..nodes.ats_optimise import optimise as optimise_cv
 from ..nodes.tailor import letter as write_letter
 from ..nodes.tailor import tailor as tailor_cv
@@ -39,6 +39,9 @@ def step_cv(session: Session, app_id: str, *, note: str | None) -> None:
     doc = tailor_cv(session, inp)
     doc = place_required(doc, cv=inp.cv, evidence=inp.evidence)
     doc = reconcile_skills(doc, cv=inp.cv, evidence=inp.evidence, cv_pages=inp.cv_pages, threshold=wera().ats_threshold)
+    # 6 Dec: then to the page, in code — the surplus lines, then skills (`ats.fit_page`). The
+    # model is no longer given a line budget, which it met by dropping whole roles.
+    doc = fit_page(doc, cv=inp.cv, evidence=inp.evidence, cv_pages=inp.cv_pages)
     # Both saved after the model calls, never between them: a save takes SQLite's one write lock,
     # and saving the analysis first held it through the tailoring call.
     if analysis is not None:

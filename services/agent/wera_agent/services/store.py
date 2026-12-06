@@ -89,7 +89,7 @@ from ..schemas.api import (
     TestResult,
 )
 from ..schemas.applications import Application, ApplicationJob, ApplicationListItem, ApplicationWithJob, DraftProgress
-from ..schemas.cv import Contact, CvLine, MasterCV
+from ..schemas.cv import Contact, ContactProposal, CvLine, CvProposal, MasterCV
 from ..schemas.cv_file import CvFile, CvFileIn, CvFileState, CvIssue, CvPreview
 from ..schemas.cv_profile import CvProfile
 from ..schemas.jobs import Ats, FitEvidence, FitWeights, FoundBy, Job, ScoredJob, SubScore
@@ -1398,9 +1398,12 @@ class Store:
 
     # ---- Gate 1 (G1-02, G1-05, MATCH-06, TRK-03) ----
 
-    def decide(self, job_id: str, d: DecisionIn, *, allow_summary: bool = False) -> ScoredJob | Job:
-        """`allow_summary` (23 Nov): the person chose to draft from a job API's summary ("Draft from
-        the summary anyway"), so an approve doesn't look for the full ad or ask for it."""
+    def decide(self, job_id: str, d: DecisionIn) -> ScoredJob | Job:
+        """6 Dec: an approve on a job WERA holds only a job API's summary of looks for the
+        employer's ad first (one lookup a day), then drafts from whatever it has — the ad if found,
+        else the summary, the pack marked `from_summary` (`_mark_drafted_from`) so Review offers
+        "Paste the full ad" to redraft. It no longer stops to ask: nearly every Adzuna, Careerjet and
+        Jooble job did, and the question stood between the person and every pack."""
         self.settle()
         row = self._job_row(job_id)
         job = self._job(row)
@@ -1416,17 +1419,18 @@ class Store:
                     f"WERA read the full ad and your profile hides it ({read.hidden_reason}), so nothing was approved.",
                 )
             job = self._job(self._job_row(job_id))
-            if job.description_status != "full" and not allow_summary:
-                # 23 Nov (MATCH-04): its one lookup found nothing, so it was scored on its summary —
-                # kept (the route commits before it answers) — and the person is asked for the ad.
+            if job.description_status != "full":
+                # 23 Nov (MATCH-04): the read was its lookup and found nothing, so it was scored on
+                # its summary. 6 Dec: drafted from that summary, not asked about; noted, so "Find
+                # the full ad" on the pack is the next lookup rather than a repeat of this one.
                 self._note_lookup(job.id)
-                raise FullAdNeeded(job.title, job.company, job.description_md)
         elif job.status == "preview":
             job.status = "new"  # decided on as it is: a snooze wakes it as a preview (`settle`)
-        elif d.action == "approve" and job.status == "new" and job.description_status != "full" and not allow_summary:
+        elif d.action == "approve" and job.status == "new" and job.description_status != "full":
             # 23 Nov (MATCH-04): a lead scored on its summary (a floor's or a short search's) — one
-            # lookup for the employer's ad first, read and re-scored if found; else ask for it.
-            job = self.full_ad_or_ask(job_id)
+            # lookup for the employer's ad first, read and re-scored if found. 6 Dec: not found,
+            # drafted from the summary all the same.
+            job = self.find_full_ad(job_id)
         # MATCH-11: what the job was when it was decided on, before the decision changes it — an
         # unhide clears the reason it was hidden for, which is the thing worth learning.
         before = self.scored_or_none(job)
@@ -1499,6 +1503,8 @@ class Store:
         if get_settings().wera_demo_mode or not job.title or not job.company:
             return None
         week_left = max(0, wera().max_credits_per_week - self.credits_this_week())
+        # 6 Dec: still no crawl cache, as on a preview's click (`_read_in_full`): it commits on its
+        # own connection while the approve's transaction is open around this lookup.
         got = preview_reads.read_live([job], profile=self._profile(), week_left=week_left, now=self.now, cache=None)
         if not got.originals or not got.jobs or got.jobs[0].description_status != "full":
             return None
@@ -1514,9 +1520,10 @@ class Store:
         if evidence is None:
             logfire.warn("Couldn't re-score {job_id} on its full ad: {code}", job_id=job.id, code=code)
 
-    def full_ad_or_ask(self, job_id: str, *, force: bool = False) -> Job:
-        """The job read in full and re-scored, or `FullAdNeeded`. One lookup a day per job unless
-        `force` (the Review screen's "Find the full ad"): asking twice in a minute finds nothing new."""
+    def find_full_ad(self, job_id: str, *, force: bool = False) -> Job:
+        """The job read in full and re-scored if its employer's ad is found, else as it was. One
+        lookup a day per job unless `force` (the Review screen's "Find the full ad"): asking twice
+        in a minute finds nothing new."""
         job = self._job(self._job_row(job_id))
         if job.description_status == "full":
             return job
@@ -1530,7 +1537,15 @@ class Store:
                 logfire.info("Found the full ad for {job_id}", job_id=job.id, via=job.via, url=read.apply_url)
                 return self._job(self._job_row(job_id))
             self._note_lookup(job.id)
-        raise FullAdNeeded(job.title, job.company, job.description_md)
+        return job
+
+    def full_ad_or_ask(self, job_id: str) -> Job:
+        """The Review screen's "Find the full ad" on a pack drafted from a summary: the job read in
+        full, or `FullAdNeeded` — 6 Dec: the one place left that asks, since the person asked to look."""
+        job = self.find_full_ad(job_id, force=True)
+        if job.description_status != "full":
+            raise FullAdNeeded(job.title, job.company)
+        return job
 
     def refresh_keywords(self, job_id: str) -> bool:
         """4 Dec (M10): a job whose keywords were read before today's extraction (`fit.EXTRACT_VERSION`)
@@ -3928,6 +3943,20 @@ class Store:
                 f"Add the month “{name}” started, under Experience{more}: WERA couldn't read it from your CV.",
                 {path: "Add the month this started" for path in blank},
             )
+        # 6 Dec: an end too. `Role.end` takes a blank for an undated project; a job still needs one,
+        # or "present", for the same reason as its start.
+        open_ended = {
+            f"experience.{i}.end": r.org or r.title or f"entry {i + 1}" for i, r in enumerate(cv.experience) if not r.end
+        }
+        if open_ended:
+            name = next(iter(open_ended.values()))
+            more = f", and {len(open_ended) - 1} more" if len(open_ended) > 1 else ""
+            raise ApiError(
+                422,
+                "VALIDATION",
+                f"Add when “{name}” ended, or tick “present”, under Experience{more}.",
+                {path: "Add the year or month this ended, or tick present" for path in open_ended},
+            )
         self._settle_summary(cv)
         cv.version = self._cv_version_or_zero() + 1
         self.s.add(MasterCvRow(version=cv.version, data=cv.model_dump(mode="json"), saved_at=iso(self.now)))
@@ -3995,7 +4024,7 @@ class Store:
     # gets their roles and skills and fixes the tail by hand.
     CV_TEXT_LIMIT = 24_000
 
-    def parse_cv_text(self, text: str) -> MasterCV:
+    def parse_cv_text(self, text: str) -> CvProposal:
         """CV-03: an uploaded CV's text, read into the contract. Saves nothing.
 
         `domain.cv_extract` reads it first, without a model. A conventionally laid out CV comes
@@ -4005,6 +4034,10 @@ class Store:
         built on. The model is the fallback for layouts the parser declines to guess at.
 
         The ids come from `domain.cv_build`, never from the model — see that module for why.
+
+        6 Dec: with the contact details the CV's header gives, read in code from the raw text
+        before anything is scrubbed (`cv_extract.contacts`). Nothing new reaches a model: the
+        fallback below still sends the scrubbed text. The person chooses whether to keep them.
         """
         body = text.strip()
         if not body:
@@ -4041,7 +4074,9 @@ class Store:
                 "WERA couldn't find any roles, projects or education in that file. Check it's the right document, "
                 "or import a WERA YAML file instead.",
             )
-        return cv
+        email, phone, location = cv_extract.contacts(clipped)
+        found = email or phone or location
+        return CvProposal(cv=cv, contact=ContactProposal(email=email, phone=phone, location=location) if found else None)
 
     def get_contact(self) -> Contact:
         return state.contact(self.s)

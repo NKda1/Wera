@@ -7,11 +7,13 @@ import type {
   ApplicationWithJob,
   AtsCompare,
   AtsReport,
+  Bullet,
   Contact,
   CvFile,
   CvFileSaved,
   CvInsights,
   CvPreview,
+  CvProposal,
   CvReview,
   CvStrength,
   Estimate,
@@ -23,6 +25,7 @@ import type {
   JobTranslationOut,
   MasterCV,
   MasterCvPreview,
+  MasterLetter,
   PreviewRead,
   ProfileProposalResult,
   ScoredJob,
@@ -131,9 +134,9 @@ export const api = {
    *  ticked. Poll the run for progress; its `previews` tally says what it came to. */
   readPreviews: (body: { best: number } | { ids: string[] }) => call<{ runIds: string[] }>("/api/jobs/previews/read", { method: "POST", body }),
   /** 23 Nov (MATCH-04): the full ad for a job WERA has only a summary of. `text` pastes it, `find`
-   *  looks for it once more, `anyway` drafts from the summary. A job not yet approved is approved;
-   *  a pack waiting for review is redrafted. `FULL_AD_NEEDED` when looking again finds nothing. */
-  jobDescription: (jobId: string, body: { text: string } | { anyway: true; force?: boolean } | { find: true }) =>
+   *  looks for it once more. A job not yet approved is approved; a pack waiting for review is
+   *  redrafted. `FULL_AD_NEEDED` when looking again finds nothing. */
+  jobDescription: (jobId: string, body: { text: string } | { find: true }) =>
     call<ScoredJob>(`/api/jobs/${encodeURIComponent(jobId)}/description`, { method: "POST", body }),
   /** MATCH-13: a profile change the person's decisions point at — accepted, or not offered again. */
   acceptSuggestion: (id: string) => call<SearchProfile>(`/api/learning/suggestions/${encodeURIComponent(id)}/accept`, { method: "POST", body: {} }),
@@ -229,12 +232,25 @@ export const api = {
       `/api/cv${opts.replace ? `?replace=true${opts.fresh === undefined ? "" : `&fresh=${opts.fresh}`}` : ""}`,
       { method: "PUT", body: cv },
     ),
+  getContact: () => call<Contact>("/api/cv/contact"),
   putContact: (c: Contact) => call<Contact>("/api/cv/contact", { method: "PUT", body: c }),
   importCv: (yaml: string) => call<MasterCV>("/api/cv/import", { method: "POST", body: { yaml } }),
-  /** CV-03: a PDF, DOCX or YAML file. Returns a proposal; nothing is saved until putCv. */
-  uploadCv: (file: File) => upload<MasterCV>("/api/cv/upload", file),
+  /** CV-03: a PDF, DOCX or YAML file. Returns a proposal; nothing is saved until putCv. 6 Dec: with
+   *  the contact details found on it, saved only if the person keeps them (putContact). */
+  uploadCv: (file: File) => upload<CvProposal>("/api/cv/upload", file),
   /** CV text pasted in rather than uploaded — the way out when a PDF is a scan. */
-  parseCv: (text: string) => call<MasterCV>("/api/cv/parse", { method: "POST", body: { text } }),
+  parseCv: (text: string) => call<CvProposal>("/api/cv/parse", { method: "POST", body: { text } }),
+  /** 6 Dec: the master cover letter, or null when none is saved (it's optional). */
+  getMasterLetter: () =>
+    call<MasterLetter>("/api/letter/master").catch((err: unknown) => {
+      if (err instanceof ApiRequestError && err.code === "NO_MASTER_LETTER") return null;
+      throw err;
+    }),
+  putMasterLetter: (paragraphs: Bullet[]) => call<MasterLetter>("/api/letter/master", { method: "PUT", body: { paragraphs } }),
+  deleteMasterLetter: () => call<null>("/api/letter/master", { method: "DELETE" }),
+  /** A letter's body paragraphs read from a PDF, DOCX or text file, or from pasted text. Saves nothing. */
+  uploadMasterLetter: (file: File) => upload<MasterLetter>("/api/letter/upload", file),
+  parseMasterLetter: (text: string) => call<MasterLetter>("/api/letter/parse", { method: "POST", body: { text } }),
   /** CV-10 (23 Nov): the CV in the editor, saved or not, as the pages it prints, with each line's
    *  writing checks. Saves nothing; a half-typed CV comes back with issues rather than an error. */
   previewCv: (cv: MasterCV, opts: { pages?: boolean } = {}) =>

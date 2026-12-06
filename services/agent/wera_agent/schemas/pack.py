@@ -54,14 +54,25 @@ class CvSection(Model):
     items: list[CvItem]
 
 
+class SkillGroup(Model):
+    """6 Dec: one line of the skills section, in the master CV's own grouping ("Languages: …")."""
+
+    label: str
+    items: list[str]
+
+
 class TailoredCV(Model):
     job_id: str
     cv_version: int
     summary: Cited
     sections: list[CvSection]
+    # Every skill shown, flattened: what ATS coverage and the editors read.
     skills: list[str]
     omitted_bullet_ids: list[str]
     guard: GuardResult
+    # 6 Dec: the same skills in the master's groups and group order, which the CV prints one line
+    # per group. Empty on packs before, and when the master has no groups: then `skills` prints.
+    skill_groups: list[SkillGroup] = []
 
 
 class CompanyFact(Model):
@@ -140,6 +151,10 @@ class CoverLetter(Model):
     word_count: int
     guard: GuardResult
     hook_type: Opt[HookType] = None
+    # 6 Dec: adapted from the person's master cover letter (`nodes.letter_adapt`), so its paragraphs
+    # may cite `ml-*` paragraphs of that letter as well as CV lines. Absent on a letter written from
+    # the CV alone, and on every letter from before.
+    from_master: Opt[bool] = None
 
 
 class AtsKeyword(Model):

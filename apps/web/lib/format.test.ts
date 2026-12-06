@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attribution, displayCase, employerLine, foldCountryLists, formatClosing, formatLocation, formatEvergreen, formatLiveness, formatOrigin, formatPostedAge, formatTime, inNewView, isNew, allowanceParts, previewLabel, previewReadMessage, previewsLeft, previewSource, locationTitle, selectedPreviews, sortPreviews, upskillAnchor } from "./format";
+import { attribution, displayCase, employerLine, foldCountryLists, formatClosing, formatLocation, formatEvergreen, formatLiveness, formatOrigin, formatPostedAge, formatTime, inNewView, isNew, allowanceParts, previewLabel, previewReadMessage, previewsLeft, previewSource, locationTitle, roleDates, selectedPreviews, sortPreviews, upskillAnchor } from "./format";
 
 describe("new jobs (SRCH-25)", () => {
   const foundBy = { runId: "run-7", channel: "board_search" as const, at: "2026-11-11T08:00:00Z" };
@@ -282,5 +282,21 @@ describe("long location lists (M12)", () => {
     expect(foldCountryLists(ten)).toBe(ten);
     const skills = "Python, SQL, Excel, Tableau, Power BI, R, Git, Docker, AWS, Azure, Spark, Airflow";
     expect(foldCountryLists(skills)).toBe(skills);
+  });
+});
+
+describe("roleDates (6 Dec: a year alone)", () => {
+  it("prints years, a year-only date the same as a month, and never a month", () => {
+    expect(roleDates({ start: "2025", end: "present" })).toBe("2025 – present");
+    expect(roleDates({ start: "2025-02", end: "2025-02" })).toBe("2025");
+    expect(roleDates({ start: "2025", end: "2025" })).toBe("2025");
+    expect(roleDates({ start: "2022", end: "2026" })).toBe("2022 – 2026");
+    expect(roleDates({ start: "2024-08", end: "2025" })).toBe("2024 – 2025");
+  });
+
+  it("prints nothing for an undated project, and one date when only one is given", () => {
+    expect(roleDates({ start: "", end: "" })).toBe("");
+    expect(roleDates({ start: "", end: "present" })).toBe("");
+    expect(roleDates({ start: "2024", end: "" })).toBe("2024");
   });
 });

@@ -108,11 +108,13 @@ export function exportDoc(kind: ExportKind, app: ApplicationWithJob, cv: MasterC
   };
   if (kind === "letter") {
     const links = cv.person.links.map((l) => shortUrl(l.url));
-    return { ...common, name: cv.person.name, header: contactLines(contact, contact.address ?? cv.person.location, links), blocks: letterBlocks(app, cv), unresolvedRoleIds: [] };
+    // 6 Dec: the CV's own place first, the stored address only when the CV gives none (as `cv_pdf`).
+    return { ...common, name: cv.person.name, header: contactLines(contact, cv.person.location || contact.address, links), blocks: letterBlocks(app, cv), unresolvedRoleIds: [] };
   }
   if (!file) throw new Error("The CV is exported from its RenderCV file: fetch it with agent.cvFile first.");
   // The agent adds the same details in the same order: place, email, phone, then the file's links.
-  const place = contact.address ?? file.location;
+  // 6 Dec: the file's place wins; the stored address stands in only when the CV gives none.
+  const place = file.location || contact.address;
   return {
     ...common,
     name: file.name,

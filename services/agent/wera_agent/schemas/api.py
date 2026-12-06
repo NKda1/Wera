@@ -250,14 +250,13 @@ class DescriptionIn(Model):
 
     * `text` — the full ad, pasted. Checked like a pasted import (ATS-04) and kept as untrusted
       text; the job is then `full`, `pasted`, and re-scored.
-    * `anyway` — no ad: draft from the summary, the pack marked `from_summary`.
     * `find` — look for the employer's ad once more (the Review screen's "Find the full ad").
 
     On a job not yet approved, the approve then goes ahead (`force` as on `DecisionIn`); on one with
-    a pack waiting for review, the pack is redrafted from the ad."""
+    a pack waiting for review, the pack is redrafted from the ad. 6 Dec: `anyway` (draft from the
+    summary) is gone — an approve drafts from the summary when no ad is found, unasked."""
 
     text: Opt[Annotated[str, Field(max_length=40_000)]] = None
-    anyway: Opt[bool] = None
     find: Opt[bool] = None
     force: Opt[bool] = None
 

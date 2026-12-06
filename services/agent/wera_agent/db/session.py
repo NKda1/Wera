@@ -24,6 +24,7 @@ from .models import (
     JobSignalRow,
     LlmCallRow,
     MasterCvRow,
+    MasterLetterRow,
     ProfileRow,
     SettingsRow,
     SkillNoteRow,
@@ -83,6 +84,8 @@ ACCOUNT_OWNED = (
     JobPreferencesRow,
     # 3 Dec (0024): near misses are one account's, read from its searches against its CV.
     JobSignalRow,
+    # 6 Dec (0027): the master cover letter is the person's own writing.
+    MasterLetterRow,
 )
 
 

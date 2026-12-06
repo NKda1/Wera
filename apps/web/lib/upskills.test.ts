@@ -301,6 +301,32 @@ describe("Add to my skills", () => {
     expect(withSkill(cv, "  ")).toBe(cv);
   });
 
+  it("joins the group its kind already sits in on a CV that groups its skills (6 Dec)", () => {
+    const grouped = {
+      version: 3,
+      skills: [
+        { name: "Python", group: "Languages" },
+        { name: "Docker", group: "Infrastructure" },
+        { name: "PostgreSQL", group: "Data" },
+        { name: "LangChain", group: "AI & agents" },
+      ],
+    } as unknown as MasterCV;
+    const added = (term: string) => withSkill(grouped, term).skills.at(-1);
+    expect(added("MySQL")).toEqual({ name: "MySQL", group: "Data" });
+    expect(added("Kafka")).toEqual({ name: "Kafka", group: "Data" });
+    expect(added("Kubernetes")).toEqual({ name: "Kubernetes", group: "Infrastructure" });
+    expect(added("AWS Lambda")).toEqual({ name: "AWS Lambda", group: "Infrastructure" });
+    expect(added("PyTorch")).toEqual({ name: "PyTorch", group: "AI & agents" });
+    expect(added("Go")).toEqual({ name: "Go", group: "Languages" });
+    expect(added("Stakeholder management")).toEqual({ name: "Stakeholder management", group: "Other skills" });
+    expect(withSkill(grouped, "Figma", "Design").skills.at(-1)).toEqual({ name: "Figma", group: "Design" });
+    expect(withSkill(grouped, "Figma", null).skills.at(-1)).toEqual({ name: "Figma" });
+  });
+
+  it("adds no group to a CV laid out as one list", () => {
+    expect(withSkill(cv, "MySQL").skills.at(-1)).toEqual({ name: "MySQL" });
+  });
+
   it("says the shortlist is re-scored, within today's limit", () => {
     expect(rescoreNote(4, 60)).toBe(
       "Adding a skill changes your CV, so WERA re-scores your shortlist: about 4 jobs you're acting on. That's within today's scoring limit. The rest of your jobs are offered for re-scoring on the Jobs screen.",

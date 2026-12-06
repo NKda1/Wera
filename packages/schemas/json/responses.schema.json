@@ -919,6 +919,22 @@
       "title": "Contact",
       "type": "object"
     },
+    "ContactProposal": {
+      "description": "6 Dec: the contact details found on an uploaded CV, read in code from its text before the\ntext is scrubbed for the model (CV-06 unchanged: nothing here is sent to one). Offered beside\nthe proposed CV; saved only when the person keeps them (`PUT /cv/contact`).",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        }
+      },
+      "title": "ContactProposal",
+      "type": "object"
+    },
     "CoreCompetencies": {
       "properties": {
         "methodologies": {
@@ -952,6 +968,9 @@
       "properties": {
         "companyFact": {
           "$ref": "#/$defs/CompanyFact"
+        },
+        "fromMaster": {
+          "type": "boolean"
         },
         "greeting": {
           "type": "string"
@@ -1397,6 +1416,22 @@
         "judged"
       ],
       "title": "CvProfile",
+      "type": "object"
+    },
+    "CvProposal": {
+      "description": "`POST /cv/parse`: the proposed CV and the contact details found on it (CV-03).",
+      "properties": {
+        "contact": {
+          "$ref": "#/$defs/ContactProposal"
+        },
+        "cv": {
+          "$ref": "#/$defs/MasterCV"
+        }
+      },
+      "required": [
+        "cv"
+      ],
+      "title": "CvProposal",
       "type": "object"
     },
     "CvReadiness": {
@@ -3486,6 +3521,29 @@
       "title": "MasterCvPreview",
       "type": "object"
     },
+    "MasterLetter": {
+      "properties": {
+        "paragraphs": {
+          "items": {
+            "$ref": "#/$defs/Bullet"
+          },
+          "type": "array"
+        },
+        "savedAt": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "paragraphs",
+        "version",
+        "savedAt"
+      ],
+      "title": "MasterLetter",
+      "type": "object"
+    },
     "MoveKind": {
       "enum": [
         "qualification",
@@ -4306,7 +4364,10 @@
               "$ref": "#/$defs/YearMonth"
             },
             {
-              "const": "present",
+              "enum": [
+                "present",
+                ""
+              ],
               "type": "string"
             }
           ]
@@ -5468,6 +5529,9 @@
           },
           "type": "array"
         },
+        "group": {
+          "type": "string"
+        },
         "level": {
           "$ref": "#/$defs/SkillLevel"
         },
@@ -5527,6 +5591,26 @@
         "status"
       ],
       "title": "SkillDemand",
+      "type": "object"
+    },
+    "SkillGroup": {
+      "description": "6 Dec: one line of the skills section, in the master CV's own grouping (\"Languages: \u2026\").",
+      "properties": {
+        "items": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "items"
+      ],
+      "title": "SkillGroup",
       "type": "object"
     },
     "SkillLevel": {
@@ -5822,6 +5906,13 @@
           },
           "type": "array"
         },
+        "skillGroups": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SkillGroup"
+          },
+          "type": "array"
+        },
         "skills": {
           "items": {
             "type": "string"
@@ -5839,7 +5930,8 @@
         "sections",
         "skills",
         "omittedBulletIds",
-        "guard"
+        "guard",
+        "skillGroups"
       ],
       "title": "TailoredCV",
       "type": "object"
@@ -6485,7 +6577,7 @@
       "type": "object"
     },
     "YearMonth": {
-      "pattern": "^\\d{4}-\\d{2}$",
+      "pattern": "^\\d{4}(-\\d{2})?$",
       "type": "string"
     }
   },

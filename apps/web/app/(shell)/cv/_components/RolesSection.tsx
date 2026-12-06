@@ -3,7 +3,7 @@ import { Chip } from "@/lib/ui/Chip";
 import { ChipInput } from "@/lib/ui/ChipInput";
 import { Checkbox, FieldError, Input, Label, Textarea } from "@/lib/ui/Field";
 import { fieldId, savedText } from "../_lib/editor";
-import { AddButton, IconButton, MonthField } from "./fields";
+import { AddButton, DateField, IconButton } from "./fields";
 import { LineChecks } from "./LineChecks";
 
 export type Kind = "experience" | "projects";
@@ -76,7 +76,7 @@ export function RolesSection({
                 {/* Its own container: two month fields need ~320px between them. */}
                 <div className="@container">
                   <div className="grid gap-3 @xs:grid-cols-2">
-                    <MonthField
+                    <DateField
                       id={fieldId(`${path}.start`)}
                       label="Start"
                       value={role.start}
@@ -84,7 +84,7 @@ export function RolesSection({
                       onChange={(v) => edit((d) => void (d[kind][ri].start = v as Role["start"]))}
                     />
                     <div>
-                      <MonthField
+                      <DateField
                         id={fieldId(`${path}.end`)}
                         label="End"
                         value={present ? "" : role.end}
@@ -101,6 +101,7 @@ export function RolesSection({
                     </div>
                   </div>
                   <FieldError>{err(`${path}.start`)}</FieldError>
+                  <FieldError>{err(`${path}.end`)}</FieldError>
                 </div>
               </div>
 
@@ -151,7 +152,10 @@ export function RolesSection({
         onClick={() =>
           edit((d) => {
             const now = new Date();
-            d[kind].push({ id: nextRoleId(d, kind), title: "", org: "", start: `${now.getFullYear()}-${pad(now.getMonth() + 1)}` as Role["start"], end: "present", bullets: [] });
+            // 6 Dec: a project starts undated. It was given this month and "present", dates the person
+            // never chose, and a project needs none (`put_cv` only asks a job for its dates).
+            const start = kind === "projects" ? "" : (`${now.getFullYear()}-${pad(now.getMonth() + 1)}` as Role["start"]);
+            d[kind].push({ id: nextRoleId(d, kind), title: "", org: "", start, end: kind === "projects" ? "" : "present", bullets: [] });
           })
         }
       >

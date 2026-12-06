@@ -205,6 +205,21 @@ class TestTheReviewValidator:
         with pytest.raises(ValidationError, match="Docker"):
             CvReviewReply.model_validate({"text": "Add Kafka and Docker to your skills."}, context=CONTEXT)
 
+    def test_plain_words_the_posts_listed_are_not_skills_named(self):
+        # 5 Dec, live: the posts' keywords held "Make", "Skills" and "Tools", and both attempts at
+        # an ordinary review were refused for them. A plain word names a skill only when it is
+        # capitalised mid-sentence, as a product is.
+        context = {**CONTEXT, "vocabulary": ["Kafka", "Make", "Skills", "Tools", "security", "Snowflake"]}
+        text = "Make sure Experience reads clearly. Then put Kafka in your skills list, with security in mind."
+        assert CvReviewReply.model_validate({"text": text}, context=context).text == text
+        with pytest.raises(ValidationError, match="Snowflake"):
+            CvReviewReply.model_validate({"text": "Start with Kafka, then add Snowflake."}, context=context)
+
+    def test_a_word_the_input_uses_is_allowed(self):
+        context = {**CONTEXT, "input": INPUT + "\n- skills list", "vocabulary": ["Kafka", "Skills"]}
+        text = "Your CV averages 6.4 out of 10. Skills list first: add Kafka."
+        assert CvReviewReply.model_validate({"text": text}, context=context).text == text
+
     def test_cut_to_three_whole_sentences(self):
         got = CvReviewReply.model_validate({"text": "One. Two. Three. Four."}, context=CONTEXT)
         assert got.text == "One. Two. Three."

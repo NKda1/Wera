@@ -1,9 +1,11 @@
 "use client";
 
 import { Check, Copy, Minus, Plus } from "lucide-react";
+import Link from "next/link";
 import { type ReactNode, useState } from "react";
 import { displayCase, roleDates, year } from "@/lib/format";
-import type { AnswerItem, CoverLetter, MasterCV, TailoredCV } from "@/lib/types";
+import { LETTER_WORDS, letterInRange } from "@/lib/letter";
+import type { AnswerItem, CoverLetter, MasterCV, Role, TailoredCV } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { cn } from "@/lib/ui/cn";
@@ -12,6 +14,15 @@ import { EditableText } from "./EditableText";
 import { SourceTag, type CvLines } from "./SourceTag";
 
 type Save = (target: string, text: string) => Promise<boolean>;
+
+/** 6 Dec: a role's heading as the CV file prints it (`cv_yaml`): a job as "title — org", a project
+ *  by its name first, "EuroScout Pro, full-stack scouting platform", never as if it were a job. */
+function roleHeading(role: Pick<Role, "title" | "org">, kind: "experience" | "projects"): string {
+  if (kind === "experience") return `${role.title} — ${role.org}`;
+  const org = role.org.trim();
+  const title = role.title.trim();
+  return !title || title.toLowerCase() === org.toLowerCase() ? org : `${org}, ${title}`;
+}
 
 export function CvPaper({
   doc,
@@ -72,7 +83,7 @@ export function CvPaper({
                   <div key={item.roleId} className="mb-4">
                     <div className="flex flex-wrap items-baseline justify-between gap-x-4">
                       <p className="font-bold">
-                        {role ? `${role.title} — ${role.org}${role.location ? `, ${role.location}` : ""}` : item.roleId}
+                        {role ? `${roleHeading(role, section.kind)}${role.location ? `, ${role.location}` : ""}` : item.roleId}
                       </p>
                       {role ? <p className="text-small text-ink-2 tabular-nums">{roleDates(role)}</p> : null}
                     </div>
@@ -123,7 +134,18 @@ export function CvPaper({
 
           <section className="mt-6">
             <h3 className="mb-2 text-[13px] font-bold tracking-[0.08em] text-forest-700 uppercase">Skills</h3>
-            <p>{doc.skills.join(" · ")}</p>
+            {/* 6 Dec: one line per group of the master CV's own, as the PDF prints them. */}
+            {doc.skillGroups?.length ? (
+              <ul className="space-y-0.5">
+                {doc.skillGroups.map((g) => (
+                  <li key={g.label}>
+                    <span className="font-bold">{g.label}:</span> {g.items.join(", ")}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>{doc.skills.join(" · ")}</p>
+            )}
           </section>
         </article>
       </Card>
@@ -166,7 +188,8 @@ export function LetterPaper({
   editable: boolean;
   onSave: Save;
 }) {
-  const inRange = letter.wordCount >= 250 && letter.wordCount <= 350;
+  // 6 Dec: the range the agent writes to (150–230, LTR-01); 250–350 showed every letter on target as short.
+  const inRange = letterInRange(letter.wordCount);
   // The company facts the guard verified: from the post, and (18 Nov) from the company's own site.
   const quotes = [
     { text: letter.companyFact.quote, title: "Quoted word for word from the job post" },
@@ -191,8 +214,16 @@ export function LetterPaper({
     <Card className="px-5 py-7 sm:px-10 sm:py-10">
       <div className="mb-6 flex flex-wrap gap-2 text-small">
         <span className={cn("rounded-none px-2.5 py-1 font-semibold", inRange ? "bg-mint-100 text-forest-900" : "bg-amber-50 text-amber-700")}>
-          {letter.wordCount} words · target 250–350
+          {letter.wordCount} words · target {LETTER_WORDS.min}–{LETTER_WORDS.max}
         </span>
+        {/* 6 Dec: whether it was adapted from their own letter, and the way to make it so. */}
+        {letter.fromMaster ? (
+          <span className="rounded-none bg-mint-100 px-2.5 py-1 font-semibold text-forest-900">Written from your master letter</span>
+        ) : (
+          <Link href="/cv#master-letter" className="px-1 py-1 font-semibold text-forest-700 underline underline-offset-2 hover:text-forest-900">
+            Add your master cover letter so letters sound like you
+          </Link>
+        )}
         {letter.companyFact.quote ? <span className="rounded-none bg-mint-100 px-2.5 py-1 font-semibold text-forest-900">1 company fact quoted from the post</span> : null}
         {letter.companyFact.siteQuote ? (
           <span className="rounded-none bg-mint-100 px-2.5 py-1 font-semibold text-forest-900">1 fact quoted from the company&apos;s site</span>

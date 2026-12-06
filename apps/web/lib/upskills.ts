@@ -6,6 +6,7 @@
 // the agent again. Only the window (`?days=`) needs a new report.
 
 import type { CategoryCoverage, Coverage, EducationDemand, MasterCV, NextMove, QuickWin, Role, SkillDemand, Upskill, UpskillsLine, UpskillsReport } from "./types";
+import { groupFor } from "./skillGroups";
 
 export type Status = "covered" | "quick_win" | "missing";
 /** One order everywhere, so the colours read the same on every chart. */
@@ -274,20 +275,25 @@ export function moveDetails(m: NextMove, jobs: number): string[] {
 
 /** "Add to my skills": the CV with `term` added to its skills list, through the ordinary CV save,
  *  which never deletes anything (CV-08). The same CV back when the list already names it, under
- *  its name or an alias, so a second click saves nothing. */
-export function withSkill(cv: MasterCV, term: string): MasterCV {
+ *  its name or an alias, so a second click saves nothing.
+ *
+ *  6 Dec: into a group on a CV that groups its skills — `group` when given, else beside the skills
+ *  of its kind (`groupFor`: Kafka joins the group PostgreSQL is in), else "Other skills". A CV with
+ *  no groups gets none. `null` adds it ungrouped whatever the CV does. */
+export function withSkill(cv: MasterCV, term: string, group?: string | null): MasterCV {
   const name = term.trim();
   if (!name) return cv;
   const key = name.toLowerCase();
   if (cv.skills.some((s) => [s.name, ...(s.aliases ?? [])].some((n) => n.trim().toLowerCase() === key))) return cv;
-  return { ...cv, skills: [...cv.skills, { name }] };
+  const into = group === undefined ? groupFor(name, cv.skills) : group?.trim() || undefined;
+  return { ...cv, skills: [...cv.skills, into ? { name, group: into } : { name }] };
 }
 
 /** 4 Dec (M7): several skills at once — the AI summary's "Add all quick wins" — in one CV save.
  *  Each as `withSkill` adds it (none the list names already, none twice); the same CV back when
  *  nothing is new. */
 export function withSkills(cv: MasterCV, terms: string[]): MasterCV {
-  return terms.reduce(withSkill, cv);
+  return terms.reduce((next, term) => withSkill(next, term), cv);
 }
 
 /** 4 Dec (M7): the CV with `text` as a new bullet at the end of the experience role `roleId` — the

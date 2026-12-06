@@ -208,6 +208,23 @@ describe("DOCX", () => {
     expect(xml).not.toContain("scouting platform");
   });
 
+  it("prints a grouped CV's skills one line per group, and a project by its name (6 Dec)", async () => {
+    // The agent's file for a CV that groups its skills: one RenderCV one-line entry per group,
+    // read out as "Label: items" body blocks, and projects as name-first rows (`cv_yaml.build`).
+    const blocks: CvFile["blocks"] = [
+      ...FILE.blocks.filter((b) => !(b.t === "body" && b.text.includes(" · "))),
+      { t: "row", text: "EuroScout Pro, full-stack scouting platform (live, private repo)", right: "2024 – present" },
+      { t: "body", text: "Languages: Python, TypeScript, JavaScript, SQL, C#" },
+      { t: "body", text: "AI & agents: LangChain, Pydantic, Whisper" },
+    ];
+    const doc = exportDoc("cv", APP, CV, CONTACT, { ...FILE, blocks });
+    expect(doc.blocks).toContainEqual({ t: "body", text: "Languages: Python, TypeScript, JavaScript, SQL, C#" });
+    expect(doc.blocks).toContainEqual({ t: "row", text: "EuroScout Pro, full-stack scouting platform (live, private repo)", right: "2024 – present" });
+    const xml = unzip((await render("cv", "docx", APP, source({ ...FILE, blocks }))).bytes, "word/document.xml").replace(/<[^>]+>/g, "");
+    expect(xml).toContain("Languages: Python, TypeScript, JavaScript, SQL, C#");
+    expect(xml).toContain("AI &amp; agents: LangChain, Pydantic, Whisper");
+  });
+
   it("leaves out the bullets the pack omitted", async () => {
     const xml = unzip((await render("cv", "docx")).bytes, "word/document.xml").replace(/<[^>]+>/g, "");
     expect(xml).not.toContain("Orchestrated agentic AI workflows");

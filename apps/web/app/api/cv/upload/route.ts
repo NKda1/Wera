@@ -3,14 +3,16 @@ import { extractCvText } from "@/lib/server/cv-upload";
 import { ApiError } from "@/lib/server/http";
 
 /**
- * CV-03: upload a CV and get a proposed master CV back. Nothing is saved.
+ * CV-03: upload a CV and get a proposal back (`CvProposal`: the CV and the contact details found on
+ * it). Nothing is saved.
  *
  * The file is read here, never by the agent: PDF and DOCX extraction is a TypeScript concern
  * (ARCHITECTURE §4), and doing it here means the agent's API stays JSON-only and a 10 MB PDF
  * never crosses the loopback boundary.
  *
  * A YAML file still goes to `/cv/import`, which parses it directly — no model, no cost. Only a
- * PDF, DOCX or pasted text needs `/cv/parse`.
+ * PDF, DOCX or pasted text needs `/cv/parse`. 6 Dec: a YAML file's CV comes back in the same
+ * `{ cv }` shape, with no contact (a WERA export carries none), so the caller reads one shape.
  */
 export async function POST(req: Request) {
   let file: File | null = null;
@@ -41,5 +43,7 @@ export async function POST(req: Request) {
   }
 
   const [path, body] = kind === "yaml" ? ["/cv/import", { yaml: text }] : ["/cv/parse", { text }];
-  return forward(new Request(req.url, { method: "POST", body: JSON.stringify(body) }), path as string);
+  const res = await forward(new Request(req.url, { method: "POST", body: JSON.stringify(body) }), path as string);
+  if (kind !== "yaml" || !res.ok) return res;
+  return Response.json({ cv: await res.json() }, { headers: { "cache-control": "no-store" } });
 }

@@ -216,10 +216,11 @@ class TestSkillsReconciliation:
         job, evidence, questions = seed_to_job(demo_jobs["shortlist"][FERNHILL], 0)
         doc = generate_pack(PackInput(job=job, evidence=evidence, questions=questions, cv=demo_cv, cv_pages=1)).cv
         rebuilt = reconcile_skills(doc, cv=demo_cv, evidence=evidence, cv_pages=1, threshold=1.0)
-        names = {s.name for s in demo_cv.skills}
-        # Each is the CV's own skill — or, since 14 Nov, the post's spelling of one with the CV's in
-        # brackets ("Prompting (Prompt engineering)"), which claims nothing the CV doesn't list.
-        assert all(skill in names or skill.rsplit(" (", 1)[-1].rstrip(")") in names for skill in rebuilt.skills), rebuilt.skills
+        # Each is the CV's own skill, by its name or one of its own aliases. 6 Dec: no longer the
+        # post's spelling with the CV's in brackets ("Prompting (Prompt engineering)"); "Prompting"
+        # here is the skill's own alias.
+        names = {n for s in demo_cv.skills for n in [s.name, *(s.aliases or [])]}
+        assert all(skill in names for skill in rebuilt.skills), rebuilt.skills
         assert not any("Docker" in skill for skill in rebuilt.skills)  # the fixture's unbacked keyword
 
     def test_stops_at_the_threshold_rather_than_stuffing_the_line(self, demo_cv, demo_jobs):
@@ -541,8 +542,11 @@ class TestRaisingTheAtsScoreHonestly:
         assert lines.get(left_out.id) == left_out.text  # copied verbatim, citing itself
         assert left_out.id not in placed.omitted_bullet_ids
 
-    def test_the_post_spelling_leads_with_the_cvs_in_brackets(self, demo_cv, demo_jobs):
-        from wera_agent.nodes.ats import reconcile_skills
+    def test_the_cvs_own_spelling_and_the_report_still_credits_the_post(self, demo_cv, demo_jobs):
+        """6 Dec: it was "Kubernetes (K8s)", the post's spelling with the CV's in brackets — WERA
+        writing a skill nobody listed. Now the CV's own name, or the post's spelling only when the
+        skill lists it as an alias; the report counts the term either way."""
+        from wera_agent.nodes.ats import build_ats, reconcile_skills
         from wera_agent.schemas.jobs import JobKeyword
 
         job, evidence, doc = self._pack(demo_cv, demo_jobs)
@@ -550,7 +554,11 @@ class TestRaisingTheAtsScoreHonestly:
         cv.skills[0].name = "K8s"  # the demo CV's lines don't mention it, so only the skills line can
         evidence.keywords = [JobKeyword(term="Kubernetes", weight="required", category="tool")]
         doc.skills = []
-        assert reconcile_skills(doc, cv=cv, evidence=evidence, cv_pages=1, threshold=1.0).skills[0] == "Kubernetes (K8s)"
+        rebuilt = reconcile_skills(doc.model_copy(deep=True), cv=cv, evidence=evidence, cv_pages=1, threshold=1.0)
+        assert rebuilt.skills[0] == "K8s"
+        assert build_ats(rebuilt, cv=cv, evidence=evidence, cv_pages=1, job=job).keywords[0].matched
+        cv.skills[0].aliases = ["Kubernetes"]
+        assert reconcile_skills(doc, cv=cv, evidence=evidence, cv_pages=1, threshold=1.0).skills[0] == "Kubernetes"
 
     def test_the_score_has_five_parts_and_says_why(self, demo_cv, demo_jobs):
         from wera_agent.nodes.ats import PART_MAX, build_ats

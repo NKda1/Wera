@@ -231,7 +231,6 @@ export function ReviewScreen({
       {pasting ? (
         <FullAdDialog
           open
-          mode="redraft"
           job={app.job}
           onClose={() => setPasting(false)}
           onDone={async () => {

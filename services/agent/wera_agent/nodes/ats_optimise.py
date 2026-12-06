@@ -50,6 +50,7 @@ from ..schemas.pack import (
     OptimiseRound,
     TailoredCV,
 )
+from .ats import LINE_CHARS as PAGE_LINE_CHARS
 from .ats import build_ats, estimate_pages, place_required, reconcile_skills
 
 # "Up to 2–3 bullets" a round: enough to move the score, few enough to read as the person's CV.
@@ -57,9 +58,10 @@ MAX_BULLETS = 3
 # Candidate bullets per target, and keyword lines shown for each.
 MAX_CANDIDATES = 3
 MAX_LINES = 2
-# `estimate_pages`' characters per printed bullet line. A rewrite may take no more printed lines
-# than the bullet did, or two, whichever is more.
-LINE_CHARS = 80
+# `estimate_pages`' characters per printed bullet line (its own constant since 6 Dec, when it was
+# calibrated to the rendered page). A rewrite may take no more printed lines than the bullet did,
+# or two, whichever is more.
+LINE_CHARS = PAGE_LINE_CHARS
 MIN_LINES = 2
 
 

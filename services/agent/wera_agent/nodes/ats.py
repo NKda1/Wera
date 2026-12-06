@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from ..domain import vocab
+from ..domain.dates import ym_bounds
 from ..domain.degrees import looks_like_degree
 from ..domain.filters import title_tokens
 from ..domain.scoring import ats_coverage, js_round
@@ -18,6 +19,7 @@ from ..domain.vocab import (
     normalise_text,
     not_a_skill,
     role_header,
+    skill_groups,
     skill_text,
     text_has_ask,
     text_has_term,
@@ -34,12 +36,15 @@ from ..schemas.pack import (
     CompareKeyword,
     CoverLetter,
     FormatCheck,
+    SkillGroup,
     TailoredCV,
 )
 
-# Roughly two lines of skills per page, at `estimate_pages`' 95 characters a line. A character
-# budget rather than a count, because ten long skill names and ten short ones are not the same
-# amount of page.
+# Roughly two lines of skills per page, for a CV whose skills are one list. A character budget
+# rather than a count, because ten long skill names and ten short ones are not the same amount of
+# page. 6 Dec: a CV that groups its skills is not held to this or to `MAX_SKILLS` — it prints
+# every skill, one line per group, as the person laid it out (`reconcile_skills`), and
+# `fit_page` trims only when the page needs it.
 SKILLS_LINE_CHARS = 190
 # And a count as well (20 Nov): the JobLeads review of 19 Nov asked for 8–15 skills, tailored per
 # job, and two lines of short names held up to 25. More than 15 reads as a list of everything,
@@ -70,21 +75,52 @@ def _body_lines(doc: TailoredCV, cv: MasterCV) -> list[str]:
     return [doc.summary.text, *headers, *bullets, *[education_text(e) for e in cv.education]]
 
 
+def skill_lines(doc: TailoredCV) -> list[str]:
+    """The skills section as printed: one line per group (6 Dec), else the single line."""
+    if doc.skill_groups:
+        return [f"{g.label}: {', '.join(g.items)}" for g in doc.skill_groups if g.items]
+    return [" · ".join(doc.skills)] if doc.skills else []
+
+
+# `estimate_pages`' measure of a page, in lines of body text, and of a printed line, in characters.
+# 6 Dec: fitted to RenderCV's default theme (`engineeringresumes`, A4), measured from its renders
+# of eight CVs from half a page to a page and a quarter (the last inked row of each PNG). The old
+# 46 lines at 80–95 characters, with 1.4 a role header, read 20% long: a CV of the applicant's own
+# shape — a 4-line summary, four roles with 2+1+1+1 lines, two projects with 2+1, one degree and
+# five grouped skill lines — fills one page in that theme, and was estimated at 1.3, so trimming
+# to the estimate would have cut lines the page had room for. The theme sets ~115 characters a
+# line. `tests/test_tailor_mirror.py` holds the estimate to that CV.
+PAGE_LINES = 45
+LINE_CHARS = 115
+ROLE_HEADER_LINES = 1.0
+# How far over a page `fit_page` lets the unrounded estimate go. The fit above is within about 2%
+# of the render either way, and that CV, a full page, comes out at 1.007: any less and the fit
+# step would trim a line from a CV that fits. `estimate_pages` itself rounds to a tenth.
+FIT_SLACK = 0.01
+
+
 def estimate_pages(doc: TailoredCV, cv: MasterCV) -> float:
-    def lines(chars: int, per_line: int) -> int:
+    return js_round(_pages(doc, cv) * 10) / 10
+
+
+def _pages(doc: TailoredCV, cv: MasterCV) -> float:
+    """`estimate_pages`, unrounded."""
+
+    def lines(chars: int, per_line: int = LINE_CHARS) -> int:
         return max(1, math.ceil(chars / per_line))
 
     total = 4.0  # name, contact line, rule, spacing
-    total += lines(len(doc.summary.text), 95) + 0.5
+    total += lines(len(doc.summary.text)) + 0.5
     for s in doc.sections:
         total += 1.6  # heading
         for item in s.items:
-            total += 1.4  # role header
+            total += ROLE_HEADER_LINES
             for b in item.bullets:
-                total += lines(len(b.text), 80) + 0.25
+                total += lines(len(b.text)) + 0.25
     total += 1.6 + len(cv.education) * 1.4  # education
-    total += 1.6 + lines(len(" · ".join(doc.skills)), 95)  # skills
-    return js_round((total / 46) * 10) / 10
+    skills = skill_lines(doc)
+    total += 1.6 + sum(lines(len(line)) for line in skills) if skills else 0.0
+    return total / PAGE_LINES
 
 
 # ATSC-05, the same rule `export/lint.ts` applies to the file it renders: letters, digits and
@@ -162,7 +198,7 @@ def _fit_line(names: list[str], cv_pages: int) -> list[str]:
     return out
 
 
-# The most lines a role shows (`prompts.CV_TAILOR`: "at most 3 per role").
+# The most lines a role shows (`prompts.CV_TAILOR`: "1–3 of its lines"; `nodes.tailor._mirror`).
 LINES_PER_ROLE = 3
 
 
@@ -206,6 +242,55 @@ def place_required(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence) -> T
     return doc
 
 
+def _spelling(cv: MasterCV, name: str, term: str) -> str:
+    """6 Dec: how the skills line spells the CV's skill `name` for a post asking for `term`: the
+    post's spelling when it is one of that skill's own aliases ("Kubernetes" for a "K8s" listing
+    "Kubernetes"), else the CV's name. Never "term (name)" — "automated testing (unit testing)"
+    was WERA writing a skill nobody listed. The ATS report still credits the term (`_skill_credit`).
+    """
+    skill = next((s for s in cv.skills if s.name == name), None)
+    if skill is None or _occurrences(name, term):
+        return name
+    return next((a for a in skill.aliases or [] if vocab.normalise_term(a) == vocab.normalise_term(term)), name)
+
+
+def _asks_for(skill_name: str, evidence: FitEvidence) -> JobKeyword | None:
+    """The post's keyword this skill answers, if any — said, in other words, or as the class
+    member a grouped ask names (`_skill_credit`'s rule) — required first."""
+    ranked = sorted(evidence.keywords, key=lambda k: k.weight != "required")
+    return next((k for k in ranked if text_has_ask(skill_name, k.term, k.any_of) or _skill_credit([skill_name], k)), None)
+
+
+def _grouped_skills(doc: TailoredCV, cv: MasterCV, evidence: FitEvidence) -> TailoredCV:
+    """6 Dec: the skills in the master CV's own groups and group order, every one of them.
+
+    Within a group, what the post asks for comes first and the rest follow in the CV's order, so
+    the line a recruiter's eye lands on is the relevant one without the layout changing. Every
+    master skill stays — the person's list, which they ordered — unless the page forces a trim
+    (`fit_page`), which takes the least relevant group's last skill and never one the post asks
+    for. No skill is added: the post's words for a skill the CV names differently show as the CV's
+    own (`_spelling`), and a term the CV says only in a line stays a gap, as ATSC-04 has it.
+
+    The threshold doesn't apply: with every skill shown, the line already covers all it can.
+    """
+    groups: list[SkillGroup] = []
+    for label, skills in skill_groups(cv.skills):
+        asked: list[str] = []
+        rest: list[str] = []
+        for skill in skills:
+            keyword = _asks_for(skill_text(skill), evidence)
+            if keyword is None:
+                rest.append(skill.name.strip())
+            else:
+                asked.append(_spelling(cv, skill.name, keyword.term).strip())
+        items = list(dict.fromkeys([*asked, *rest]))
+        if items:
+            groups.append(SkillGroup(label=label, items=items))
+    doc.skill_groups = groups
+    doc.skills = [i for g in groups for i in g.items]
+    return doc
+
+
 def reconcile_skills(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence, cv_pages: int, threshold: float) -> TailoredCV:
     """ATSC-02/03 without a model: cover what the post asks for by selecting from the CV's own
     skills, instead of asking the writing tier to tailor the whole CV again.
@@ -219,7 +304,13 @@ def reconcile_skills(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence, cv
     Stops at the threshold rather than covering everything it could. A skills line carrying every
     term the post happened to mention clears the robot and reads as keyword spam to the human who
     sees it next, and the human is the one who decides.
+
+    6 Dec: a CV that groups its skills ("Languages: …") keeps its groups, every skill in them
+    (`_grouped_skills`); this single, budgeted line is for a CV that lists them as one.
     """
+    if skill_groups(cv.skills):
+        return _grouped_skills(doc, cv, evidence)
+    doc.skill_groups = []
     body_lines = _body_lines(doc, cv)
     body = "\n".join(body_lines)
     master = master_cv_text(cv)
@@ -231,11 +322,10 @@ def reconcile_skills(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence, cv
     chosen: list[str] = []
     seen: set[str] = set()
 
-    def add(name: str, shown: str | None = None) -> None:
-        """`shown`, when given, is how the line spells it: the post's term, the CV's in brackets."""
+    def add(name: str) -> None:
         if name.casefold() not in seen:
             seen.add(name.casefold())
-            chosen.append(shown or name)
+            chosen.append(name)
 
     for keyword in ranked:
         # Measured on the line that will actually ship, not on everything chosen so far. The
@@ -248,11 +338,10 @@ def reconcile_skills(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence, cv
             break
         name = _skill_for_term(cv, keyword.term)
         if name is not None:
-            # The post's spelling first when the CV spells the same skill differently ("Postgres"
-            # for a post's "PostgreSQL"): a parser looks for the post's word. The CV's own stays
-            # beside it, so the line still says what the applicant wrote (14 Nov).
-            respelled = _occurrences(name, keyword.term) == 0 and not _occurrences(keyword.term, name)
-            add(name, f"{keyword.term} ({name})" if respelled else None)
+            # The CV's own spelling (6 Dec; it was "PostgreSQL (Postgres)", the post's word first
+            # with the CV's in brackets). The post's spelling only when the skill lists it as an
+            # alias, and the report credits the term either way (`_skill_credit`).
+            add(_spelling(cv, name, keyword.term))
         elif not text_has_term(body, keyword.term) and _said_otherwise(master, keyword.term) and _skill_like(keyword.term):
             # 3 Dec: no skill names it, but a line of the CV says it in its own words — so the
             # post's words go on the skills line, where a parser can read the claim.
@@ -262,13 +351,13 @@ def reconcile_skills(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence, cv
             and (via := _stands_in(master, keyword)) is not None
             and _skill_like(keyword.term)
             and not names_a_product(keyword.term)
+            and (own := _skill_for_term(cv, via)) is not None
         ):
             # 4 Dec (M10): backed through the CV's own alternative — "Claude" for "LLM platforms"
-            # any_of [Anthropic, OpenAI]. The post's word for the ask, with the CV's word beside
-            # it, as a respelled skill is: "LLM platforms (Claude)". The bracket is always a word
-            # the CV itself names (`vocab.backed_by` finds it there). Never when the post's term is
-            # itself a product: "OpenAI (Claude)" would put a vendor on the CV it doesn't name.
-            add(via, f"{keyword.term} ({via})")
+            # any_of [Anthropic, OpenAI]. 6 Dec: shown as the CV's own skill alone, and only one
+            # it lists; it was "LLM platforms (Claude)". Never when the post's term is itself a
+            # product: the report would credit OpenAI to a CV that names Claude.
+            add(own)
 
     # Then the model's own picks, for whatever space is left. It chose them against this job, so
     # they are better filler than master-CV order would be.
@@ -277,6 +366,94 @@ def reconcile_skills(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence, cv
 
     doc.skills = _fit_line(chosen, cv_pages)
     return doc
+
+
+def _skill_credit(skills: list[str], keyword: JobKeyword | AtsKeyword) -> bool:
+    """6 Dec: whether a skill shown on the page answers the keyword under its own name.
+
+    The skills line used to print "drafting contracts (Contract Drafting)" and "LLM platforms
+    (Claude)" so the post's words were on the page. The CV's own names stand alone now, and this is
+    what keeps the score from dropping for it: a term counts as on the CV when a shown skill says
+    it in other words (`vocab.backs_term`, "Contract Drafting" for "drafting contracts"), or is the
+    member of a class the post asks for (`vocab.backed_by`, "Claude" for "LLM platforms") — the
+    cases the bracketed form was written for, and no others: never for a post's term that is
+    itself a product, which the bracket never wrote either.
+    """
+    for skill in skills:
+        if backs_term(skill, keyword.term):
+            return True
+        if _skill_like(keyword.term) and not names_a_product(keyword.term) and backed_by(keyword.term, keyword.any_of, skill):
+            return True
+    return False
+
+
+def _on_page(text: str, skills: list[str], keyword: JobKeyword | AtsKeyword) -> bool:
+    """`matched`: the post's term (or one of its alternatives) on the page, or a shown skill that
+    answers it (`_skill_credit`)."""
+    return text_has_ask(text, keyword.term, keyword.any_of) or _skill_credit(skills, keyword)
+
+
+def fit_page(doc: TailoredCV, *, cv: MasterCV, evidence: FitEvidence, cv_pages: int) -> TailoredCV:
+    """6 Dec: trims the CV to `cv_pages` by `estimate_pages`, after `place_required` and
+    `reconcile_skills`. Replaces the "about 6 lines in total" the model was told, which it met by
+    dropping whole roles.
+
+    First the surplus lines: the last line of the role with the most lines — the weakest, since
+    each role's lines are strongest first — and never a role's last line, so every role stays
+    shown. A line that is the only one carrying a required keyword is passed over while there is
+    another to take (`place_required` put it there). Then, if the page is still over, skills: the
+    least relevant group's last skill, never one the post asks for. What can't be trimmed stays,
+    and the ATS card says the page is over.
+    """
+    required = [k for k in evidence.keywords if k.weight == "required"]
+
+    def carries_alone(item, line: Cited) -> bool:  # noqa: ANN001 — a CvItem
+        others = "\n".join(b.text for s in doc.sections for i in s.items for b in i.bullets if b is not line)
+        return any(text_has_ask(line.text, k.term, k.any_of) and not text_has_ask(others, k.term, k.any_of) for k in required)
+
+    while _pages(doc, cv) > cv_pages + FIT_SLACK:
+        items = [i for s in doc.sections for i in s.items if len(i.bullets) > 1]
+        if items:
+            # Most lines first; of equals, the one further down the page.
+            ranked = sorted(enumerate(items), key=lambda p: (len(p[1].bullets), p[0]), reverse=True)
+            pick = next(
+                ((i, j) for _, i in ranked for j in range(len(i.bullets) - 1, 0, -1) if not carries_alone(i, i.bullets[j])), None
+            )
+            item, index = pick or (ranked[0][1], len(ranked[0][1].bullets) - 1)
+            dropped = item.bullets.pop(index)
+            doc.omitted_bullet_ids = [
+                *doc.omitted_bullet_ids,
+                *(i for i in dropped.source_ids if i not in doc.omitted_bullet_ids),
+            ]
+            continue
+        if not _trim_skill(doc, evidence):
+            break
+    return doc
+
+
+def _trim_skill(doc: TailoredCV, evidence: FitEvidence) -> bool:
+    """One skill off for the page: the last one the post doesn't ask for, from the group with
+    fewest it does ask for (of equals, the later group). False when every skill left is asked for."""
+    if doc.skill_groups:
+        candidates = []
+        for gi, group in enumerate(doc.skill_groups):
+            asked = [_asks_for(i, evidence) is not None for i in group.items]
+            spare = [n for n, a in enumerate(asked) if not a]
+            if spare:
+                candidates.append((sum(asked), -gi, gi, spare[-1]))
+        if not candidates:
+            return False
+        _, _, gi, index = min(candidates)
+        group = doc.skill_groups[gi]
+        group.items.pop(index)
+        doc.skill_groups = [g for g in doc.skill_groups if g.items]
+        doc.skills = [i for g in doc.skill_groups for i in g.items]
+        return True
+    spare = [n for n, name in enumerate(doc.skills) if _asks_for(name, evidence) is None]
+    if not spare:
+        return False
+    doc.skills.pop(spare[-1])
+    return True
 
 
 def _coverage(body_lines: list[str], skills: list[str], evidence: FitEvidence) -> float:
@@ -290,7 +467,7 @@ def _coverage(body_lines: list[str], skills: list[str], evidence: FitEvidence) -
     # reads `matched`), so it isn't computed here. `build_ats` fills it in properly for the report.
     return ats_coverage(
         [
-            AtsKeyword(term=k.term, weight=k.weight, matched=text_has_ask(text, k.term, k.any_of), in_master_cv=True)
+            AtsKeyword(term=k.term, weight=k.weight, matched=_on_page(text, skills, k), in_master_cv=True)
             for k in evidence.keywords
         ]
     )
@@ -318,7 +495,8 @@ def build_ats(
             term=k.term,
             weight=k.weight,
             # 4 Dec (M10): literal still — the term or one of the post's own alternatives for it.
-            matched=text_has_ask(text, k.term, k.any_of),
+            # 6 Dec: or a shown skill that answers it under the CV's own name (`_skill_credit`).
+            matched=_on_page(text, doc.skills, k),
             # 3 Dec: backed when the CV says it, in the post's words or its own (`vocab.backs_term`).
             # 4 Dec (M10): or through an alternative or an equivalent (`vocab.backed_by`), with the
             # CV's word kept so the panel can say "on your CV via Claude".
@@ -479,7 +657,8 @@ def ats_score(
     """
     bullets = {i.role_id: [b.text for b in i.bullets] for s in doc.sections for i in s.items}
     bullet_text = "\n".join(t for texts in bullets.values() for t in texts)
-    latest = max(cv.experience, key=lambda r: r.start or "", default=None)
+    # 6 Dec: by month, a year-only start read as its January ("2025" against "2025-02").
+    latest = max(cv.experience, key=lambda r: ym_bounds(r.start) or "", default=None)
     latest_text = "\n".join(bullets.get(latest.id, [])) if latest else ""
 
     keyword_share: float | None = _weighted(keywords, lambda k: k.matched) if keywords else None
@@ -513,11 +692,14 @@ def ats_score(
 
     text = text if text is not None else tailored_text(doc, cv)
     stuffed = [k.term for k in keywords if _occurrences(text, k.term) > MAX_REPEATS]
-    length = ((5 if fits else 0) + (3 if not stuffed else 0) + (2 if len(doc.skills) <= MAX_SKILLS else 0)) / 10
+    # 6 Dec: the 15-skill cap is for a single list. Skills in the person's own groups are read a
+    # group at a time, the way they laid them out, and a long list there isn't keyword spam.
+    few = len(doc.skills) <= MAX_SKILLS or bool(doc.skill_groups)
+    length = ((5 if fits else 0) + (3 if not stuffed else 0) + (2 if few else 0)) / 10
     length_why = ", ".join(
         [("fits the page budget" if fits else "over the page budget"),
          (f"{', '.join(stuffed)} repeated more than {MAX_REPEATS} times" if stuffed else "no keyword repeated to excess"),
-         (f"{len(doc.skills)} skills listed" + ("" if len(doc.skills) <= MAX_SKILLS else f", more than {MAX_SKILLS}"))]
+         (f"{len(doc.skills)} skills listed" + (f" in {len(doc.skill_groups)} groups" if doc.skill_groups else "" if few else f", more than {MAX_SKILLS}"))]
     )  # fmt: skip
 
     shares: dict[str, float | None] = {"keywords": keyword_share, "evidence": evidence, "alignment": alignment, "structure": structure, "length": length}  # fmt: skip
@@ -689,8 +871,11 @@ def compare(job: Job, keywords: list[AtsKeyword], cv_text: str, *, master: str) 
         # 4 Dec (M10): backed through an alternative or an equivalent counts as in the master CV
         # (`vocab.backed_by`), so "LLM platforms" is "could add" to a CV building on Claude, not
         # "need new experience". `matched` stays the spans: the words a parser finds on the page.
+        # 6 Dec: or the report's own credit for a shown skill under the CV's name (`_skill_credit`)
+        # where the page still backs the term — "unit testing" for "automated testing" has no span.
         via = backed_by(k.term, k.any_of, master)
-        now = k.model_copy(update={"matched": bool(cv_spans), "in_master_cv": via is not None})
+        credited = k.matched and not cv_spans and backed_by(k.term, k.any_of, cv_text) is not None
+        now = k.model_copy(update={"matched": bool(cv_spans) or credited, "in_master_cv": via is not None})
         measured.append(now)
         rows.append(
             CompareKeyword(

@@ -22,12 +22,12 @@ from ..db.session import transaction
 from ..domain import dedupe
 from ..domain.guard import check_cited
 from ..domain.text import display_case
-from ..domain.vocab import cv_line_index, master_cv_text, text_has_term
+from ..domain.vocab import cv_line_index, master_cv_text, text_has_ask, text_has_term
 from ..errors import ApiError
 from ..llm.demo import PackInput, named_contact, no_stop, words
 from ..llm.gateway import structured
 from ..llm.prompts import PARAGRAPH_BRIEFS, cv_text, untrusted
-from ..schemas.cv import MasterCV, Summary
+from ..schemas.cv import MasterCV, Role, Summary
 from ..schemas.llm_outputs import LetterOutput, LetterParagraphOutput, SummaryDraft, TailorSelection
 from ..schemas.pack import (
     Cited,
@@ -40,6 +40,7 @@ from ..schemas.pack import (
     TailoredCV,
     Violation,
 )
+from .ats import LINES_PER_ROLE
 from .guard import claim_violations, guard_and_repair
 from .letter_plan import (
     SECTIONS,
@@ -51,10 +52,6 @@ from .letter_plan import (
     section_plans,
     template_paragraph,
 )
-
-# Roughly how many bullets fit, by CV length. The model is told the budget; `estimate_pages`
-# checks what actually came back.
-LINES_PER_PAGE = 6
 
 # LTR-01: a letter is 3 or 4 paragraphs. One redraft when the guard leaves fewer — two calls is
 # the most a letter is worth, and the person can always ask for changes at Gate 2.
@@ -134,23 +131,14 @@ def tailor(session: Session, inp: PackInput) -> TailoredCV:
             "keywords": _keywords(inp),
             "note": inp.note or "nothing in particular",
             "pages": str(inp.cv_pages),
-            "budget": str(inp.cv_pages * LINES_PER_PAGE),
         },
         context={"cv": cv},
         demo_input=inp,
     )
 
     lines = cv_line_index(cv)
-    sections = [
-        section
-        for kind, picks in (("experience", out.experience), ("projects", out.projects))
-        if (
-            section := CvSection(
-                kind=kind,
-                items=[item for p in picks if (item := _item(lines, p)) is not None],
-            )
-        ).items
-    ]
+    sections = _mirror(cv, out, inp)
+    shown = {i for s in sections for item in s.items for b in item.bullets for i in b.source_ids}
     doc = TailoredCV(
         job_id=inp.job.id,
         cv_version=cv.version,
@@ -161,10 +149,59 @@ def tailor(session: Session, inp: PackInput) -> TailoredCV:
         summary=(_from_master(lines, out.summary_id) if out.summary_id and _own_summary(cv) else None) or _profile(session, inp),
         sections=sections,
         skills=out.skills,
-        omitted_bullet_ids=out.omitted_bullet_ids,
+        # 6 Dec: every master line not shown, in code. The model's own list could name a line it
+        # also showed, or miss one it dropped — and a line missing here can't be put back.
+        omitted_bullet_ids=[
+            b.id for r in [*cv.experience, *cv.projects] for b in r.bullets if b.text.strip() and b.id not in shown
+        ],
         guard={"pass": True, "violations": [], "repaired": False},
     )
     return _guard_cv(session, doc, inp)
+
+
+def _mirror(cv: MasterCV, out: TailorSelection, inp: PackInput) -> list[CvSection]:
+    """6 Dec: the CV's own structure, with the model choosing only lines within each role.
+
+    Live packs dropped CPI, Goldman Sachs and the Kenya Mission, and filed projects under
+    Experience (once above the ITU job, once under both headings). The applicant laid their CV
+    out in an order, and a tailored CV that loses employers or reshuffles them reads as a
+    different person's. So the structure is decided here, not by the reply: every experience role
+    under Experience and every project under Projects, each once, in the master CV's order. What
+    the model decides is which of a role's lines show and in what order — up to
+    `LINES_PER_ROLE` of them, as it listed them.
+
+    A role the reply left out (or whose ids were all filtered by `RolePick`) still shows its one
+    best line: the one carrying most of the post's keywords, else its first. A role with no lines
+    in the master CV at all shows as its header alone — RenderCV prints an entry without
+    highlights, and the person's own CV lists it the same way.
+    """
+    picks = {p.role_id: p.bullet_ids for p in [*out.experience, *out.projects]}
+    sections: list[CvSection] = []
+    for kind, roles in (("experience", cv.experience), ("projects", cv.projects)):
+        items = [_role_item(role, picks.get(role.id, []), inp) for role in roles]
+        if items:
+            sections.append(CvSection(kind=kind, items=items))
+    return sections
+
+
+def _role_item(role: Role, picked: list[str], inp: PackInput) -> CvItem:
+    """One role's lines: the model's picks that are this role's own, in its order, up to
+    `LINES_PER_ROLE`; else its best line by the post's keywords."""
+    mine = {b.id: b for b in role.bullets if b.text.strip()}
+    ids = [i for i in dict.fromkeys(picked) if i in mine][:LINES_PER_ROLE]
+    if not ids and mine:
+        ids = [_best_line(list(mine.values()), inp).id]
+    return CvItem(role_id=role.id, bullets=[Cited(text=mine[i].text, source_ids=[i]) for i in ids])
+
+
+def _best_line(bullets: list, inp: PackInput):  # noqa: ANN001, ANN202 — Bullets
+    """The line carrying the most of the post's keywords, required counting double; the first on
+    a tie, which is the line the person put first."""
+
+    def score(text: str) -> int:
+        return sum((2 if k.weight == "required" else 1) for k in inp.evidence.keywords if text_has_ask(text, k.term, k.any_of))
+
+    return max(bullets, key=lambda b: score(b.text))  # `max` keeps the first of equals
 
 
 def _profile(session: Session, inp: PackInput) -> Cited:
@@ -220,13 +257,6 @@ def _from_master(lines: dict[str, dict[str, str]], bullet_id: str) -> Cited | No
     return Cited(text=line["text"], source_ids=[bullet_id]) if line else None
 
 
-def _item(lines: dict[str, dict[str, str]], pick) -> CvItem | None:  # noqa: ANN001 — a RolePick
-    """One role's selected lines. `None` when none of them resolved, so an empty role is dropped
-    rather than rendered as a heading with nothing under it."""
-    bullets = [b for b in (_from_master(lines, i) for i in pick.bullet_ids) if b is not None]
-    return CvItem(role_id=pick.role_id, bullets=bullets) if bullets else None
-
-
 def cv_locations(doc: TailoredCV) -> list[tuple[str, Cited]]:
     """The same location names the review screen uses for its edit targets."""
     items: list[tuple[str, Cited]] = []
@@ -258,9 +288,11 @@ def _guard_cv(session: Session, doc: TailoredCV, inp: PackInput) -> TailoredCV:
             # being rejected, and an empty profile is the right floor: it had its repair pass and
             # still couldn't be vouched for.
             doc.summary = decisions["summary"] or master_summary(inp.cv)
+        emptied: set[str] = set()
         for si, section in enumerate(doc.sections):
             for ii, item in enumerate(section.items):
                 kept: list[Cited] = []
+                had_lines = bool(item.bullets)
                 for bi, bullet in enumerate(item.bullets):
                     location = f"s{si}.i{ii}.b{bi}"
                     replacement = decisions.get(location, bullet)
@@ -271,9 +303,13 @@ def _guard_cv(session: Session, doc: TailoredCV, inp: PackInput) -> TailoredCV:
                         continue
                     kept.append(replacement)
                 item.bullets = kept
-        doc.sections = [s for s in doc.sections if any(i.bullets for i in s.items)]
+                if had_lines and not kept:
+                    emptied.add(item.role_id)
+        # A role whose every line failed goes, as before. 6 Dec: only that one — a role the master
+        # lists with no lines at all shows as its header (`_mirror`), and stays.
         for section in doc.sections:
-            section.items = [i for i in section.items if i.bullets]
+            section.items = [i for i in section.items if i.role_id not in emptied]
+        doc.sections = [s for s in doc.sections if s.items]
     doc.guard = result
     # Also covers the model simply not writing one. A tailored CV always carries a profile when
     # the master has one to carry.
@@ -360,6 +396,14 @@ def write_letter(
     session: Session, inp: PackInput, doc: TailoredCV, *, mode: str | None = None
 ) -> tuple[CoverLetter, LetterStats]:
     """`letter`, with what it took. `mode` overrides the configured one, for the eval."""
+    # 6 Dec: with a master cover letter saved, the letter is adapted from it first; None (no letter,
+    # or an adaptation that failed its checks twice) goes on to the configured mode. A `mode` given
+    # (the eval) compares the modes themselves, so it skips this.
+    if mode is None:
+        from .letter_adapt import from_master
+
+        if (adapted := from_master(session, inp, doc)) is not None:
+            return adapted
     mode = mode or wera().letters.mode
     with logfire.span("letter {mode}", mode=mode, job_id=inp.job.id) as span:
         made, stats = _by_paragraphs(session, inp, doc) if mode == "paragraphs" else _single(session, inp, doc)

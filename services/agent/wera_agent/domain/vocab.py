@@ -760,6 +760,32 @@ def skill_text(skill: Skill) -> str:
     return " · ".join([skill.name, *(skill.aliases or [])])
 
 
+# 6 Dec: where a grouped CV's ungrouped skills go — the web editor's `OTHER_SKILLS` too.
+OTHER_SKILLS = "Other skills"
+
+
+def skill_groups(skills: list[Skill]) -> list[tuple[str, list[Skill]]]:
+    """6 Dec: the CV's skills in its own groups ("Languages", "AI & agents"), in the order the
+    groups first appear, each group's skills in CV order; ungrouped skills last, under
+    `OTHER_SKILLS`. Empty when the CV groups none of them: a CV laid out as one list stays one.
+    A group's spelling is its first; "languages" later is the same group."""
+    named = [s for s in skills if s.name.strip()]
+    if not any((s.group or "").strip() for s in named):
+        return []
+    groups: dict[str, tuple[str, list[Skill]]] = {}
+    rest: list[Skill] = []
+    for s in named:
+        label = (s.group or "").strip()
+        if not label:
+            rest.append(s)
+            continue
+        groups.setdefault(label.casefold(), (label, []))[1].append(s)
+    out = list(groups.values())
+    if rest:
+        out.append((OTHER_SKILLS, rest))
+    return out
+
+
 def role_header(role: Role) -> str:
     """The line the export prints above a role's bullets (`export/content.ts`'s `row` block)."""
     return f"{role.title} — {role.org}" + (f", {role.location}" if role.location else "")

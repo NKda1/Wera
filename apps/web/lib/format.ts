@@ -153,10 +153,15 @@ export function formatTime(iso: string | undefined): string {
 
 export const year = (ym?: string) => ym?.slice(0, 4) ?? "";
 
-/** TAIL-02: role dates come from the master CV, never from model output. Shared by the review paper and the exports. */
+/** TAIL-02: role dates come from the master CV, never from model output. Shared by the review paper and the exports.
+ *  Years only, so a year-only date ("2025", 6 Dec) reads the same as a month: "2025 – present". An undated
+ *  project prints nothing, and a role with only one of its dates prints that one, never " – present". */
 export function roleDates(role: Pick<Role, "start" | "end">): string {
+  const start = year(role.start);
   const end = role.end === "present" ? "present" : year(role.end);
-  return year(role.start) === end ? end : `${year(role.start)} – ${end}`;
+  if (!start) return end === "present" ? "" : end;
+  if (!end) return start;
+  return start === end ? end : `${start} – ${end}`;
 }
 
 // 4 Dec (M12): every country by its region, as the agent's `places` groups them (GeoNames

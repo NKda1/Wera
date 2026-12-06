@@ -183,6 +183,13 @@ CREATE TABLE IF NOT EXISTS master_cv (
 	PRIMARY KEY (user_id, version)
 );
 
+CREATE TABLE IF NOT EXISTS master_letter (
+	user_id VARCHAR(64) NOT NULL,
+	data JSONB NOT NULL,
+	saved_at VARCHAR(32) NOT NULL,
+	PRIMARY KEY (user_id)
+);
+
 CREATE TABLE IF NOT EXISTS provider_calls_daily (
 	id SERIAL NOT NULL,
 	day VARCHAR(10) NOT NULL,
@@ -335,6 +342,7 @@ alter table jobs enable row level security;
 alter table kv enable row level security;
 alter table llm_calls enable row level security;
 alter table master_cv enable row level security;
+alter table master_letter enable row level security;
 alter table provider_calls_daily enable row level security;
 alter table search_profile enable row level security;
 alter table settings enable row level security;

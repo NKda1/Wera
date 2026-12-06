@@ -60,7 +60,21 @@ class Salary(Model):
 class Ats(Model):
     # The employer's own system. The last four are international organisations' (SRCH-34), where
     # `board_token` is the organisation's id in config/organisations.yaml.
-    vendor: Literal["greenhouse", "lever", "ashby", "recruitee", "personio", "workable", "smartrecruiters", "teamtailor", "bamboohr", "un_careers", "taleo", "workday", "successfactors"]
+    vendor: Literal[
+        "greenhouse",
+        "lever",
+        "ashby",
+        "recruitee",
+        "personio",
+        "workable",
+        "smartrecruiters",
+        "teamtailor",
+        "bamboohr",
+        "un_careers",
+        "taleo",
+        "workday",
+        "successfactors",
+    ]
     board_token: str
     job_id: str
 

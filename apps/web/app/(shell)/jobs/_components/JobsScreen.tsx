@@ -30,9 +30,8 @@ import type { Jump } from "./jump";
 // Opened on a click, so loaded on one: the dialogs stay out of the shortlist's first bundle.
 const ImportDialog = dynamic(() => import("./ImportDialog").then((m) => m.ImportDialog));
 const SearchDialog = dynamic(() => import("./SearchRun").then((m) => m.SearchDialog));
-// 4 Dec (M4): the same for the reject reason and "find the full ad" dialogs.
+// 4 Dec (M4): the same for the reject reason dialog.
 const ReasonDialog = dynamic(() => import("@/lib/ui/ReasonDialog").then((m) => m.ReasonDialog));
-const FullAdDialog = dynamic(() => import("@/lib/ui/FullAdDialog").then((m) => m.FullAdDialog));
 
 /** 4 Dec (M4): the Search dialog once `places` has arrived (it streams; see the page). */
 function SearchDialogWithPlaces({ places, ...props }: Omit<ComponentProps<typeof SearchDialog>, "places"> & { places: Promise<PlaceOption[]> }) {
@@ -222,8 +221,6 @@ export function JobsScreen({
   const [busyId, setBusyId] = useState<string>();
   const [rejecting, setRejecting] = useState<ScoredJob>();
   const [duplicate, setDuplicate] = useState<{ job: ScoredJob; message: string }>();
-  // 23 Nov (MATCH-04): an approve WERA could only draft from a job API's summary.
-  const [askAd, setAskAd] = useState<{ job: ScoredJob; summary: string | null }>();
   const [topN, setTopN] = useState(false);
   const [importing, setImporting] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -316,9 +313,12 @@ export function JobsScreen({
     setBusyId(job.id);
     hide(job.id);
     try {
-      await api.decide(job.id, d);
+      const out = await api.decide(job.id, d);
       if (d.action === "approve") {
-        toast({ tone: "ok", message: `Approved ${job.title}. Drafting your pack…`, action: { label: "View", onClick: () => router.push("/review") } });
+        // 6 Dec: an approve no longer stops to ask for the ad WERA couldn't find — it drafts from
+        // the summary, and the pack in Review offers "Paste the full ad" to redraft.
+        const from = out.descriptionStatus === "full" ? "" : " from the ad's summary";
+        toast({ tone: "ok", message: `Approved ${job.title}. Drafting your pack${from}…`, action: { label: "View", onClick: () => router.push("/review") } });
       } else if (d.action === "snooze") {
         const until = new Date(Date.now() + (d.days ?? 1) * 864e5).toISOString();
         toast({ tone: "ok", message: `Snoozed ${job.company} until ${formatDate(until, { weekday: "short", day: "numeric", month: "short" })}.` });
@@ -331,8 +331,6 @@ export function JobsScreen({
       unhideLocal(job.id);
       if (err instanceof ApiRequestError && err.code === "DUPLICATE_APPLICATION") {
         setDuplicate({ job, message: err.message });
-      } else if (err instanceof ApiRequestError && err.code === "FULL_AD_NEEDED") {
-        setAskAd({ job, summary: err.fields?.summary ?? job.descriptionMd ?? null });
       } else {
         toast({ tone: "error", message: err instanceof Error ? err.message : "That didn't work." });
       }
@@ -849,27 +847,6 @@ export function JobsScreen({
         </ol>
         {filters.length ? <p className="mt-4 text-small text-ink-2">Only jobs that match your current filters are included.</p> : null}
       </Dialog>
-
-      {askAd ? (
-        <FullAdDialog
-          open
-          mode="approve"
-          job={askAd.job}
-          summary={askAd.summary}
-          onClose={() => setAskAd(undefined)}
-          onDone={(_job, how) => {
-            const job = askAd.job;
-            setAskAd(undefined);
-            hide(job.id);
-            toast({
-              tone: "ok",
-              message: how === "pasted" ? `Approved ${job.title} with the ad you pasted. Drafting your pack…` : `Approved ${job.title}. Drafting from the summary…`,
-              action: { label: "View", onClick: () => router.push("/review") },
-            });
-            router.refresh();
-          }}
-        />
-      ) : null}
 
       <Dialog
         open={!!duplicate}

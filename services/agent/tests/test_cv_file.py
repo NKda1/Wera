@@ -227,10 +227,26 @@ class TestRender:
         document, _ = cv_yaml.build(tailored(demo_cv), demo_cv)
         assert "+44 7700 900123" in extracted(cv_pdf.render(document, CONTACT, on=ON))
 
-    def test_the_address_stands_in_for_the_cvs_location(self, demo_cv):
-        document, _ = cv_yaml.build(tailored(demo_cv), demo_cv)
+    def test_the_cvs_location_wins_over_the_stored_address(self, demo_cv):
+        """6 Dec: the stored address only stands in when the CV gives no place. It won, so the demo
+        contact's "London" headed a Geneva CV."""
+        cv = demo_cv.model_copy(update={"person": demo_cv.person.model_copy(update={"location": "Geneva, Switzerland"})})
+        document, _ = cv_yaml.build(tailored(cv), cv)
+        out = extracted(cv_pdf.render(document, CONTACT.model_copy(update={"address": "Flat 2, 10 Kew Road"}), on=ON))
+        assert "Geneva, Switzerland" in out and "Kew Road" not in out
+
+    def test_the_address_stands_in_when_the_cv_has_no_location(self, demo_cv):
+        cv = demo_cv.model_copy(update={"person": demo_cv.person.model_copy(update={"location": ""})})
+        document, _ = cv_yaml.build(tailored(cv), cv)
         out = extracted(cv_pdf.render(document, CONTACT.model_copy(update={"address": "Flat 2, 10 Kew Road"}), on=ON))
         assert "Flat 2, 10 Kew Road" in out
+
+    def test_a_year_only_date_renders(self, demo_cv):
+        """6 Dec: RenderCV takes YYYY; a month start ending in the same bare year goes as the year."""
+        first = demo_cv.experience[0].model_copy(update={"start": "2025-06", "end": "2025"})
+        cv = demo_cv.model_copy(update={"experience": [first, *demo_cv.experience[1:]]})
+        document, _ = cv_yaml.build(tailored(cv), cv)
+        assert cv_pdf.render(document, CONTACT, on=ON).startswith(b"%PDF")
 
     def test_the_preview_is_page_images(self, demo_cv):
         document, _ = cv_yaml.build(tailored(demo_cv), demo_cv)

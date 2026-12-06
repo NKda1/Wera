@@ -10,15 +10,16 @@ violations and in the "which line did this come from" view, and a person has to 
 follow them.
 
 Dates get the same treatment. A CV writes them every way there is ("Sept 2024", "09/2024",
-"2024-09", "Summer 2024"), and the stored contract wants `YYYY-MM`. Rejecting a whole CV over
-one badly written date would be a poor trade for the person who just uploaded it, so what can
-be read is repaired here and what can't becomes a blank the person fills in.
+"2024-09", "Summer 2024"), and the stored contract wants `YYYY-MM`, or `YYYY` when the CV gives
+only a year. Rejecting a whole CV over one badly written date would be a poor trade for the
+person who just uploaded it, so what can be read is repaired here and what can't becomes a blank
+the person fills in.
 """
 
 import re
 
 from ..schemas.cv import Bullet, Education, Language, Link, MasterCV, Person, Role, Skill, Summary
-from ..schemas.llm_outputs import ParsedCv, ParsedRole
+from ..schemas.llm_outputs import ParsedCv, ParsedRole, ParsedSkill
 from .text import slug
 
 MONTHS = {
@@ -31,6 +32,8 @@ ISO = re.compile(r"^(\d{4})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?$")  # 2024-09, 2024
 SLASH = re.compile(r"^(\d{1,2})[-/.](\d{4})$")  # 09/2024, 09-2024
 DAY_FIRST = re.compile(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$")  # 01/09/2024
 YEAR = re.compile(r"^(\d{4})$")
+# 6 Dec: "Summer 2025", "Summer of 2025", "Q3 2024" name a year and no month, so they are that year.
+SEASON = re.compile(r"(?i)^(?:spring|summer|autumn|fall|winter|q[1-4])(?:\s+of)?[\s,]+(\d{4})$")
 # 3 Dec: "Oct 2023 – Jan 2024" in one field. A hyphen only counts with spaces round it, so
 # "2024-09" and "Sep-2024" stay one date.
 RANGE = re.compile(r"(?i)\s+(?:-|to|until)\s+|\s*[–—]\s*")
@@ -44,26 +47,30 @@ def _month_named(word: str) -> int:
     return MONTHS.get(word[:4], 0) or MONTHS.get(word[:3], 0) if len(word) >= 3 else 0
 
 
-def year_month(raw: str | None, *, default_month: int = 1) -> str | None:
-    """`YYYY-MM` from however the CV wrote it, or None when there is nothing to read.
+def year_month(raw: str | None, *, end: bool = False) -> str | None:
+    """`YYYY-MM` from however the CV wrote it, `YYYY` for a year alone, or None when there is
+    nothing to read.
 
-    A bare year becomes January — or December for an end date, via `default_month`, so a role
-    written as "2022 – 2024" spans the whole period rather than collapsing to a month.
+    6 Dec: a bare year stays a year. It was padded to January (or December for an end), so
+    "2025 to Present" was stored as January 2025 and every export printed a month the person never
+    wrote; `domain.dates.ym_bounds` does that padding for arithmetic only. A season or a quarter
+    ("Summer 2025", "Q3 2024") is its year, for the same reason: it names no month.
 
     3 Dec: a CS CV's project failed to save twice because its start came through blank, and the
     blank only showed as "projects.0.start" on save. So more of the ways a CV writes a month are
     read, as long as each has one reading: a full date ("01/09/2024", day first as UK CVs write it,
     unless the first number can't be a month), "1 Sep 2024", "Sep-2024", "September, 2024",
-    "Sep '24", and a whole range in one field (its first date for a start, its last for an end).
-    A season or a quarter still arrives blank: "Summer 2024" names no month, and guessing one would
-    feed freshness a date nobody wrote.
+    "Sep '24", and a whole range in one field (its first date for a start, its last for an `end`).
     """
     value = (raw or "").strip().rstrip(".,;")
     if not value or PRESENT.match(value):
         return None
     if len(parts := [p for p in RANGE.split(value) if p.strip()]) > 1:
-        return year_month(parts[-1] if default_month == 12 else parts[0], default_month=default_month)
+        return year_month(parts[-1] if end else parts[0], end=end)
 
+    if (m := YEAR.match(value)) or (m := SEASON.match(value)):
+        year = int(m.group(1))
+        return f"{year:04d}" if 1900 <= year <= 2100 else None
     if m := ISO.match(value):
         year, month = int(m.group(1)), int(m.group(2))
     elif m := SLASH.match(value):
@@ -76,8 +83,6 @@ def year_month(raw: str | None, *, default_month: int = 1) -> str | None:
         year = int(m.group(2)) if len(m.group(2)) == 4 else 2000 + int(m.group(2)[1:])
         if not month:
             return None
-    elif m := YEAR.match(value):
-        year, month = int(m.group(1)), default_month
     else:
         return None
 
@@ -86,11 +91,14 @@ def year_month(raw: str | None, *, default_month: int = 1) -> str | None:
     return f"{year:04d}-{month:02d}"
 
 
-def _end(raw: str | None) -> str:
-    """An end date, or `present` — which is what an open-ended role means and what §6.1 stores."""
+def _end(raw: str | None, *, undated: bool = False) -> str:
+    """An end date, or `present` — which is what an open-ended role means and what §6.1 stores.
+
+    6 Dec: blank for an `undated` project (no start, no end on the CV). "present" there printed
+    "– present" beside a project the person never dated."""
     if not (raw or "").strip() or PRESENT.match(raw or ""):
-        return "present"
-    return year_month(raw, default_month=12) or "present"
+        return "" if undated and not (raw or "").strip() else "present"
+    return year_month(raw, end=True) or ("" if undated else "present")
 
 
 def _unique(base: str, taken: set[str]) -> str:
@@ -111,10 +119,11 @@ def _role_id(prefix: str, org: str, index: int, taken: set[str]) -> str:
     return _unique(f"{prefix}-{name}" if name else f"{prefix}-{index + 1}", taken)
 
 
-def _roles(parsed: list[ParsedRole], prefix: str, taken: set[str]) -> list[Role]:
+def _roles(parsed: list[ParsedRole], prefix: str, taken: set[str], *, project: bool = False) -> list[Role]:
     out: list[Role] = []
     for index, role in enumerate(parsed):
         role_id = _role_id(prefix, role.org, index, taken)
+        start = year_month(role.start) or ""
         out.append(
             Role(
                 id=role_id,
@@ -123,8 +132,8 @@ def _roles(parsed: list[ParsedRole], prefix: str, taken: set[str]) -> list[Role]
                 location=(role.location or "").strip() or None,
                 # `start` is required by the contract; an unreadable one becomes a blank the
                 # person fills in on the CV page, flagged there rather than guessed at here.
-                start=year_month(role.start) or "",
-                end=_end(role.end),
+                start=start,
+                end=_end(role.end, undated=project and not start),
                 bullets=[
                     Bullet(id=f"{role_id}-{n:02d}", text=text.strip(), tags=[])
                     for n, text in enumerate((b for b in role.bullets if b.strip()), start=1)
@@ -142,7 +151,7 @@ def to_master_cv(parsed: ParsedCv, *, version: int) -> MasterCV:
     """
     taken: set[str] = set()
     experience = _roles(parsed.experience, "exp", taken)
-    projects = _roles(parsed.projects, "prj", taken)
+    projects = _roles(parsed.projects, "prj", taken, project=True)
 
     education: list[Education] = []
     for index, entry in enumerate(parsed.education):
@@ -152,7 +161,7 @@ def to_master_cv(parsed: ParsedCv, *, version: int) -> MasterCV:
                 degree=entry.degree.strip(),
                 institution=entry.institution.strip(),
                 start=year_month(entry.start),
-                end=year_month(entry.end, default_month=12),
+                end=year_month(entry.end, end=True),
                 notes=None,
             )
         )
@@ -217,16 +226,17 @@ def repair_skills(cv: MasterCV) -> MasterCV:
     return cv.model_copy(update=_skills_and_languages(list(cv.skills), list(cv.languages)))
 
 
-def _skills(names: list[str]) -> list[Skill]:
+def _skills(parsed: list[ParsedSkill]) -> list[Skill]:
     """De-duplicated, order kept, each registered as proficient (18 Nov): a skill on a CV is one
     the person claims, and leaving the level unset made an uploaded CV's skills count for nothing
     in the editor. Never "expert" — a guessed expert is a claim the person never made; they can
-    raise or lower any of them."""
+    raise or lower any of them. 6 Dec: with the CV's own category, when it gave one."""
     seen: set[str] = set()
     out = []
-    for name in names:
-        clean = name.strip()
+    for skill in parsed:
+        clean = skill.name.strip()
         if clean and clean.casefold() not in seen:
             seen.add(clean.casefold())
-            out.append(Skill(name=clean, aliases=None, level="proficient"))
+            group = (skill.group or "").strip().rstrip(":").strip()[:40] or None
+            out.append(Skill(name=clean, aliases=None, level="proficient", group=group))
     return out

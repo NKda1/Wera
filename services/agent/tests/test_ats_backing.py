@@ -181,12 +181,15 @@ class TestThePackPlacesTheTermLiterally:
         # 2 + 1 of 2 + 2 + 1: the honest ceiling, with the Court of Protection still a gap.
         assert report.coverage == pytest.approx(3 / 5)
 
-    def test_a_skill_that_says_it_in_other_words_is_shown_beside_the_posts(self, setup):
+    def test_a_skill_that_says_it_in_other_words_is_shown_as_the_cv_says_it(self, setup):
+        """6 Dec: it was "drafting contracts (Contract Drafting)". The CV's own skill now stands
+        alone, and the report credits the post's term to it, so the score doesn't drop."""
         cv, job, evidence, doc = setup
         cv = cv.model_copy(update={"skills": [Skill(name="Contract Drafting", level="proficient")]})
         evidence = evidence.model_copy(update={"keywords": [JobKeyword(term="drafting contracts", weight="required")]})
         doc = reconcile_skills(doc, cv=cv, evidence=evidence, cv_pages=2, threshold=1.0)
-        assert doc.skills == ["drafting contracts (Contract Drafting)"]
+        assert doc.skills == ["Contract Drafting"]
+        assert build_ats(doc, cv=cv, evidence=evidence, cv_pages=2, job=job).keywords[0].matched
 
 
 class TestSkillsRepair:

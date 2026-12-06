@@ -4,11 +4,13 @@ import {
   carryNote,
   checkNotes,
   cleanAliases,
+  cvSkillGroups,
   digest,
   dirtySections,
   fieldId,
   groupSkills,
   hasSkill,
+  hasSkillGroups,
   issueLabel,
   moveSkill,
   neighbour,
@@ -133,6 +135,28 @@ describe("skill chips", () => {
     ]);
     // A suggestion added since the save says its jobs; the list keeps the CV's indices.
     expect(groups.find((g) => g.id === "new")!.items[0]).toMatchObject({ index: 4, jobs: 5 });
+  });
+
+  it("shows a CV's own groups in the order it uses them, ungrouped skills last (6 Dec)", () => {
+    const skills: Skill[] = [
+      { name: "Python", group: "Languages" },
+      { name: "Excel" },
+      { name: "PostgreSQL", group: "Data" },
+      { name: "Docker", group: "Other skills" },
+      { name: "SQL", group: "Languages" },
+    ];
+    expect(hasSkillGroups(skills)).toBe(true);
+    expect(hasSkillGroups(cv.skills)).toBe(false);
+    const groups = cvSkillGroups(skills, insights);
+    expect(groups.map((g) => [g.label, g.group, g.items.map((x) => x.skill.name)])).toEqual([
+      ["Languages", "Languages", ["Python", "SQL"]],
+      ["Data", "Data", ["PostgreSQL"]],
+      ["Other skills", null, ["Excel", "Docker"]],
+    ]);
+    expect(groups[0].items.map((x) => [x.index, x.jobs])).toEqual([
+      [0, 16],
+      [4, null],
+    ]);
   });
 
   it("is one plain list until the insights arrive", () => {

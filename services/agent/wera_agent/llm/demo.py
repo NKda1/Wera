@@ -16,7 +16,7 @@ from ..config import wera
 from ..domain.guard import check_cited
 from ..domain.questions import SENSITIVE, kind, links_answer
 from ..domain.vocab import master_cv_text, skill_text, text_has_term
-from ..nodes.ats import build_ats, place_required, reconcile_skills
+from ..nodes.ats import build_ats, fit_page, place_required, reconcile_skills
 from ..schemas.cv import Bullet, MasterCV, Role
 from ..schemas.jobs import FitEvidence, Job
 from ..schemas.pack import (
@@ -117,6 +117,18 @@ def _select_bullets(inp: PackInput, total: int, per_role: int, extra_terms: list
         if role.id in chosen:
             chosen[role.id].sort(key=lambda b, r=role: r.bullets.index(b))
     return chosen
+
+
+def _mirror_bullets(inp: PackInput, per_role: int) -> dict[str, list[Bullet]]:
+    """6 Dec: lines as `cv.tailor` is now asked for them — every role and project, each with up
+    to `per_role` of its lines that carry the post's keywords, else its first. No total budget:
+    the real path trims to the page in code (`ats.fit_page`), and so does `generate_pack`."""
+    scored = _select_bullets(inp, 10**6, per_role, [])
+    out: dict[str, list[Bullet]] = {}
+    for role in [*inp.cv.experience, *inp.cv.projects]:
+        lines = [b for b in role.bullets if b.text.strip()]
+        out[role.id] = scored.get(role.id) or lines[:1]
+    return out
 
 
 def _tailor_skills(inp: PackInput) -> list[str]:
@@ -412,18 +424,15 @@ def _build_answers(inp: PackInput, doc: TailoredCV) -> list[AnswerItem]:
 
 
 def generate_pack(inp: PackInput) -> Pack:
-    short = bool(re.search(r"\b(short|shorter|trim|tighter|one page|1 page)\b", inp.note or "", re.I))
-    total = 5 if inp.cv_pages == 1 else 9
-    per_role = 2 if inp.cv_pages == 1 or short else 3
-    if short:
-        total -= 1
+    _total, per_role = _budget(inp)
 
     # ATSC-02/03: select, then cover the job's keywords from the CV's own skills. The same two
     # steps the real path takes (`drafting.step_cv`), and for the same reason — the re-tailor
-    # loop that used to be here is gone.
-    doc = _build_cv(inp, _select_bullets(inp, total, per_role, []))
+    # loop that used to be here is gone. 6 Dec: and then to the page (`ats.fit_page`).
+    doc = _build_cv(inp, _mirror_bullets(inp, per_role))
     doc = place_required(doc, cv=inp.cv, evidence=inp.evidence)
     doc = reconcile_skills(doc, cv=inp.cv, evidence=inp.evidence, cv_pages=inp.cv_pages, threshold=wera().ats_threshold)
+    doc = fit_page(doc, cv=inp.cv, evidence=inp.evidence, cv_pages=inp.cv_pages)
     letter = _build_letter(inp, doc)
     ats = build_ats(doc, cv=inp.cv, evidence=inp.evidence, cv_pages=inp.cv_pages, job=inp.job, letter=letter)
 
@@ -486,8 +495,8 @@ def _tailor_output(inp: PackInput) -> dict:
     contract (DEMO-02), and a responder that still returned text would be the one place where a
     drifted CV was representable.
     """
-    total, per_role = _budget(inp)
-    chosen = _select_bullets(inp, total, per_role, [])
+    _total, per_role = _budget(inp)
+    chosen = _mirror_bullets(inp, per_role)
     cv = inp.cv
     used = {b.id for bs in chosen.values() for b in bs}
 
@@ -570,6 +579,53 @@ def _paragraph_output(inp: PackInput, context: dict | None) -> dict:
     job = inp.job
     text, cited = template_paragraph(p, inp.cv, title=job.title, company=job.company, intermediary=is_intermediary(job.company))
     return {"text": text, "sourceIds": cited}
+
+
+def _adapt_output(inp: PackInput, context: dict | None) -> dict:
+    """The letter adapted from the person's own, as `letter.adapt` would return it (6 Dec).
+
+    Deterministic: their paragraphs in order, less any sentence that names something this job, its
+    company and their CV don't (the company it was written for); the role named at the end of the
+    opening; the tailored CV's first line brought in after it; and sentences off the longest
+    paragraphs until it fits 230 words. Their words and the CV's, each cited, so it passes the guard
+    as a careful model's adaptation would — and a test that spoils one sees it written again.
+    """
+    from ..nodes.letter_adapt import known_text, leftover_names
+
+    master = (context or {}).get("master")
+    if master is None:
+        raise KeyError("letter.adapt needs the master letter in validation context")
+    job, known = inp.job, known_text(inp)
+    paragraphs: list[dict] = []
+    for p in master.paragraphs:
+        kept = [s for s in re.split(r"(?<=[.!?])\s+", p.text) if s and not leftover_names(s, master, known)]
+        if kept:
+            paragraphs.append({"sentences": kept, "sourceIds": [p.id]})
+    paragraphs = paragraphs[:4]
+    if paragraphs:
+        paragraphs[0]["sentences"].append(f"That is what I would bring to the {job.title} role at {job.company}.")
+    tailored = [b for s in (inp.doc.sections if inp.doc else []) for item in s.items for b in item.bullets if b.source_ids]
+    first = tailored[0] if tailored else None
+    if first is None:
+        line = next((b for r in inp.cv.experience for b in r.bullets), None)
+        first = Cited(text=line.text, source_ids=[line.id]) if line else None
+    if first is not None:
+        proof = {"sentences": [f"One line from my CV says it best: {no_stop(first.text)}."], "sourceIds": first.source_ids[:1]}
+        paragraphs.insert(1 if paragraphs else 0, proof)
+    while len(paragraphs) < 3:
+        paragraphs.append(
+            {"sentences": [f"My CV is attached, and I would welcome a conversation about the {job.title} role."], "sourceIds": []}
+        )
+
+    def total() -> int:
+        return sum(words(s) for p in paragraphs for s in p["sentences"])
+
+    while total() > 230:
+        longest = max(paragraphs, key=lambda p: (len(p["sentences"]) > 1, sum(words(s) for s in p["sentences"])))
+        if len(longest["sentences"]) <= 1:
+            break
+        longest["sentences"].pop(-2 if longest is paragraphs[0] else -1)
+    return {"paragraphs": [{"text": " ".join(p["sentences"]), "sourceIds": p["sourceIds"]} for p in paragraphs]}
 
 
 def _answers_output(inp: PackInput) -> dict:
@@ -874,14 +930,19 @@ def _demo_role_head(line: str) -> tuple[str, str, str, str]:
     return title, org, start, end
 
 
-def _demo_terms(lines: list[str]) -> list[str]:
-    """A skills section, however it was punctuated."""
-    out: list[str] = []
+def _demo_terms(lines: list[str]) -> list[dict]:
+    """A skills section, however it was punctuated. 6 Dec: a "Languages: Python, SQL" row's label
+    is its skills' group, as `cv.parse` is asked to return it."""
+    out: list[dict] = []
     for line in lines:
-        for term in re.split(r"[,;•|/]|\s{2,}", _BULLET.sub("", line)):
-            clean = re.sub(r"^\s*[A-Za-z ]+:\s*", "", term).strip(" .")
-            if 1 < len(clean) <= 40 and clean.casefold() not in {o.casefold() for o in out}:
-                out.append(clean)
+        row = _BULLET.sub("", line)
+        label = re.match(r"^\s*([A-Za-z][A-Za-z &/-]{0,38}):\s*", row)
+        group = label.group(1).strip() if label else None
+        for term in re.split(r"[,;•|/]|\s{2,}", row[label.end() :] if label else row):
+            clean = re.sub(r"^\s*[A-Za-z ]+:\s*", "", term).strip(" ")
+            clean = clean.rstrip(".") if clean.startswith(".") else clean.strip(".")  # ".NET" keeps its dot
+            if 1 < len(clean) <= 40 and clean.casefold() not in {o["name"].casefold() for o in out}:
+                out.append({"name": clean, "group": group})
     return out[:40]
 
 
@@ -1089,6 +1150,8 @@ def respond(task: str, variables: dict, context: dict | None, demo_input: PackIn
         return _letter_output(demo_input)
     if task == "letter.paragraph":
         return _paragraph_output(demo_input, context)
+    if task == "letter.adapt":
+        return _adapt_output(demo_input, context)
     if task == "answers.draft":
         return _answers_output(demo_input)
     raise KeyError(f"No demo responder for task {task!r}. Add one here, next to the real prompt.")

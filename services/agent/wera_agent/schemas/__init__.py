@@ -30,13 +30,14 @@ from .api import (
     TestResult,
 )
 from .applications import Application, ApplicationListItem, ApplicationWithJob
-from .cv import Contact, CvLine, MasterCV
+from .cv import Contact, ContactProposal, CvLine, CvProposal, MasterCV
 from .cv_file import CvFile, CvFileIn, CvPreview
 from .cv_insights import CvInsights, MasterCvPreview
 from .cv_profile import CvProfile
 from .cv_strength import CvReview, CvStrength
 from .jobs import FitEvidence, FitReport, FitWeights, Job, ScoredJob
 from .learning import SuggestionList
+from .letter import MasterLetter, MasterLetterIn, MasterLetterParseIn
 from .pack import AnswerItem, AtsCompare, AtsReport, CoverLetter, JobAnalysis, Pack, TailoredCV, WritingReport
 from .persona import JobPreferences, PersonaOptions
 from .profile import SavedProfile, SearchProfile
@@ -48,6 +49,9 @@ from .upskills import UpskillsAiSummary, UpskillsAiSummaryState, UpskillsLine, U
 # Responses describe what the web app receives; request bodies what it sends.
 RESPONSES = [
     MasterCV,
+    CvProposal,
+    ContactProposal,
+    MasterLetter,
     UpskillsReport,
     UpskillsVersion,
     UpskillsAiSummary,
@@ -107,6 +111,8 @@ RESPONSES = [
     ApiErrorBody,
 ]
 REQUESTS = [
+    MasterLetterIn,
+    MasterLetterParseIn,
     DecisionIn,
     DescriptionIn,
     ApplicationPatchIn,

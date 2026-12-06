@@ -831,7 +831,8 @@ class TestOutputContracts:
             "omittedBulletIds": [],
         }
         out = TailorSelection.model_validate(payload, context={"cv": cv})
-        assert out.experience[0].bullet_ids == []  # left out, and `nodes.tailor._item` drops the role
+        # Left out; 6 Dec: `nodes.tailor._mirror` then shows the role with its own best line.
+        assert out.experience[0].bullet_ids == []
 
     def test_a_line_cannot_be_filed_under_another_role(self, store):
         """The failure mode an ids-only contract introduces, and the one it has to refuse: both

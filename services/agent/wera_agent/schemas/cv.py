@@ -7,11 +7,14 @@ from pydantic import WithJsonSchema
 
 from .base import Model, Opt, check, required
 
-_YM = re.compile(r"^\d{4}-\d{2}$")
+# 6 Dec: a year alone is allowed ("2025"), because CVs write it that way ("2025 to Present",
+# "Summer 2025") and padding it to January or December invented a month the person never wrote.
+# Stored as written; `domain.dates.ym_bounds` turns it into a month for arithmetic only.
+_YM = re.compile(r"^\d{4}(-\d{2})?$")
 
 type YearMonth = Annotated[
     str,
-    check(lambda v: bool(_YM.match(v)), "year_month", "Use YYYY-MM"),
+    check(lambda v: bool(_YM.match(v)), "year_month", "Use YYYY or YYYY-MM"),
     WithJsonSchema({"type": "string", "pattern": _YM.pattern}),
 ]
 type SkillLevel = Literal["familiar", "proficient", "expert"]
@@ -35,7 +38,8 @@ class Role(Model):
     # cannot be saved that way. The same split as the rest of CV-03: a proposal is permissive,
     # what gets stored is not.
     start: YearMonth | Literal[""]
-    end: YearMonth | Literal["present"]
+    # 6 Dec: blank too, for an undated project (`put_cv` still refuses it on experience).
+    end: YearMonth | Literal["present", ""]
     bullets: list[Bullet]
 
 
@@ -73,6 +77,9 @@ class Skill(Model):
     name: NonEmpty
     aliases: Opt[list[str]] = None
     level: Opt[SkillLevel] = None
+    # 6 Dec: the CV's own category ("Languages", "AI & agents"), kept from "Languages: …" lines
+    # and printed as one line per group, the way the person laid the skills out. None: ungrouped.
+    group: Opt[Annotated[str, check(lambda v: len(v) <= 40, "group", "Keep a group name to 40 characters")]] = None
 
 
 class Language(Model):
@@ -97,6 +104,23 @@ class Contact(Model):
     email: str
     phone: Opt[str] = None
     address: Opt[str] = None
+
+
+class ContactProposal(Model):
+    """6 Dec: the contact details found on an uploaded CV, read in code from its text before the
+    text is scrubbed for the model (CV-06 unchanged: nothing here is sent to one). Offered beside
+    the proposed CV; saved only when the person keeps them (`PUT /cv/contact`)."""
+
+    email: Opt[str] = None
+    phone: Opt[str] = None
+    location: Opt[str] = None
+
+
+class CvProposal(Model):
+    """`POST /cv/parse`: the proposed CV and the contact details found on it (CV-03)."""
+
+    cv: MasterCV
+    contact: Opt[ContactProposal] = None
 
 
 class CvLine(Model):

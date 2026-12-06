@@ -22,11 +22,12 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from ..domain.dates import year_only
 from ..domain.places import country_of
 from ..schemas.cv import Education, MasterCV, Role
 from ..schemas.cv_file import CvBlock, CvIssue, CvTheme, PageSize
 from ..schemas.jobs import Job
-from ..schemas.pack import Cited, CvItem, CvSection, TailoredCV
+from ..schemas.pack import Cited, CvItem, CvSection, SkillGroup, TailoredCV
 
 # Every theme RenderCV 2.8 ships, in the order the picker shows them. The default reads in the
 # order a parser should — a role's title, company and dates, then its bullets. `classic` and
@@ -204,14 +205,40 @@ def plain(text: Any) -> str:
 
 
 def _dates(start: str | None, end: str | None) -> dict[str, str]:
-    """RenderCV wants a start before an end; a role with no readable start gets neither."""
+    """RenderCV wants a start before an end; a role with no readable start gets neither.
+
+    6 Dec: a year alone is passed as a year (RenderCV takes YYYY). RenderCV reads "2025" as 1
+    January, so "2025-06" to "2025" would be a start after its end and refuse the file: the start
+    goes as its year too, the one thing both dates agree on."""
     if not start:
         return {}
+    if end and year_only(end) and start[:4] == end:
+        start = end
     return {"start_date": start, **({"end_date": end} if end else {})}
 
 
 def _role(role: Role, bullets: list[str]) -> dict[str, Any]:
     entry: dict[str, Any] = {"company": escape(role.org), "position": escape(role.title)}
+    entry |= _dates(role.start, role.end)
+    if role.location:
+        entry["location"] = escape(role.location)
+    if bullets:
+        entry["highlights"] = [escape(b) for b in bullets]
+    return entry
+
+
+def project_name(role: Role) -> str:
+    """6 Dec: a project as its heading reads — its name, then what it is: "EuroScout Pro, full-stack
+    scouting platform (live, private repo)". The name alone when the title only repeats it."""
+    org, title = role.org.strip(), role.title.strip()
+    return org if not title or _fold(title) == _fold(org) else f"{org}, {title}"
+
+
+def _project(role: Role, bullets: list[str]) -> dict[str, Any]:
+    """6 Dec: a project as a RenderCV normal entry, name first, the way people head one on their
+    own CV. It was an experience entry ("**Full-stack scouting platform**, EuroScout Pro"), which
+    printed a project exactly as it printed a job. No dates when it has none (`_dates`)."""
+    entry: dict[str, Any] = {"name": escape(project_name(role))}
     entry |= _dates(role.start, role.end)
     if role.location:
         entry["location"] = escape(role.location)
@@ -273,24 +300,42 @@ def build(
     pack. A role the master CV no longer has can't get a header, so it is left out and reported.
     """
     roles = {r.id: r for r in [*cv.experience, *cv.projects]}
+    project_ids = {r.id for r in cv.projects}
     sections: dict[str, list[Any]] = {}
     unresolved: list[str] = []
 
     if doc.summary.text.strip():
         sections["Summary"] = [escape(doc.summary.text)]
+    # 6 Dec: each role under the section the master CV keeps it in, once. `nodes.tailor` already
+    # builds the pack that way; a pack drafted before it could list a project under Experience,
+    # or a role twice, and the file is where that would print.
+    by_kind: dict[str, list[Any]] = {"experience": [], "projects": []}
+    placed: set[str] = set()
     for section in doc.sections:
-        entries = []
         for item in section.items:
             role = roles.get(item.role_id)
             if role is None:
                 unresolved.append(item.role_id)
                 continue
-            entries.append(_role(role, [b.text for b in item.bullets]))
+            if role.id in placed:
+                continue
+            placed.add(role.id)
+            bullets = [b.text for b in item.bullets]
+            if role.id in project_ids:
+                by_kind["projects"].append(_project(role, bullets))
+            else:
+                by_kind["experience"].append(_role(role, bullets))
+    for kind, entries in by_kind.items():
         if entries:
-            sections[SECTION_TITLES[section.kind]] = entries
+            sections[SECTION_TITLES[kind]] = entries
     if cv.education:
         sections["Education"] = [_education(e) for e in cv.education]
-    if doc.skills:
+    # 6 Dec: one line per group, as the person laid their skills out ("Languages: Python, …"),
+    # each a RenderCV one-line entry. A pack with no groups keeps the single line.
+    grouped = [{"label": escape(g.label), "details": escape(", ".join(g.items))} for g in doc.skill_groups if g.items]
+    if grouped:
+        sections["Skills"] = grouped
+    elif doc.skills:
         sections["Skills"] = [escape(" · ".join(doc.skills))]
 
     person: dict[str, Any] = {"name": escape(cv.person.name)}
@@ -307,9 +352,12 @@ def build(
 def general(cv: MasterCV) -> TailoredCV:
     """The master CV as a CV for no job in particular (CV-10, 23 Nov): every role and project with
     every line that has text, the summary, and the whole skills list — what the master CV editor's
-    preview renders. Lines cite themselves, so `build` and the Writing checks read it as a pack."""
+    preview renders. Lines cite themselves, so `build` and the Writing checks read it as a pack.
+    6 Dec: the skills in the CV's own groups, as a pack prints them."""
+    from ..domain.vocab import skill_groups
     from ..schemas.pack import GuardResult
 
+    groups = [SkillGroup(label=label, items=[s.name.strip() for s in group]) for label, group in skill_groups(cv.skills)]
     sections = [
         CvSection(
             kind=kind,
@@ -326,9 +374,10 @@ def general(cv: MasterCV) -> TailoredCV:
         cv_version=cv.version,
         summary=Cited(text=cv.summary.text if cv.summary else "", source_ids=[cv.summary.id] if cv.summary else []),
         sections=sections,
-        skills=[s.name.strip() for s in cv.skills if s.name.strip()],
+        skills=[i for g in groups for i in g.items] if groups else [s.name.strip() for s in cv.skills if s.name.strip()],
         omitted_bullet_ids=[],
         guard=GuardResult(pass_=True, violations=[], repaired=False),
+        skill_groups=groups,
     )
 
 
@@ -607,11 +656,15 @@ def as_tailored(document: dict[str, Any], doc: TailoredCV, cv: MasterCV) -> Tail
     """
     roles = [*cv.experience, *cv.projects]
     by_name = {(_fold(r.title), _fold(r.org)): r.id for r in roles}
+    # 6 Dec: a project is printed by its name (`project_name`), with no company beside it.
+    by_name |= {(_fold(project_name(r)), ""): r.id for r in cv.projects}
     drafted = {s.kind: [i.role_id for i in s.items] for s in doc.sections}
     cited = {b.text: b.source_ids for s in doc.sections for i in s.items for b in i.bullets}
 
     summary: list[str] = []
     skills: list[str] = []
+    groups: list[SkillGroup] = []
+    unlabelled = False
     sections: dict[str, list[CvItem]] = {"experience": [], "projects": []}
     synthetic = 0
     for key, entries in (document["cv"].get("sections") or {}).items():
@@ -621,6 +674,10 @@ def as_tailored(document: dict[str, Any], doc: TailoredCV, cv: MasterCV) -> Tail
             for e in entries or []:
                 line = plain(e) if isinstance(e, str) else plain(e.get("details")) if isinstance(e, dict) else ""
                 skills += _skill_items(line)
+                if isinstance(e, dict) and e.get("label"):
+                    groups.append(SkillGroup(label=plain(e["label"]), items=_skill_items(line)))
+                else:
+                    unlabelled = True
         elif not _EDUCATION.search(key):
             kind = "projects" if "project" in key.casefold() else "experience"
             for e in entries or []:
@@ -646,5 +703,8 @@ def as_tailored(document: dict[str, Any], doc: TailoredCV, cv: MasterCV) -> Tail
             "summary": Cited(text=" ".join(summary), source_ids=doc.summary.source_ids, edited_by_user=True),
             "sections": [CvSection(kind=k, items=items) for k, items in sections.items() if items],  # type: ignore[arg-type]
             "skills": skills,
+            # 6 Dec: the file's own grouped lines, so the score reads the layout the file prints.
+            # A skills section that mixes labelled lines with a plain one reads as the plain list.
+            "skill_groups": groups if not unlabelled else [],
         }
     )

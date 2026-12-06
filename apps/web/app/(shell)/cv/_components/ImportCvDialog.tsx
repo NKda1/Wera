@@ -4,7 +4,7 @@ import { Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import YAML from "yaml";
 import { api } from "@/lib/api";
-import type { MasterCV } from "@/lib/types";
+import type { CvProposal } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { Dialog } from "@/lib/ui/Dialog";
 import { FieldError, Help, Label, Textarea } from "@/lib/ui/Field";
@@ -22,7 +22,9 @@ function looksLikeWeraYaml(text: string): boolean {
   }
 }
 
-export function ImportCvDialog({ onClose, onImported }: { onClose: () => void; onImported: (cv: MasterCV) => void }) {
+/** 6 Dec: hands back the proposal whole, the CV and the contact details found on it. The editor
+ *  offers the contact beside the imported CV and saves it with the CV when the person keeps it. */
+export function ImportCvDialog({ onClose, onImported }: { onClose: () => void; onImported: (proposal: CvProposal) => void }) {
   const [text, setText] = useState("");
   const [chosen, setChosen] = useState<File>();
   const [error, setError] = useState<string>();
@@ -36,7 +38,7 @@ export function ImportCvDialog({ onClose, onImported }: { onClose: () => void; o
   const pastedYaml = !chosen && text.trim() ? looksLikeWeraYaml(text) : false;
   const needsModel = chosen ? !/\.ya?ml$/i.test(chosen.name) : !!text.trim() && !pastedYaml;
 
-  const run = async (go: () => Promise<MasterCV>) => {
+  const run = async (go: () => Promise<CvProposal>) => {
     setBusy(true);
     setError(undefined);
     try {
@@ -48,7 +50,8 @@ export function ImportCvDialog({ onClose, onImported }: { onClose: () => void; o
     }
   };
 
-  const submit = () => run(() => (chosen ? api.uploadCv(chosen) : pastedYaml ? api.importCv(text) : api.parseCv(text)));
+  const submit = () =>
+    run(() => (chosen ? api.uploadCv(chosen) : pastedYaml ? api.importCv(text).then((cv) => ({ cv })) : api.parseCv(text)));
 
   return (
     <Dialog

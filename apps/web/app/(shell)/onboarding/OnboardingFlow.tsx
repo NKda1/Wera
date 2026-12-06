@@ -4,22 +4,23 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { api, ApiRequestError } from "@/lib/api";
+import { foundLine, withFound } from "@/lib/contactFound";
 import { countryName } from "@/lib/regions";
-import type { JobPreferences, MasterCV, PersonaOptions, SearchProfile, SiteOption } from "@/lib/types";
+import type { CvProposal, JobPreferences, PersonaOptions, SearchProfile, SiteOption } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
+import { ContactFound } from "@/lib/ui/ContactFound";
 
+import { MasterLetterCard } from "../cv/_components/MasterLetterCard";
 import { JobPreferencesForm } from "./_components/JobPreferencesForm";
 import { fromPersona, questionErrors, toPersona, unanswered } from "./_lib/persona";
-
-type Step = "qa" | "cv" | "profile";
-
-const STEP_LABELS: Record<Step, string> = { qa: "The job you want", cv: "Your CV", profile: "Your profile" };
+import { nextStep, type Step, STEP_LABELS, STEPS } from "./_lib/steps";
 
 // First run for a new account (30 Nov): import the CV, then build the profile from it. Since 1 Dec
 // (PRF-07) it starts with the Job Type QA, which asks what kind of job the person wants and replaces
 // the old "where" step: its countries question is the same picker. Every question can be skipped,
 // and "Skip for now" saves nothing. The CV is read and checked before anything is saved; nothing is
-// saved until the person says so at each step.
+// saved until the person says so at each step. 6 Dec: then the person's own cover letter, optional,
+// which every pack's letter is adapted from; skipping it saves nothing and the gate never asks for it.
 export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[]; options: PersonaOptions; persona: JobPreferences | null }) {
   const router = useRouter();
   const [step, setStep] = useState<Step>("qa");
@@ -27,7 +28,9 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
   const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
   const [text, setText] = useState("");
   const [file, setFile] = useState<File>();
-  const [read, setRead] = useState<MasterCV>();
+  const [read, setRead] = useState<CvProposal>();
+  // 6 Dec: keep the contact details found on the CV (ticked unless the person unticks it).
+  const [useFound, setUseFound] = useState(true);
   const [proposal, setProposal] = useState<SearchProfile>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -58,15 +61,17 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
 
   const readCv = () =>
     run(async () => {
-      const cv = file ? await api.uploadCv(file) : await api.parseCv(text);
-      setRead(cv);
+      setRead(file ? await api.uploadCv(file) : await api.parseCv(text));
+      setUseFound(true);
     });
 
   const saveCv = () =>
     run(async () => {
       if (!read) return;
-      await api.putCv(read, { replace: true, fresh: false });
-      setStep("profile");
+      await api.putCv(read.cv, { replace: true, fresh: false });
+      // After the CV, as the editor saves them: the stored contact with what the CV gave in its place.
+      if (useFound && foundLine(read.contact)) await api.putContact(withFound(await api.getContact(), read.contact));
+      setStep(nextStep("cv"));
     });
 
   // The agent applies the answers to the proposal (`Store.generate_profile`): their countries, work
@@ -88,7 +93,7 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
   return (
     <main className="mx-auto flex max-w-2xl flex-col gap-8 py-10">
       <ol className="flex flex-wrap gap-4 text-small font-semibold text-ink-2" aria-label="Setup steps">
-        {(["qa", "cv", "profile"] as Step[]).map((s, i) => (
+        {STEPS.map((s, i) => (
           <li key={s} aria-current={s === step ? "step" : undefined} className={s === step ? "text-forest-900" : undefined}>
             {i + 1}. {STEP_LABELS[s]}
           </li>
@@ -141,14 +146,31 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
           {read ? (
             <div className="flex flex-col gap-3 border border-line bg-surface p-4">
               <p className="text-[15px]">
-                WERA read <strong>{read.experience.length}</strong> role{read.experience.length === 1 ? "" : "s"} and{" "}
-                <strong>{read.skills.length}</strong> skill{read.skills.length === 1 ? "" : "s"}.
+                WERA read <strong>{read.cv.experience.length}</strong> role{read.cv.experience.length === 1 ? "" : "s"} and{" "}
+                <strong>{read.cv.skills.length}</strong> skill{read.cv.skills.length === 1 ? "" : "s"}.
               </p>
+              <ContactFound found={read.contact} use={useFound} onUse={setUseFound} />
               <Button onClick={saveCv} busy={busy}>
                 Save this CV and continue
               </Button>
             </div>
           ) : null}
+        </section>
+      ) : null}
+
+      {step === "letter" ? (
+        <section className="flex flex-col gap-4">
+          <h1 className="text-[28px] font-bold tracking-[-0.02em]">Add a cover letter you&rsquo;ve written</h1>
+          <p className="text-[15px] text-ink-2">
+            Optional, and worth it: WERA adapts every cover letter from yours, so they read like you wrote them. You can add or change it
+            later on the Master CV page.
+          </p>
+          <MasterLetterCard framed={false} onSaved={(letter) => letter && setStep(nextStep("letter"))} />
+          <div className="flex flex-wrap gap-3">
+            <Button variant="ghost" onClick={() => setStep(nextStep("letter"))} disabled={busy}>
+              Skip for now
+            </Button>
+          </div>
         </section>
       ) : null}
 

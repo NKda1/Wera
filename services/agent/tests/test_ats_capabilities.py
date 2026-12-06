@@ -241,7 +241,8 @@ class TestAtsReport:
     def test_the_skills_line_uses_the_cvs_word_never_a_vendor_it_doesnt_name(self, setup):
         cv, job, evidence, doc = setup
         doc = reconcile_skills(doc, cv=cv, evidence=evidence, cv_pages=2, threshold=1.0)
-        assert "LLM platforms (Claude)" in doc.skills
+        # 6 Dec: the CV's own skill alone; it was "LLM platforms (Claude)". Still matched below.
+        assert "Claude" in doc.skills and not any("(" in s for s in doc.skills)
         line = " ".join(doc.skills)
         for vendor in ("Anthropic", "OpenAI", "Salesforce"):
             assert vendor not in line

@@ -62,6 +62,11 @@ def read(text: str) -> cv_extract.Extraction:
     return cv_extract.extract(text)
 
 
+def names(cv) -> list[str]:
+    """A parsed CV's skill names (6 Dec: each skill is a name and its group now)."""
+    return [s.name for s in cv.skills]
+
+
 class TestACleanCv:
     """The case that has to need no model at all, because it is most of them."""
 
@@ -102,12 +107,12 @@ class TestACleanCv:
         )
 
     def test_flattens_skills_across_layouts(self):
-        skills = read(CLEAN).cv.skills
+        skills = names(read(CLEAN).cv)
         assert "Python" in skills and "Playwright" in skills
 
     def test_drops_a_skills_label_rather_than_storing_it(self):
         # "Testing: pytest, Playwright" — the label is the CV's own category, not a skill.
-        assert "Testing" not in read(CLEAN).cv.skills
+        assert "Testing" not in names(read(CLEAN).cv)
 
     def test_reads_spoken_languages_with_levels(self):
         assert [(x.name, x.level) for x in read(CLEAN).cv.languages] == [
@@ -253,7 +258,7 @@ class TestADenseOnePageLayout:
         assert len(read(DENSE).cv.projects) == 2
 
     def test_a_labelled_skills_line_still_yields_the_skills(self):
-        assert {"Python", "Java", "C++", "TypeScript", "Go"} <= set(read(DENSE).cv.skills)
+        assert {"Python", "Java", "C++", "TypeScript", "Go"} <= set(names(read(DENSE).cv))
 
 
 class TestWhenItDeclines:
@@ -317,12 +322,12 @@ class TestTheParsePath:
             raise AssertionError("an ordinary CV should not reach a model")
 
         monkeypatch.setattr(store_module, "structured", refuse)
-        cv = store.parse_cv_text(CLEAN)
+        cv = store.parse_cv_text(CLEAN).cv
         assert cv.person.name == "Jordan Ellery"
         assert [r.org for r in cv.experience] == ["Monzo Bank", "University of Leeds"]
 
     def test_the_ids_still_come_from_cv_build(self, store):
-        cv = store.parse_cv_text(CLEAN)
+        cv = store.parse_cv_text(CLEAN).cv
         ids = [b.id for r in cv.experience for b in r.bullets]
         assert len(ids) == len(set(ids))
         assert all(b.id.startswith(r.id) for r in cv.experience for b in r.bullets)
@@ -428,8 +433,8 @@ class TestTheLawGraduateCv:
         ]
 
     def test_the_skills_under_their_heading_are_kept(self):
-        assert {"Corporate Due Diligence", "Completion Management"} <= set(read(LAW_CV).cv.skills)
-        assert "Document Drafting & Proofreading" in read(LAW_CV).cv.skills  # 32 characters, under the 40 ceiling
+        assert {"Corporate Due Diligence", "Completion Management"} <= set(names(read(LAW_CV).cv))
+        assert "Document Drafting & Proofreading" in names(read(LAW_CV).cv)  # 32 characters, under the 40 ceiling
 
 
 # ---- skills, 1 Dec ----------------------------------------------------------------------------
@@ -507,7 +512,7 @@ Sales Assistant – JD Sports Brent Cross, London 2021 – 2022
 
 def skills_of(section: str) -> list[str]:
     """The skills `_read_skills` takes from a Skills section's text."""
-    return cv_extract._read_skills(section.splitlines())[0]
+    return [s.name for s in cv_extract._read_skills(section.splitlines())[0]]
 
 
 class TestTheZeroSkillImports:
@@ -516,10 +521,10 @@ class TestTheZeroSkillImports:
     def test_label_sentence_rows_yield_their_labels(self):
         result = read(GRAD_CV)
         assert result.decline is None
-        assert result.cv.skills == ["Customer service", "Teamwork", "Cash handling"]
+        assert names(result.cv) == ["Customer service", "Teamwork", "Cash handling"]
 
     def test_the_law_cv_as_extracted_keeps_its_skills(self):
-        skills = read(LAW_CV_AS_EXTRACTED).cv.skills
+        skills = names(read(LAW_CV_AS_EXTRACTED).cv)
         assert {"Corporate Due Diligence", "Completion Management", "iManage DMS"} <= set(skills)
 
     def test_a_page_footer_is_not_the_references_heading(self):
@@ -542,7 +547,7 @@ class TestTheZeroSkillImports:
         text = CLEAN.replace("Skills\nPython, Go, TypeScript, PostgreSQL\nTesting: pytest, Playwright\n", "")
         result = read(text)
         assert result.decline is None
-        assert result.cv.skills == []
+        assert names(result.cv) == []
 
     def test_a_skills_row_under_another_section_is_found_when_nothing_else_is(self):
         # A skills heading this module doesn't know leaves its rows in the section above.
@@ -550,7 +555,7 @@ class TestTheZeroSkillImports:
             "• Ran weekly lab sessions on algorithms for 30 first-year students.",
             "• Ran weekly lab sessions on algorithms for 30 first-year students.\nTechnical Skills: Python, Go",
         )
-        assert read(text).cv.skills == ["Python", "Go"]
+        assert names(read(text).cv) == ["Python", "Go"]
 
     def test_the_parse_path_saves_them(self, store, monkeypatch):
         from wera_agent.services import store as store_module
@@ -559,7 +564,7 @@ class TestTheZeroSkillImports:
             raise AssertionError("this CV should be read without a model")
 
         monkeypatch.setattr(store_module, "structured", refuse)
-        cv = store.parse_cv_text(GRAD_CV)
+        cv = store.parse_cv_text(GRAD_CV).cv
         assert [s.name for s in cv.skills] == ["Customer service", "Teamwork", "Cash handling"]
 
 
@@ -582,7 +587,7 @@ class TestSkillsHeadingVariants:
     def test_each_names_the_skills_section(self, heading):
         assert cv_extract._heading(heading) == "skills"
         text = CLEAN.replace("Skills\nPython, Go", f"{heading}\nPython, Go")
-        assert {"Python", "Go"} <= set(read(text).cv.skills)
+        assert {"Python", "Go"} <= set(names(read(text).cv))
 
     def test_additional_information_is_a_section(self):
         assert cv_extract._heading("Additional Information") == "additional"
@@ -599,7 +604,7 @@ class TestSkillsHeadingVariants:
             "Skills\nPython, Go, TypeScript, PostgreSQL\nTesting: pytest, Playwright",
             "Skills, Activities & Interests\nSkills: Python, Go\nInterests: Running, Chess",
         )
-        assert read(text).cv.skills == ["Python", "Go"]
+        assert names(read(text).cv) == ["Python", "Go"]
 
     def test_labelled_rows_under_additional_information(self):
         text = CLEAN.replace(
@@ -612,7 +617,7 @@ class TestSkillsHeadingVariants:
             "Full UK driving licence held since 2021.",
         ).replace("Languages\nEnglish (native)\nGerman (B2)\n", "")
         cv = read(text).cv
-        assert cv.skills == ["Microsoft Word", "Excel", "PowerPoint", "Customer service", "Cash handling"]
+        assert names(cv) == ["Microsoft Word", "Excel", "PowerPoint", "Customer service", "Cash handling"]
         assert [(x.name, x.level) for x in cv.languages] == [("English", "Native"), ("Twi", "Conversational")]
 
 
@@ -665,33 +670,216 @@ class TestSpokenLanguagesInSkills:
     def test_languages_with_a_level_move_out_of_skills(self):
         # v13 listed "English (Native)" and "French (Conversational)" as skills.
         cv = read(LAW_CV_AS_EXTRACTED).cv
-        assert not any("English" in s or "French" in s for s in cv.skills)
+        assert not any("English" in s or "French" in s for s in names(cv))
         assert [(x.name, x.level) for x in cv.languages] == [("English", "Native"), ("French", "Conversational")]
 
     def test_programming_languages_under_a_languages_label_stay_skills(self):
-        skills, spoken = cv_extract._read_skills(["Languages: Python, Go"])
+        found, spoken = cv_extract._read_skills(["Languages: Python, Go"])
+        skills = [s.name for s in found]
         assert (skills, spoken) == (["Python", "Go"], [])
 
     def test_a_mixed_languages_row_is_split_by_item(self):
-        skills, spoken = cv_extract._read_skills(["Languages: Python, French, Spanish (B2)"])
+        found, spoken = cv_extract._read_skills(["Languages: Python, French, Spanish (B2)"])
+        skills = [s.name for s in found]
         assert skills == ["Python"]
         assert [(x.name, x.level) for x in spoken] == [("French", ""), ("Spanish", "B2")]
 
     def test_a_skill_with_a_level_is_not_a_language(self):
-        skills, spoken = cv_extract._read_skills(["Excel (Advanced), Python (Proficient)"])
+        found, spoken = cv_extract._read_skills(["Excel (Advanced), Python (Proficient)"])
+        skills = [s.name for s in found]
         assert (skills, spoken) == (["Excel (Advanced)", "Python (Proficient)"], [])
 
     def test_a_language_off_the_list_is_known_by_its_level(self):
-        skills, spoken = cv_extract._read_skills(["Customer Service, Luganda (Native)"])
+        found, spoken = cv_extract._read_skills(["Customer Service, Luganda (Native)"])
+        skills = [s.name for s in found]
         assert skills == ["Customer Service"]
         assert [(x.name, x.level) for x in spoken] == [("Luganda", "Native")]
 
     def test_a_languages_section_of_programming_languages_is_skills(self):
         text = CLEAN.replace("Languages\nEnglish (native)\nGerman (B2)", "Languages\nPython, Java, Rust")
         cv = read(text).cv
-        assert {"Java", "Rust"} <= set(cv.skills)
+        assert {"Java", "Rust"} <= set(names(cv))
         assert cv.languages == []
 
     def test_a_languages_section_on_one_line_is_split(self):
         text = CLEAN.replace("English (native)\nGerman (B2)", "English (Native), Yoruba (Fluent)")
         assert [(x.name, x.level) for x in read(text).cv.languages] == [("English", "Native"), ("Yoruba", "Fluent")]
+
+
+# ---- the user's own CV, 6 Dec -----------------------------------------------------------------
+#
+# Read into a damaged master CV: the Kenya role filed as a bullet of the ITU job (seasons were no
+# date), the EuroScout project's bracketed comma lost and a wrapped bullet read as a project of its
+# own, ".NET" stored as "NET", the skill categories thrown away, and every year padded to a month.
+# The text is as unpdf extracts it: one line per PDF line.
+
+NYGEL_CV = """\
+Nygel Mbithi
+London, UK (now Geneva) · nygelkitheka@gmail.com · +44 7754 612636 · github.com/NKda1 · linkedin.com/in/nygel-mbithi
+SUMMARY
+AI and software engineer and Computer Science graduate (BSc Hons, Brunel University London,
+2026) building agentic AI systems and backend services in Python, TypeScript and C#. Currently at
+the International Telecommunication Union in Geneva, shipping AI tooling used by 100+ member
+states, and the builder and owner of a production web platform with 100+ active users.
+EXPERIENCE
+AI Intern, International Telecommunication Union (ITU), Geneva 2025 to Present
+• Built a meeting transcription pipeline that turns intergovernmental sessions of up to 4 hours into
+timestamped, speaker-attributed transcripts in under 15 minutes, by combining FFmpeg and
+Whisper in Python with ITU's in-house BigBlueButton meeting platform; used by 100+ ITU member
+states to support global ICT standards work.
+• Developed an automated key-term extraction agent for ITU-T Recommendations, cutting the
+manual effort of finding and extracting terms, by building it in C# and .NET within one of ITU's
+flagship AI projects alongside senior engineers.
+Intern, Permanent Mission of Kenya to the UN, Geneva Summer 2025
+• Organised bilateral ICT policy meetings and supported Kenya's envoy at the AI and WSIS+20
+summits, and liaised with the ITU to secure Kenya's representation in multilateral negotiations.
+Contractor, Communications & Power Industries (CPI) Feb 2025
+• Configured and deployed server racks, networking and audiovisual infrastructure for mission-critical
+installations under strict deadlines.
+Governance Analyst (Virtual Internship), Goldman Sachs, Remote Aug 2024
+• Audited enterprise password security with Hashcat and wrote policy recommendations to
+strengthen it.
+SKILLS
+Languages: Python, TypeScript, JavaScript, SQL, C#
+Frameworks: FastAPI, Node.js, .NET, React, Next.js
+AI & agents: LangChain, Pydantic, Whisper, Ollama, Claude Code, Codex
+Infrastructure: Docker, Kubernetes, CI/CD, Git, GitHub, Postman, unit testing
+Data: PostgreSQL, SQLite, Redis
+PROJECTS
+EuroScout Pro, full-stack scouting platform (live, private repo)
+• Built and run a recruitment platform connecting American football players and coaches with clubs
+across Europe, live in production with 100+ active users, owning architecture, backend, frontend
+and deployment in TypeScript and PostgreSQL.
+• Designed the database schema, fixed post-launch data-migration bugs (type conversion,
+constraints), and integrated Stripe payments, Postmark transactional email and Hudl film.
+Wera Flow, agentic job-search assistant
+• Built a multi-agent system that runs 5 agents across a 5-step pipeline, using HTTPX queries and a
+Python ATS-matching engine to find roles that fit a user's CV.
+EDUCATION
+BSc (Hons) Computer Science, Brunel University London 2022 to 2026
+"""
+
+
+@pytest.fixture(scope="module")
+def nygel():
+    result = read(NYGEL_CV)
+    assert result.decline is None, result.decline
+    return cv_build.to_master_cv(result.cv, version=1)
+
+
+class TestNygelsCv:
+    def test_four_jobs_with_their_titles_employers_and_places(self, nygel):
+        assert [(r.title, r.org, r.location) for r in nygel.experience] == [
+            ("AI Intern", "International Telecommunication Union (ITU)", "Geneva"),
+            ("Intern", "Permanent Mission of Kenya to the UN", "Geneva"),
+            ("Contractor", "Communications & Power Industries (CPI)", None),
+            ("Governance Analyst (Virtual Internship)", "Goldman Sachs", "Remote"),
+        ]
+
+    def test_a_year_stays_a_year_and_a_season_is_its_year(self, nygel):
+        assert [(r.start, r.end) for r in nygel.experience] == [
+            ("2025", "present"),
+            ("2025", "2025"),
+            ("2025-02", "2025-02"),
+            ("2024-08", "2024-08"),
+        ]
+        assert (nygel.education[0].start, nygel.education[0].end) == ("2022", "2026")
+
+    def test_each_job_keeps_its_own_whole_bullets(self, nygel):
+        itu, kenya, cpi, gs = nygel.experience
+        assert len(itu.bullets) == 2
+        assert itu.bullets[0].text.endswith("used by 100+ ITU member states to support global ICT standards work.")
+        assert "by combining FFmpeg and Whisper in Python" in itu.bullets[0].text
+        assert itu.bullets[1].text.endswith("flagship AI projects alongside senior engineers.")
+        assert [b.text for b in kenya.bullets] == [
+            "Organised bilateral ICT policy meetings and supported Kenya's envoy at the AI and WSIS+20 summits, "
+            "and liaised with the ITU to secure Kenya's representation in multilateral negotiations."
+        ]
+        assert cpi.bullets[0].text.endswith("installations under strict deadlines.")
+        assert gs.bullets[0].text.endswith("policy recommendations to strengthen it.")
+
+    def test_two_undated_projects_with_their_whole_bullets(self, nygel):
+        assert [(p.org, p.title, p.start, p.end) for p in nygel.projects] == [
+            ("EuroScout Pro", "full-stack scouting platform (live, private repo)", "", ""),
+            ("Wera Flow", "agentic job-search assistant", "", ""),
+        ]
+        euro, wera = nygel.projects
+        assert [b.text for b in euro.bullets] == [
+            "Built and run a recruitment platform connecting American football players and coaches with clubs "
+            "across Europe, live in production with 100+ active users, owning architecture, backend, frontend "
+            "and deployment in TypeScript and PostgreSQL.",
+            "Designed the database schema, fixed post-launch data-migration bugs (type conversion, constraints), "
+            "and integrated Stripe payments, Postmark transactional email and Hudl film.",
+        ]
+        assert len(wera.bullets) == 1 and wera.bullets[0].text.endswith("find roles that fit a user's CV.")
+
+    def test_skills_keep_their_groups_and_dot_net_its_dot(self, nygel):
+        groups = {s.group for s in nygel.skills}
+        assert groups == {"Languages", "Frameworks", "AI & agents", "Infrastructure", "Data"}
+        assert [s.name for s in nygel.skills if s.group == "Frameworks"] == ["FastAPI", "Node.js", ".NET", "React", "Next.js"]
+        assert [s.name for s in nygel.skills if s.group == "Data"] == ["PostgreSQL", "SQLite", "Redis"]
+        assert "NET" not in {s.name for s in nygel.skills}
+        assert nygel.languages == []
+
+    def test_the_summary_and_the_education_are_whole(self, nygel):
+        assert nygel.summary.text.startswith("AI and software engineer and Computer Science graduate (BSc Hons, Brunel")
+        assert "London, 2026) building agentic AI systems" in nygel.summary.text
+        assert nygel.summary.text.endswith("with 100+ active users.")
+        assert [(e.degree, e.institution) for e in nygel.education] == [
+            ("BSc (Hons) Computer Science", "Brunel University London")
+        ]
+
+    def test_the_person_and_no_contact_detail_in_the_cv(self, nygel):
+        assert (nygel.person.name, nygel.person.location) == ("Nygel Mbithi", "London, UK (now Geneva)")
+        blob = nygel.model_dump_json()
+        assert "nygelkitheka@gmail.com" not in blob and "612636" not in blob
+
+    def test_the_contact_details_are_read_from_the_header(self):
+        assert cv_extract.contacts(NYGEL_CV) == ("nygelkitheka@gmail.com", "+44 7754 612636", "London, UK (now Geneva)")
+
+    def test_the_parse_path_proposes_them_beside_the_cv_without_a_model(self, store, monkeypatch):
+        from wera_agent.services import store as store_module
+
+        def refuse(*a, **kw):
+            raise AssertionError("this CV should not reach a model")
+
+        monkeypatch.setattr(store_module, "structured", refuse)
+        proposal = store.parse_cv_text(NYGEL_CV)
+        assert len(proposal.cv.experience) == 4 and len(proposal.cv.projects) == 2
+        assert proposal.contact.model_dump() == {
+            "email": "nygelkitheka@gmail.com",
+            "phone": "+44 7754 612636",
+            "location": "London, UK (now Geneva)",
+        }
+
+    def test_it_saves_as_the_next_version(self, api):
+        before = api.ok("GET", "/cv")["version"]
+        body = api.ok("POST", "/cv/parse", {"text": NYGEL_CV})
+        assert body["contact"]["email"] == "nygelkitheka@gmail.com"
+        saved = api.ok("PUT", "/cv", body["cv"])
+        assert saved["version"] == before + 1
+        cv = api.ok("GET", "/cv")
+        assert cv["experience"][1]["start"] == "2025" and cv["projects"][0]["end"] == ""
+        assert {s["group"] for s in cv["skills"]} == {"Languages", "Frameworks", "AI & agents", "Infrastructure", "Data"}
+
+
+class TestWrappedLines:
+    def test_a_lower_case_line_under_an_unfinished_bullet_continues_it(self):
+        assert cv_extract._wraps("Built a platform connecting players with clubs", "across Europe, live")
+
+    def test_a_bullet_cut_on_a_joining_word_continues_onto_a_capital(self):
+        assert cv_extract._wraps("by combining FFmpeg and", "Whisper in Python with ITU's platform")
+
+    def test_a_finished_bullet_is_not_continued(self):
+        assert not cv_extract._wraps("Shipped it.", "across Europe")
+        assert not cv_extract._wraps("Shipped it (in production)", "and more")
+
+    def test_a_capitalised_header_after_an_unfinished_bullet_is_still_a_header(self):
+        assert not cv_extract._wraps("Built the scouting platform", "Wera Flow, agentic job-search assistant")
+        assert not cv_extract._wraps("Built the scouting platform", "iOS Developer, Apple")
+
+    def test_a_season_is_a_single_date(self):
+        assert cv_extract.SINGLE_DATE.search("Intern, Mission, Geneva Summer of 2025").group("date") == "Summer of 2025"
+
+    def test_a_dot_name_keeps_its_dot(self):
+        assert [cv_extract._tidy(x) for x in (".NET", " .env.", "Python.", "...")] == [".NET", ".env", "Python", ""]

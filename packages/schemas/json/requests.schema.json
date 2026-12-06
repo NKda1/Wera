@@ -61,6 +61,29 @@
       ],
       "type": "string"
     },
+    "Bullet": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "tags"
+      ],
+      "title": "Bullet",
+      "type": "object"
+    },
     "CvFileIn": {
       "description": "Save or preview the file. `reset` discards the person's rewrite and keeps their design.",
       "properties": {
@@ -123,11 +146,8 @@
       "type": "object"
     },
     "DescriptionIn": {
-      "description": "23 Nov (MATCH-04): `POST /jobs/{id}/description`, for a job WERA has only a summary of.\n\n* `text` \u2014 the full ad, pasted. Checked like a pasted import (ATS-04) and kept as untrusted\n  text; the job is then `full`, `pasted`, and re-scored.\n* `anyway` \u2014 no ad: draft from the summary, the pack marked `from_summary`.\n* `find` \u2014 look for the employer's ad once more (the Review screen's \"Find the full ad\").\n\nOn a job not yet approved, the approve then goes ahead (`force` as on `DecisionIn`); on one with\na pack waiting for review, the pack is redrafted from the ad.",
+      "description": "23 Nov (MATCH-04): `POST /jobs/{id}/description`, for a job WERA has only a summary of.\n\n* `text` \u2014 the full ad, pasted. Checked like a pasted import (ATS-04) and kept as untrusted\n  text; the job is then `full`, `pasted`, and re-scored.\n* `find` \u2014 look for the employer's ad once more (the Review screen's \"Find the full ad\").\n\nOn a job not yet approved, the approve then goes ahead (`force` as on `DecisionIn`); on one with\na pack waiting for review, the pack is redrafted from the ad. 6 Dec: `anyway` (draft from the\nsummary) is gone \u2014 an approve drafts from the summary when no ad is found, unasked.",
       "properties": {
-        "anyway": {
-          "type": "boolean"
-        },
         "find": {
           "type": "boolean"
         },
@@ -213,6 +233,35 @@
         "senders"
       ],
       "title": "InboxPatch",
+      "type": "object"
+    },
+    "MasterLetterIn": {
+      "description": "`PUT /letter/master`: the paragraphs to keep, as the person checked them.",
+      "properties": {
+        "paragraphs": {
+          "items": {
+            "$ref": "#/$defs/Bullet"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "paragraphs"
+      ],
+      "title": "MasterLetterIn",
+      "type": "object"
+    },
+    "MasterLetterParseIn": {
+      "description": "`POST /letter/master/parse`: a letter's text, from an upload or pasted.",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "MasterLetterParseIn",
       "type": "object"
     },
     "PatchWeights": {

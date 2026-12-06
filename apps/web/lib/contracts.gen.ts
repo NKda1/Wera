@@ -22,8 +22,9 @@ export type Channel = "board_search" | "email_alert" | "watchlist" | "manual";
 export type SearchChannel = "board_search" | "email_alert" | "watchlist";
 export type PageSize = "a4" | "us-letter";
 export type LineIssue = "weak_verb" | "no_verb" | "no_number" | "too_short" | "too_long";
-export type SectionKind = "intro" | "role" | "requirements" | "nice" | "benefits" | "company" | "process" | "legal" | "other";
 export type YearMonth = string;
+export type SkillLevel = "familiar" | "proficient" | "expert";
+export type SectionKind = "intro" | "role" | "requirements" | "nice" | "benefits" | "company" | "process" | "legal" | "other";
 export type EmploymentType = "permanent" | "contract" | "graduate" | "internship" | "part_time";
 export type RoleFamily =
   | "quantitative"
@@ -57,7 +58,6 @@ export type RunPhase =
 export type JobStatus = "new" | "shortlisted" | "in_application" | "snoozed" | "rejected" | "hidden" | "closed" | "archived" | "preview";
 export type Liveness = "open" | "unverified" | "unreachable" | "gone";
 export type Urgency = "today" | "this_week" | "two_weeks" | "older" | "unknown";
-export type SkillLevel = "familiar" | "proficient" | "expert";
 export type MoveKind = "qualification" | "tool" | "skill";
 export type SkillStatus = "covered" | "quick_win" | "missing";
 export type PostedPrecision = "exact" | "approximate" | "unknown";
@@ -238,6 +238,7 @@ export interface TailoredCV {
   jobId: string;
   omittedBulletIds: string[];
   sections: CvSection[];
+  skillGroups: SkillGroup[];
   skills: string[];
   summary: Cited;
 }
@@ -266,6 +267,13 @@ export interface Cited {
   text: string;
 }
 /**
+ * 6 Dec: one line of the skills section, in the master CV's own grouping ("Languages: …").
+ */
+export interface SkillGroup {
+  items: string[];
+  label: string;
+}
+/**
  * What the person chose for this pack's CV file. Absent until they choose something: the
  * file is then WERA's, built from the tailored CV with the default design.
  */
@@ -275,6 +283,7 @@ export interface CvFileState {
 }
 export interface CoverLetter {
   companyFact: CompanyFact;
+  fromMaster?: boolean;
   greeting: string;
   guard: GuardResult;
   hookType?: HookType;
@@ -511,6 +520,16 @@ export interface Contact {
   email: string;
   phone?: string;
 }
+/**
+ * 6 Dec: the contact details found on an uploaded CV, read in code from its text before the
+ * text is scrubbed for the model (CV-06 unchanged: nothing here is sent to one). Offered beside
+ * the proposed CV; saved only when the person keeps them (`PUT /cv/contact`).
+ */
+export interface ContactProposal {
+  email?: string;
+  location?: string;
+  phone?: string;
+}
 export interface CoreCompetencies {
   methodologies: string[];
   primaryDomains: string[];
@@ -717,6 +736,65 @@ export interface ImpliedAchievement {
   phrase: string;
 }
 /**
+ * `POST /cv/parse`: the proposed CV and the contact details found on it (CV-03).
+ */
+export interface CvProposal {
+  contact?: ContactProposal;
+  cv: MasterCV;
+}
+export interface MasterCV {
+  education: Education[];
+  experience: Role[];
+  languages: Language[];
+  person: Person;
+  projects: Role[];
+  skills: Skill[];
+  summary?: Summary;
+  version: number;
+}
+export interface Education {
+  degree: string;
+  end?: YearMonth;
+  id: string;
+  institution: string;
+  notes?: Bullet[];
+  start?: YearMonth;
+}
+export interface Role {
+  bullets: Bullet[];
+  end: YearMonth | ("present" | "");
+  id: string;
+  location?: string;
+  org: string;
+  start: YearMonth | "";
+  title: string;
+}
+export interface Language {
+  level: string;
+  name: string;
+}
+export interface Person {
+  headline?: string;
+  links: Link[];
+  location: string;
+  name: string;
+}
+export interface Link {
+  label: string;
+  url: string;
+}
+export interface Skill {
+  aliases?: string[];
+  group?: string;
+  level?: SkillLevel;
+  name: string;
+}
+export interface Summary {
+  generated?: boolean;
+  id: string;
+  text: string;
+}
+/**
  * Luna's 2–3 sentence read of the numbers (`cv.review`), kept per CV and strength version.
  */
 export interface CvReview {
@@ -806,14 +884,6 @@ export interface DescriptionView {
 export interface JobFact {
   label: string;
   value: string;
-}
-export interface Education {
-  degree: string;
-  end?: YearMonth;
-  id: string;
-  institution: string;
-  notes?: Bullet[];
-  start?: YearMonth;
 }
 /**
  * The degree a post asks for, as it says it (UPSK-05, 20 Nov). Degrees were keywords before
@@ -1219,14 +1289,6 @@ export interface JobsCleared {
   documents: number;
   jobs: number;
 }
-export interface Language {
-  level: string;
-  name: string;
-}
-export interface Link {
-  label: string;
-  url: string;
-}
 /**
  * What a regenerated profile would do to one list field (PRF-04).
  */
@@ -1247,41 +1309,6 @@ export interface Market {
   proposed: string[];
   searchTerms: LocalTerm[];
 }
-export interface MasterCV {
-  education: Education[];
-  experience: Role[];
-  languages: Language[];
-  person: Person;
-  projects: Role[];
-  skills: Skill[];
-  summary?: Summary;
-  version: number;
-}
-export interface Role {
-  bullets: Bullet[];
-  end: YearMonth | "present";
-  id: string;
-  location?: string;
-  org: string;
-  start: YearMonth | "";
-  title: string;
-}
-export interface Person {
-  headline?: string;
-  links: Link[];
-  location: string;
-  name: string;
-}
-export interface Skill {
-  aliases?: string[];
-  level?: SkillLevel;
-  name: string;
-}
-export interface Summary {
-  generated?: boolean;
-  id: string;
-  text: string;
-}
 /**
  * `POST /cv/preview`: the master CV in the editor as page images, and how its lines read.
  * Issues instead of pages when it won't render — a half-typed CV is not a failure.
@@ -1294,6 +1321,11 @@ export interface MasterCvPreview {
   pages: string[];
   skills?: WritingTarget;
   summary?: WritingTarget;
+}
+export interface MasterLetter {
+  paragraphs: Bullet[];
+  savedAt: string;
+  version: number;
 }
 export interface NavCounts {
   demoMode: boolean;

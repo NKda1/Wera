@@ -163,6 +163,9 @@ tasks:
   # for any the guard fails. The longest budget is 90 words — about 130 tokens of JSON — so 400 is
   # three times the reply, and a reply that small can't run away the way a whole letter could.
   letter.paragraph: { tier: writing, max_tokens: 400, reasoning: "off" }
+  # 6 Dec: the whole letter adapted from the person's own (`nodes.letter_adapt`), in one call so it
+  # keeps one voice. `letter.write`'s settings: the same size of reply, and the same reason for off.
+  letter.adapt: { tier: writing, max_tokens: 1500, reasoning: "off" }
   # `reasoning: off`, and the measurement that forced it: this task was given an average of 429
   # input tokens — one line, its source lines, and what failed — and emitted an average of **972
   # output tokens over 16.8 seconds** to rewrite a single sentence. The sentence is forty tokens.

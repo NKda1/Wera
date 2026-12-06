@@ -44,13 +44,14 @@ from ..schemas.api import (
     TestResult,
 )
 from ..schemas.applications import ApplicationWithJob
-from ..schemas.cv import Contact, CvLine, MasterCV
+from ..schemas.cv import Contact, CvLine, CvProposal, MasterCV
 from ..schemas.cv_file import CvFile, CvFileIn, CvPreview
 from ..schemas.cv_insights import CvInsights, MasterCvPreview
 from ..schemas.cv_profile import CvProfile
 from ..schemas.cv_strength import CvReview, CvStrength
 from ..schemas.jobs import Job, ScoredJob
 from ..schemas.learning import SuggestionList
+from ..schemas.letter import MasterLetter, MasterLetterIn, MasterLetterParseIn
 from ..schemas.pack import AtsCompare, AtsReport, WritingReport
 from ..schemas.persona import JobPreferences, PersonaOptions
 from ..schemas.profile import SavedProfile, SearchProfile
@@ -259,10 +260,7 @@ def decide(s: S, job_id: str, body: DecisionIn) -> ScoredJob | Job:
 
         if recheck.check_one(job_id, force=True) == "gone":
             s.s.expire_all()
-    try:
-        job = s.decide(job_id, body)
-    except FullAdNeeded as exc:
-        return asked_for_ad(exc)
+    job = s.decide(job_id, body)
     if body.action != "unhide":
         resume = {"action": body.action, "applicationId": s.started_application_id, "note": body.reason}
         s.defer(lambda: advance(job_id, resume), name=f"gate1:{job_id}")
@@ -271,33 +269,32 @@ def decide(s: S, job_id: str, body: DecisionIn) -> ScoredJob | Job:
 
 def asked_for_ad(exc: FullAdNeeded) -> JSONResponse:
     """23 Nov (MATCH-04): `409 FULL_AD_NEEDED`, returned rather than raised so the request's work
-    commits first — a preview read and scored on its summary, the note that the lookup found
-    nothing. Nothing was approved and nothing is drafted."""
+    commits first — the note that the lookup found nothing. Nothing is redrafted."""
     return JSONResponse(error_body(exc.code, exc.message, exc.fields), status_code=409)
 
 
 @router.post("/jobs/{job_id}/description")
 def job_description(s: S, job_id: str, body: DescriptionIn) -> ScoredJob | Job:
-    """23 Nov (MATCH-04): the full ad for a job WERA has only a summary of — pasted (`text`), looked
-    for again (`find`), or done without (`anyway`).
+    """23 Nov (MATCH-04): the full ad for a job WERA has only a summary of — pasted (`text`) or
+    looked for again (`find`).
 
-    A job not yet approved is then approved, as `POST .../decision` would, and drafted from what is
-    now held — `anyway` marks the pack `fromSummary`. A job whose pack is waiting for review has the
-    pack redrafted from the ad (Gate 2's "Request changes", with no note). Looking again that finds
-    nothing answers `409 FULL_AD_NEEDED` and changes nothing."""
-    if not body.text and not body.anyway and not body.find:
-        raise ApiError(422, "VALIDATION", "Paste the full ad, or choose to draft from the summary.")
+    A job whose pack is waiting for review has the pack redrafted from the ad (Gate 2's "Request
+    changes", with no note); looking again that finds nothing answers `409 FULL_AD_NEEDED` and
+    changes nothing. A job not yet approved is then approved, as `POST .../decision` would — 6 Dec:
+    that approve looks for the ad itself and drafts from the summary when it isn't found, so `find`
+    there is a plain approve, and "draft from the summary anyway" is gone with the question it
+    answered."""
+    if not body.text and not body.find:
+        raise ApiError(422, "VALIDATION", "Paste the full ad, or ask WERA to look for it.")
     app = s.open_application(job_id)
     if app is not None:
         if app.status not in ("ready_for_review", "changes_requested"):
             raise ApiError(409, "INVALID_STATE", "This pack is past review, so WERA won't redraft it.")
-        if body.anyway:
-            raise ApiError(409, "INVALID_STATE", "This pack was drafted from the summary already.")
         if body.text:
             s.take_pasted_ad(job_id, body.text)
         else:
             try:
-                s.full_ad_or_ask(job_id, force=True)
+                s.full_ad_or_ask(job_id)
             except FullAdNeeded as exc:
                 return asked_for_ad(exc)
         s.regenerate(app.id, "")
@@ -308,10 +305,7 @@ def job_description(s: S, job_id: str, body: DescriptionIn) -> ScoredJob | Job:
         return s.get_job(job_id)
     if body.text:
         s.take_pasted_ad(job_id, body.text)
-    try:
-        job = s.decide(job_id, DecisionIn(action="approve", force=body.force), allow_summary=bool(body.anyway or body.text))
-    except FullAdNeeded as exc:  # `find` on a job not yet approved: the approve's own lookup
-        return asked_for_ad(exc)
+    job = s.decide(job_id, DecisionIn(action="approve", force=body.force))
     resume = {"action": "approve", "applicationId": s.started_application_id, "note": None}
     s.defer(lambda: advance(job_id, resume), name=f"gate1:{job_id}")
     return job
@@ -758,8 +752,9 @@ def import_cv(s: S, body: CvImportIn) -> MasterCV:
 
 
 @router.post("/cv/parse")
-def parse_cv(s: S, body: CvParseIn) -> MasterCV:
-    """CV-03: a CV read out of an uploaded PDF or DOCX. Returns a proposal only (CV-03)."""
+def parse_cv(s: S, body: CvParseIn) -> CvProposal:
+    """CV-03: a CV read out of an uploaded PDF or DOCX. Returns a proposal only (CV-03), with the
+    contact details its header gives (6 Dec), which are saved only if the person keeps them."""
     if not body.text.strip():
         raise ApiError(422, "VALIDATION", "Choose a file, or paste your CV's text.")
     return s.parse_cv_text(body.text)
@@ -817,6 +812,42 @@ def persona_options() -> PersonaOptions:
     from ..services import persona
 
     return persona.options()
+
+
+# ---- the master cover letter (6 Dec) ----
+
+
+@router.get("/letter/master")
+def get_master_letter(s: S) -> MasterLetter:
+    """The account's own cover letter, or `404 NO_MASTER_LETTER` when it has none (optional)."""
+    from ..services import master_letter
+
+    return master_letter.get(s.s)
+
+
+@router.put("/letter/master")
+def put_master_letter(s: S, body: MasterLetterIn) -> MasterLetter:
+    """Replace it with the paragraphs the person checked. Packs drafted from now on adapt it."""
+    from ..services import master_letter
+
+    return master_letter.save(s.s, body.paragraphs, s.now)
+
+
+@router.delete("/letter/master")
+def delete_master_letter(s: S) -> None:
+    """Remove it: letters go back to being written from the CV alone. Answers `null`, not 204, so
+    the web app's proxy can pass the body through as it does every other."""
+    from ..services import master_letter
+
+    master_letter.delete(s.s)
+
+
+@router.post("/letter/master/parse")
+def parse_master_letter(s: S, body: MasterLetterParseIn) -> MasterLetter:
+    """A letter's body paragraphs read out of an upload or pasted text, in code. Saves nothing."""
+    from ..services import master_letter
+
+    return master_letter.proposal(s.s, body.text)
 
 
 # ---- settings ----

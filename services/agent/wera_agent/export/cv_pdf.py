@@ -42,10 +42,11 @@ def _with_contact(document: dict[str, Any], contact: Contact) -> dict[str, Any]:
     cv = dict(document["cv"])
     connections = list(cv.pop("custom_connections", None) or [])
     head: dict[str, Any] = {k: cv.pop(k) for k in ("name", "headline") if k in cv}
-    place = contact.address or cv.pop("location", None)
-    cv.pop("location", None)
+    # 6 Dec: the CV's own place first, the stored address only when the CV gives none. The address
+    # won, so every account still holding the demo's "London" printed London on a Geneva CV.
+    place = cv.pop("location", None) or (escape(contact.address) if contact.address else None)
     if place:
-        head["location"] = escape(place) if contact.address else place
+        head["location"] = place
     first: list[dict[str, Any]] = []
     if contact.email:
         try:

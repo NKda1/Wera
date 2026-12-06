@@ -26,7 +26,7 @@ The fallback is the safety net, not the plan.
 import re
 from dataclasses import dataclass, field
 
-from ..schemas.llm_outputs import ParsedCv, ParsedEducation, ParsedLanguage, ParsedLink, ParsedRole
+from ..schemas.llm_outputs import ParsedCv, ParsedEducation, ParsedLanguage, ParsedLink, ParsedRole, ParsedSkill
 
 # A heading is a short line naming a section. Matched against the start of the line so that
 # "Professional Experience" and "Work Experience (selected)" both land, but a bullet that
@@ -90,12 +90,16 @@ MAX_HEADING_WORDS = 4
 BULLET = re.compile(r"^\s*[•·▪●■⁃∙*+–—-]\s+")
 
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
-_POINT = rf"(?:{_MONTH}\s+\d{{4}}|\d{{1,2}}[/.]\d{{4}}|\d{{4}}-\d{{1,2}}|\d{{4}})"
+# 6 Dec: a season names a year ("Summer 2025", "Summer of 2025"). Unrecognised, "Intern, Permanent
+# Mission of Kenya to the UN, Geneva Summer 2025" was no header, and the whole role was filed as a
+# bullet of the job above it. `cv_build.year_month` reads it as the year.
+_SEASON = r"(?:spring|summer|autumn|fall|winter)(?:\s+of)?\s+\d{4}"
+_POINT = rf"(?:{_SEASON}|{_MONTH}\s+\d{{4}}|\d{{1,2}}[/.]\d{{4}}|\d{{4}}-\d{{1,2}}|\d{{4}})"
 _OPEN = r"(?:present|current|now|ongoing|to date|date)"
 DATE_RANGE = re.compile(rf"(?i)(?P<start>{_POINT})\s*(?:–|—|-|−|to|until|→)\s*(?P<end>{_OPEN}|{_POINT})")
 # A header with one month for its date, not a range: a short placement ("June 2023 (2 Weeks)"). Only a
 # month and a year at the end of the line count, so a sentence ending in a bare year does not.
-SINGLE_DATE = re.compile(rf"(?i)(?:^|[\s,|–—-])(?P<date>{_MONTH}\s+\d{{4}})(?:\s*\([^)]*\))?\s*$")
+SINGLE_DATE = re.compile(rf"(?i)(?:^|[\s,|–—-])(?P<date>{_SEASON}|{_MONTH}\s+\d{{4}})(?:\s*\([^)]*\))?\s*$")
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 # Loose on purpose: this is used to *remove* a phone number, and a missed one would travel.
@@ -229,6 +233,51 @@ LOCATION_LABEL = re.compile(r"\b(?:location|address|based in|city)\s*:\s*([^|•
 _EMPTY_LABEL = re.compile(r"\b[A-Za-z][A-Za-z ]{0,15}:\s*(?=[|•·;,]|$)")
 
 
+# 6 Dec: a phone number to *keep*, so stricter than `PHONE`: an international number ("+44 7754
+# 612636", "+44 (0) 7700 900412", "+1 (415) 555-0100") or a UK one starting 0 ("07700 900321",
+# "(020) 7946 0958"), 9 to 15 digits in all. A date range or a figure never starts with + or 0.
+_PHONE_KEPT = re.compile(
+    r"(?<![\w+])(?:\+\d{1,3}[\s.-]?(?:\(0\)[\s.-]?)?\(?\d{1,5}\)?|\(?0\d{1,4}\)?)(?:[\s.-]?\d{2,5}){1,4}(?!\w)"
+)
+_SEGMENT = re.compile(r"\s+[·•|]\s+|\s*[|•·]\s*")
+
+
+def contacts(text: str) -> tuple[str | None, str | None, str | None]:
+    """`(email, phone, location)` as the CV's header gives them, read from the raw text (6 Dec).
+
+    For the contact proposal beside an uploaded CV (`schemas.cv.ContactProposal`): read here, in
+    code, before the text is scrubbed for a model, and never sent to one (CV-06). Only the block
+    above the first heading is searched, where a CV puts them. The location is the contact line's
+    own place: a "Location:" field, or its first segment that is not a contact detail or a link
+    ("London, UK (now Geneva) · name@example.com · +44 …" gives "London, UK (now Geneva)").
+    """
+    preamble, _ = _sections(text.splitlines())
+    head = preamble[:12] if preamble else text.splitlines()[:12]
+    email = next((m.group(0).rstrip(".") for line in head for m in [EMAIL.search(line)] if m), None)
+    phone = None
+    for line in head:
+        for m in _PHONE_KEPT.finditer(line):
+            if 9 <= sum(ch.isdigit() for ch in m.group(0)) <= 15:
+                phone = m.group(0).strip()
+                break
+        if phone:
+            break
+    location = None
+    for line in head:
+        if not (EMAIL.search(line) or _PHONE_KEPT.search(line)):
+            continue
+        if labelled := LOCATION_LABEL.search(line):
+            location = _strip_contacts(labelled.group(1)) or None
+            break
+        # Only the first segment: a later one is a link label or a headline, not a place.
+        piece = _SEGMENT.split(line)[0].strip(" ,;")
+        contact = EMAIL.search(piece) or URL.search(piece) or _PHONE_KEPT.search(piece) or ":" in piece
+        if piece and not contact and not any(ch.isdigit() for ch in piece) and len(piece) <= 60:
+            location = piece
+            break
+    return email, phone, location
+
+
 def _without_empty_labels(text: str) -> str:
     return re.sub(r"\s{2,}", " ", _EMPTY_LABEL.sub(" ", text)).strip(" ,;|•·-")
 
@@ -258,6 +307,35 @@ def _header_like(text: str) -> bool:
     # long ("High-Availability Distributed Key-Value Store – Python, Raft Consensus"). The
     # punctuation is what does the work: a bullet is a sentence and a header is not.
     return len(stripped) <= 120 and not stripped.endswith((".", ";", "!", "?"))
+
+
+# Words a sentence cannot stop on: a bullet ending in one was cut by the page edge, not finished.
+_DANGLING = frozenset({
+    "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "by", "for", "with", "from",
+    "into", "onto", "as", "its", "their", "his", "her", "our", "my", "via", "than", "that", "which",
+    "who", "while", "across", "using", "through", "over", "under", "between", "within", "per",
+})  # fmt: skip
+
+
+def _wraps(bullet: str, text: str) -> bool:
+    """Whether `text` is the PDF-wrapped tail of `bullet` rather than a line of its own (6 Dec).
+
+    The bullet must be unfinished — no closing . ! ? or ) — and the line must read as the rest of
+    a sentence: it starts in lower case ("across Europe, live in production…"), or the bullet
+    stopped on a word or a comma no sentence ends on ("…by combining FFmpeg and" / "Whisper in
+    Python…"). Without this a wrapped line that happened to be short and unpunctuated read as a
+    header: under Projects it became a project of its own, and under Experience it became the
+    first line of the next job's title.
+    """
+    end = bullet.rstrip()
+    if not end or end.endswith((".", "!", "?", ")", ":", ";")):
+        return False
+    start = text.lstrip()
+    # Lower case, but not a name written that way: "iOS Developer, Apple" heads the next job.
+    if start[:1].islower() and not start[1:2].isupper():
+        return True
+    last = re.findall(r"[\w']+|[,&/–—-]$", end.lower())
+    return bool(last) and (last[-1] in _DANGLING or last[-1] in {",", "&", "/", "–", "—", "-"})
 
 
 def _person(preamble: list[str]) -> tuple[str, str, str | None, list[ParsedLink]]:
@@ -302,9 +380,21 @@ def _person(preamble: list[str]) -> tuple[str, str, str | None, list[ParsedLink]
     return name, location, headline, links
 
 
+def _separators(header: str) -> list[re.Match[str]]:
+    """Where `SEPARATOR` splits a header, never inside a bracket (6 Dec): "EuroScout Pro, full-stack
+    scouting platform (live, private repo)" split at the comma in its bracket as well."""
+    return [m for m in SEPARATOR.finditer(header) if not _depth(header[: m.start()])]
+
+
+def _parts(header: str) -> list[str]:
+    cuts = [0, *(x for m in _separators(header) for x in (m.start(), m.end())), len(header)]
+    pieces = (header[cuts[i] : cuts[i + 1]] for i in range(0, len(cuts), 2))
+    return [p.strip(" .") for p in pieces if p.strip(" .")]
+
+
 def _split_header(header: str) -> tuple[str, str, str | None, bool]:
     """`(title, org, location, guessed)` from "Senior Engineer, Acme Corp | London"."""
-    parts = [p.strip(" .") for p in SEPARATOR.split(header) if p.strip(" .")]
+    parts = _parts(header)
     if not parts:
         return "", "", None, False
     if len(parts) == 1:
@@ -341,12 +431,16 @@ def _split_project_header(header: str) -> tuple[str, str, str | None, bool]:
     A job is written "Title, Employer"; a project is written "Name — what it is". The name is
     the `org` because that is what `cv_build` builds the id from (`prj-ferry`), and a project
     with no description is its own description rather than a blank.
+
+    6 Dec: the description is everything after the name as written. Rebuilt from its pieces, it
+    lost its own commas ("full-stack scouting platform (live private repo)").
     """
-    parts = [p.strip(" .") for p in SEPARATOR.split(header) if p.strip(" .")]
-    if not parts:
-        return "", "", None, False
-    name = parts[0]
-    return (" ".join(parts[1:]) or name), name, None, False
+    cut = next(iter(_separators(header)), None)
+    name = (header[: cut.start()] if cut else header).strip(" .")
+    rest = header[cut.end() :].strip(" .") if cut else ""
+    if not name:
+        return (rest, rest, None, False) if rest else ("", "", None, False)
+    return (rest or name), name, None, False
 
 
 def _entries(lines: list[str], ambiguous: list[str], *, project: bool = False, dateless: bool = False) -> list[ParsedRole]:
@@ -448,6 +542,9 @@ def _entries(lines: list[str], ambiguous: list[str], *, project: bool = False, d
             pending = []
             continue
 
+        if entries and entries[-1].bullets and not pending and _wraps(entries[-1].bullets[-1], text):
+            entries[-1].bullets[-1] = f"{entries[-1].bullets[-1].rstrip()} {text.lstrip()}"
+            continue
         if entries and _header_like(text) and not heads_an_entry(index) and absorb(text):
             continue
         if entries and not _header_like(text):
@@ -696,9 +793,16 @@ def _continues(row: str, physical_above: str, text: str) -> bool:
     return len(physical_above) >= 75 and _has_separator(row)
 
 
+def _trim(text: str, chars: str) -> str:
+    """`text.strip(chars)`, except a leading dot that starts a name (6 Dec: ".NET" came out "NET")."""
+    lead = text.lstrip(chars.replace(".", ""))
+    keep = lead[:1] == "." and lead[1:2].isalpha()
+    return ("." + lead[1:].strip(chars)) if keep else text.strip(chars)
+
+
 def _tidy(item: str) -> str:
     """An item without its trailing full stop, a leading "and", or a bracket its pair was cut from."""
-    clean = item.strip(" .:;*")
+    clean = _trim(item, " .:;*")
     clean = re.sub(r"(?i)^(?:and|&)\s+", "", clean)
     opens = sum(clean.count(ch) for ch in _OPEN_BRACKETS)
     closes = sum(clean.count(ch) for ch in _CLOSE_BRACKETS)
@@ -707,7 +811,7 @@ def _tidy(item: str) -> str:
         clean = re.split(r"\s*[(\[{]", clean, maxsplit=1)[0]
     elif closes > opens:
         clean = clean.strip(_CLOSE_BRACKETS)  # "Practical Law)", the other half of the same cut
-    return clean.strip(" .:;")
+    return _trim(clean, " .:;")
 
 
 def _short(term: str) -> bool:
@@ -776,7 +880,19 @@ def spoken_language(item: str) -> ParsedLanguage | None:
     return _spoken(item, labelled=False)
 
 
-def _read_skills(lines: list[str], *, labelled_only: bool = False) -> tuple[list[str], list[ParsedLanguage]]:
+# Labels that say only "these are skills", which every skill on the CV already is: not a group.
+_PLAIN_SKILL_LABELS = frozenset({"skills", "skill", "key skills", "core skills", "other skills", "other"})
+
+
+def _group(label: str | None, kind: str | None) -> str | None:
+    """The CV's own category for a labelled row's skills ("AI & agents"), or None (6 Dec)."""
+    if not label or kind == "other":
+        return None
+    clean = label.strip().rstrip(":").strip()
+    return clean[:40] if clean and clean.casefold() not in _PLAIN_SKILL_LABELS else None
+
+
+def _read_skills(lines: list[str], *, labelled_only: bool = False) -> tuple[list[ParsedSkill], list[ParsedLanguage]]:
     """Skills and spoken languages, from however a section lists them.
 
     One per line, comma-separated, labelled rows, or a mix. A row's label is the CV's own category
@@ -786,8 +902,11 @@ def _read_skills(lines: list[str], *, labelled_only: bool = False) -> tuple[list
 
     `labelled_only` is for a catch-all section ("Additional Information"), where an unlabelled line
     is a sentence about the person and only a "Skills:" / "IT:" / "Languages:" row is a list.
+
+    6 Dec: the label is kept as each skill's `group` (it was thrown away), so the editor and the
+    export can lay the skills out under the person's own headings.
     """
-    skills: list[str] = []
+    skills: list[ParsedSkill] = []
     spoken: list[ParsedLanguage] = []
     for row in _logical_lines(lines):
         label, body = _label(row)
@@ -807,18 +926,20 @@ def _read_skills(lines: list[str], *, labelled_only: bool = False) -> tuple[list
             else:
                 prose = True
         if not kept and prose and label and kind is None and _short(label):
-            kept.append(label)
-        skills.extend(kept)
+            skills.append(ParsedSkill(name=label))  # the label is the skill here, not its group
+            continue
+        group = _group(label, kind)
+        skills.extend(ParsedSkill(name=name, group=group) for name in kept)
     return skills, spoken
 
 
-def _unique(terms: list[str]) -> list[str]:
+def _unique(skills: list[ParsedSkill]) -> list[ParsedSkill]:
     seen: set[str] = set()
-    out: list[str] = []
-    for term in terms:
-        if term.casefold() not in seen:
-            seen.add(term.casefold())
-            out.append(term)
+    out: list[ParsedSkill] = []
+    for skill in skills:
+        if skill.name.casefold() not in seen:
+            seen.add(skill.name.casefold())
+            out.append(skill)
     return out
 
 
@@ -844,21 +965,23 @@ def _languages(lines: list[str]) -> list[ParsedLanguage]:
     return out
 
 
-def _languages_section(lines: list[str]) -> tuple[list[str], list[ParsedLanguage]]:
+def _languages_section(lines: list[str]) -> tuple[list[ParsedSkill], list[ParsedLanguage]]:
     """A "Languages" section, which a CS CV uses for programming languages (1 Dec).
 
     A row naming no spoken language and no level ("Python, Java, Go") is skills; anything else is
     read as spoken languages, so an unlisted language ("Luganda") under this heading is still kept.
     """
-    skills: list[str] = []
+    skills: list[ParsedSkill] = []
     spoken: list[ParsedLanguage] = []
     for row in _logical_lines(lines):
-        _, body = _label(row)
+        label, body = _label(row)
         items = [_tidy(item) for item in _split_items(body)]
         items = [item for item in items if item]
         spoken_like = any(_LANGUAGE_FIRST.match(item) or _spoken(item, labelled=False) for item in items)
         if len(items) > 1 and not spoken_like:
-            skills.extend(item for item in items if _short(item))
+            # Under a "Languages" heading these are programming languages: that is their group.
+            group = _group(label, None) or "Languages"
+            skills.extend(ParsedSkill(name=item, group=group) for item in items if _short(item))
             continue
         spoken.extend(_languages([row]))
     return skills, spoken
@@ -954,7 +1077,7 @@ def extract(text: str) -> Extraction:
 
 def _skills_and_languages(
     lines: list[str], preamble: list[str], sections: dict[str, list[str]]
-) -> tuple[list[str], list[ParsedLanguage]]:
+) -> tuple[list[ParsedSkill], list[ParsedLanguage]]:
     """Every skill and spoken language the CV lists, wherever it lists them (1 Dec).
 
     The Skills section first; then labelled rows in the catch-all sections ("Additional

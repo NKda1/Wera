@@ -75,7 +75,7 @@ class ApplicationWithJob(Application):
     job: ApplicationJob
     draft: Opt[DraftProgress] = None
     # 23 Nov (MATCH-04, G2): the pack was drafted from a job API's summary of the ad, not the ad —
-    # approved "anyway", or before approving looked for the ad. The Review screen says so and
+    # its ad not found when it was approved (6 Dec: drafted unasked). The Review screen says so and
     # offers "Find the full ad" and "Paste it", either of which redrafts. `summary_chars`: how long
     # that summary is, for the banner.
     from_summary: Opt[bool] = None

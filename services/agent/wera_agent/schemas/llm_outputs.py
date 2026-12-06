@@ -223,7 +223,7 @@ class ParsedRole(Model):
     # The model is asked for YYYY-MM and `cv_build.year_month` repairs what comes back, because
     # rejecting the whole CV over one badly written date would be a poor trade.
     start: str
-    end: str  # YYYY-MM, or "present"
+    end: str  # YYYY-MM, YYYY when the CV gives only a year, or "present"
     bullets: list[str]
 
 
@@ -244,6 +244,14 @@ class ParsedLanguage(Model):
     level: str
 
 
+class ParsedSkill(Model):
+    """6 Dec: one skill, with the CV's own category for it ("Languages", "AI & agents") when the CV
+    lists skills in labelled rows. Blank or absent when it doesn't."""
+
+    name: Term
+    group: Opt[str] = None
+
+
 class ParsedCv(Model):
     """A CV as read out of an uploaded file. Reviewed by the person before anything is saved."""
 
@@ -255,8 +263,15 @@ class ParsedCv(Model):
     experience: list[ParsedRole]
     projects: list[ParsedRole]
     education: list[ParsedEducation]
-    skills: Annotated[list[Term], count(0, 40, "", "At most 40 skills")]
+    skills: Annotated[list[ParsedSkill], count(0, 40, "", "At most 40 skills")]
     languages: list[ParsedLanguage]
+
+    @field_validator("skills", mode="before")
+    @classmethod
+    def _named(cls, v: Any) -> Any:
+        """A bare name is a skill with no group: what this field held before 6 Dec, and what a
+        reply or a caller that has no groups still sends."""
+        return [{"name": x} if isinstance(x, str) else x for x in v] if isinstance(v, list) else v
 
 
 # ---- fit.score ----
@@ -696,6 +711,21 @@ class UpskillsLineReply(Model):
 # Code measured everything; the reply only puts it into words, so it is held to what it was sent.
 REVIEW_LIMIT = 420
 REVIEW_SENTENCES = 3
+# Ends a sentence or a lead-in, so the word after it is capitalised for that reason alone.
+_SENTENCE_START = re.compile(r"(?:^|[.!?:]\s*)$")
+
+
+def _names_skill(text: str, term: str) -> bool:
+    """Does `text` name the skill `term`? The vocabulary is the posts' keywords, and posts list
+    plain words as skills ("Skills", "Make", "Tools", "security"). So a term that is one plain word
+    counts only when it is capitalised in the middle of a sentence, the way a product is named
+    ("add Kafka"); "make sure your skills list…" names nothing (5 Dec: two replies were refused for
+    "Make" and "Skills"). Any other term ("RAG", "PyTorch", "Node.js", "machine learning")
+    matches as `text_has_term` does."""
+    if not (term.isalpha() and (term.islower() or term.istitle())):
+        return text_has_term(text, term)
+    name = re.compile(rf"(?<!\w){re.escape(term.title())}(?!\w)")
+    return any(not _SENTENCE_START.search(text[: m.start()]) for m in name.finditer(text))
 
 
 class CvReviewReply(Model):
@@ -735,7 +765,7 @@ class CvReviewReply(Model):
         named = [
             t
             for t in dict.fromkeys(str(v).strip() for v in ctx.get("vocabulary") or [])
-            if len(t) > 1 and normalise_text(t).casefold() not in keys and text_has_term(rest, t)
+            if len(t) > 1 and normalise_text(t).casefold() not in keys and not text_has_term(source, t) and _names_skill(rest, t)
         ]
         if named:
             problems.append(f"Take out {', '.join(named[:5])}: name only the skills in the input.")
@@ -1031,8 +1061,8 @@ class RolePick(Model):
         A filter, like `Cites`, not a veto (14 Nov). This raised, and on 13 Nov 4 of 11
         `cv.tailor` calls were rejected whole — and paid for again — for one misfiled id or one
         respelled skill, the rest of the selection sound. The line is still never shown under the
-        wrong employer: it is left out, and a role left with no lines is dropped by
-        `nodes.tailor._item`, so an invalid pick ends where the rejection would have put it.
+        wrong employer: it is left out. 6 Dec: a role left with no lines is no longer dropped —
+        `nodes.tailor` shows every role and gives this one its best line of its own.
         """
         cv = _cv(info)
         if cv is None:
@@ -1065,6 +1095,34 @@ class TailorSelection(Model):
     projects: list[RolePick]
     skills: list[Term]
     omitted_bullet_ids: list[str]
+
+    @model_validator(mode="after")
+    def _each_role_in_its_own_section(self, info: ValidationInfo) -> "TailorSelection":
+        """6 Dec: a role is filed under its own section, once — moved and merged, never refused.
+
+        Two live packs put EuroScout Pro and Wera Flow (projects) under Experience, one of them
+        above the ITU job and again under Projects. Each pick's lines are still that role's own
+        (`RolePick`), so nothing is misattributed; the reply only filed the role in the wrong list.
+        Refusing it would pay for the whole call again over a filing slip, so the pick is moved to
+        the section the master CV keeps it in, and a role named twice keeps its first place with
+        the second pick's other lines after its own. A role the CV doesn't have is left where it
+        is: `RolePick` has already emptied it, and `nodes.tailor` shows only the CV's roles.
+        """
+        cv = _cv(info)
+        if cv is None:
+            return self
+        project_ids = {r.id for r in cv.projects}
+        experience: dict[str, RolePick] = {}
+        projects: dict[str, RolePick] = {}
+        for pick in [*self.experience, *self.projects]:
+            into = projects if pick.role_id in project_ids else experience
+            if pick.role_id in into:
+                kept = into[pick.role_id]
+                kept.bullet_ids = list(dict.fromkeys([*kept.bullet_ids, *pick.bullet_ids]))
+            else:
+                into[pick.role_id] = pick
+        self.experience, self.projects = list(experience.values()), list(projects.values())
+        return self
 
     @field_validator("summary_id")
     @classmethod
@@ -1242,6 +1300,29 @@ class LetterParagraphOutput(Cites):
         n = len(self.text.split())
         if n > PARAGRAPH_MAX_WORDS:
             raise fail("length", f"The paragraph is {n} words; keep it to its budget")
+        return self
+
+
+# ---- letter.adapt (6 Dec) ----
+
+
+class LetterAdaptOutput(Model):
+    """A cover letter adapted from the person's own (`nodes.letter_adapt`), in one call so it reads
+    as one letter: only the paragraphs, each with the ids it draws on — `ml-*` paragraphs of their
+    letter and CV line ids alike. The greeting and sign-off are made in code, as for every letter.
+
+    3–5 paragraphs, because a person's letter has its own shape and keeping it is the point; the
+    word bound is `LetterOutput`'s, enforced here for the same reason (strict mode ignores
+    `maxLength`). `Cites` drops an id that is neither, given the guard's CV as context.
+    """
+
+    paragraphs: Annotated[list[Cites], count(3, 5, "Write 3 to 5 paragraphs", "Write 3 to 5 paragraphs")]
+
+    @model_validator(mode="after")
+    def _length(self) -> "LetterAdaptOutput":
+        n = sum(len(p.text.split()) for p in self.paragraphs)
+        if not LETTER_MIN_WORDS <= n <= LETTER_MAX_WORDS:
+            raise fail("length", f"The letter is {n} words; write between {LETTER_MIN_WORDS} and {LETTER_MAX_WORDS}")
         return self
 
 

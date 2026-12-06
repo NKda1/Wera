@@ -8,13 +8,15 @@ import { Button } from "@/lib/ui/Button";
 import { ChipInput } from "@/lib/ui/ChipInput";
 import { Input, Label, Select } from "@/lib/ui/Field";
 import { cn } from "@/lib/ui/cn";
-import { cleanAliases, fieldId, groupSkills, moveSkill, neighbour, openSuggestions, skillsCount } from "../_lib/editor";
+import { cleanAliases, cvSkillGroups, fieldId, groupSkills, hasSkillGroups, moveSkill, neighbour, openSuggestions, skillsCount } from "../_lib/editor";
 import { AddButton, IconButton } from "./fields";
 
 type Edit = (fn: (d: MasterCV) => void) => void;
 
 /** CV-12 (23 Nov): the skills as chips, grouped by the kind the posts give them, with how many recent
- *  jobs ask for each. Drag a chip onto another in its group to reorder (or "Move earlier / later"
+ *  jobs ask for each. 6 Dec: a CV that lays its skills out in its own groups ("Languages: …") is
+ *  shown under those headers instead, the way it prints, ungrouped ones under "Other skills", with
+ *  an "Add skill" per group; a skill's group is edited in its panel. Drag a chip onto another in its group to reorder (or "Move earlier / later"
  *  in its editor, the keyboard's way); open one to edit its name, aliases and level. Upskills' quick
  *  wins the CV backs are offered to add. Adding goes through the ordinary save, which never deletes
  *  anything (CV-08), and uses the same rule as Upskills' "Add to my skills" (`withSkill`). */
@@ -32,7 +34,9 @@ export function SkillsEditor({
   const [openAt, setOpenAt] = useState<number | null>(null);
   const [dragging, setDragging] = useState<{ index: number; group: string } | null>(null);
   const [draft, setDraft] = useState("");
-  const groups = groupSkills(cv.skills, insights);
+  const byCv = hasSkillGroups(cv.skills);
+  const groups = byCv ? cvSkillGroups(cv.skills, insights) : groupSkills(cv.skills, insights).map((g) => ({ ...g, group: undefined }));
+  const groupNames = [...new Set(cv.skills.map((s) => s.group?.trim()).filter((g): g is string => !!g))];
   const limit = insights?.skillsLimit ?? 15;
   const count = skillsCount(cv.skills, limit);
   const suggestions = openSuggestions(cv.skills, insights?.suggestions ?? []);
@@ -44,6 +48,11 @@ export function SkillsEditor({
       d.skills = withSkill(d, name).skills.map((s) => (s.name === name && !s.level ? { ...s, level: "proficient" } : s));
     });
     setDraft("");
+  };
+  /** A blank skill in `group`, opened to type its name (6 Dec). */
+  const addTo = (group: string | null) => {
+    setOpenAt(cv.skills.length);
+    edit((d) => void d.skills.push({ name: "", level: "proficient", ...(group ? { group } : {}) }));
   };
   const move = (from: number, to: number | null) => {
     if (to === null) return;
@@ -118,8 +127,10 @@ export function SkillsEditor({
                 later={neighbour(g.items, openAt, 1)}
                 onMove={move}
                 onClose={() => setOpenAt(null)}
+                groups={byCv ? groupNames : null}
               />
             ) : null}
+            {byCv && g.group !== undefined ? <AddButton onClick={() => addTo(g.group ?? null)}>Add skill to {g.label}</AddButton> : null}
           </div>
         ))}
       </div>
@@ -199,6 +210,7 @@ function SkillPanel({
   later,
   onMove,
   onClose,
+  groups,
 }: {
   index: number;
   cv: MasterCV;
@@ -207,6 +219,8 @@ function SkillPanel({
   later: number | null;
   onMove: (from: number, to: number | null) => void;
   onClose: () => void;
+  /** The CV's own groups to pick from, or null on a CV that doesn't group its skills. */
+  groups: string[] | null;
 }) {
   const s = cv.skills[index];
   return (
@@ -229,6 +243,22 @@ function SkillPanel({
             <option value="expert">Expert</option>
           </Select>
         </div>
+      </div>
+      <div className="mt-3 max-w-sm">
+        <Label htmlFor={`skill-${index}-group`}>Group</Label>
+        <Input
+          id={`skill-${index}-group`}
+          list={`skill-${index}-groups`}
+          maxLength={40}
+          value={s.group ?? ""}
+          placeholder={groups ? "Other skills" : "None: one list"}
+          onChange={(e) => edit((d) => void (d.skills[index].group = e.target.value.trim() ? e.target.value : undefined))}
+        />
+        <datalist id={`skill-${index}-groups`}>
+          {(groups ?? []).map((g) => (
+            <option key={g} value={g} />
+          ))}
+        </datalist>
       </div>
       <div className="mt-3">
         <ChipInput

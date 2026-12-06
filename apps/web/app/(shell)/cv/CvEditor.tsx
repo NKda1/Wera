@@ -6,16 +6,18 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiRequestError } from "@/lib/api";
 import { rescoreNote } from "@/lib/upskills";
-import type { Contact, CvInsights, CvIssue, MasterCV } from "@/lib/types";
+import { withFound } from "@/lib/contactFound";
+import type { Contact, ContactProposal, CvInsights, CvIssue, MasterCV } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { Chip } from "@/lib/ui/Chip";
+import { ContactFound } from "@/lib/ui/ContactFound";
 import { Dialog } from "@/lib/ui/Dialog";
 import { FieldError, Input, Label, Textarea } from "@/lib/ui/Field";
 import { Pill } from "@/lib/ui/Pill";
 import { useToast } from "@/lib/ui/Toast";
 import { cn } from "@/lib/ui/cn";
 import { digest, dirtySections, fieldId, SECTIONS, sectionOf, type SectionId, skillsChanged, valueAt } from "./_lib/editor";
-import { AddButton, IconButton, MonthField } from "./_components/fields";
+import { AddButton, DateField, IconButton } from "./_components/fields";
 import { PreviewPane, usePreview } from "./_components/PreviewPane";
 import { Readiness } from "./_components/Readiness";
 import { RolesSection } from "./_components/RolesSection";
@@ -23,6 +25,7 @@ import { Section } from "./_components/Section";
 import { SideMenu } from "./_components/SideMenu";
 import { SkillsEditor } from "./_components/SkillsEditor";
 import { StrengthCard } from "./_components/StrengthCard";
+import { MasterLetterCard } from "./_components/MasterLetterCard";
 import dynamic from "next/dynamic";
 
 // 4 Dec (M4): opened on a click, so loaded on one — and it brings the YAML parser with it, which the
@@ -79,6 +82,10 @@ export function CvEditor({
   const [saving, setSaving] = useState(false);
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState(false);
+  // 6 Dec: the contact details read off the imported CV, and whether to keep them. Kept, they are
+  // the editor's contact, so the save puts them after the CV like any edited contact field.
+  const [found, setFound] = useState<ContactProposal>();
+  const [useFound, setUseFound] = useState(true);
   // A new CV from an import asks what happens to the jobs first (18 Nov); an edit never does.
   const [choosing, setChoosing] = useState(false);
   const [profileStale, setProfileStale] = useState(false);
@@ -171,6 +178,7 @@ export function CvEditor({
         setSavedContact(c);
       }
       setImported(false);
+      setFound(undefined);
       // PRF-04: a new CV is how someone changes the kind of job they're looking for, but the
       // search profile is what the intake run actually uses.
       setProfileStale(cvDirty);
@@ -255,6 +263,18 @@ export function CvEditor({
         <p className="mt-5 rounded-control bg-mint-100 px-4 py-3 text-[14px] text-forest-900" role="status">
           Imported. Nothing is saved yet: check every section — especially dates — then save it as version {saved.version + 1}.
         </p>
+      ) : null}
+      {imported && found ? (
+        <div className="mt-3 rounded-control border border-line bg-surface px-4 py-3">
+          <ContactFound
+            found={found}
+            use={useFound}
+            onUse={(use) => {
+              setUseFound(use);
+              setContact(use ? withFound(savedContact, found) : savedContact);
+            }}
+          />
+        </div>
       ) : null}
 
       {profileStale ? (
@@ -404,13 +424,13 @@ export function CvEditor({
                       invalid={!!err(`education.${i}.institution`)}
                     />
                   </div>
-                  <MonthField
+                  <DateField
                     id={fieldId(`education.${i}.start`)}
                     label="Start"
                     value={ed.start ?? ""}
                     onChange={(v) => edit((d) => void (d.education[i].start = (v || undefined) as MasterCV["education"][number]["start"]))}
                   />
-                  <MonthField
+                  <DateField
                     id={fieldId(`education.${i}.end`)}
                     label="End"
                     value={ed.end ?? ""}
@@ -448,6 +468,9 @@ export function CvEditor({
             </div>
           </Section>
 
+          {/* 6 Dec: the master cover letter. Saved on its own, not with the CV: it isn't part of it. */}
+          <MasterLetterCard />
+
           <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-3 border-t border-line bg-mint-50/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:mx-0 sm:rounded-card sm:border sm:bg-surface/95 sm:px-4">
             <span className="mr-auto text-small text-ink-2">
               {dirty ? (cvDirty ? `Unsaved changes · saves as version ${saved.version + 1}` : "Unsaved contact details") : "All changes saved"}
@@ -461,6 +484,7 @@ export function CvEditor({
                   setContact(savedContact);
                   setErrors({});
                   setImported(false);
+                  setFound(undefined);
                 }}
               >
                 Discard
@@ -505,7 +529,10 @@ export function CvEditor({
         <ImportCvDialog
           onClose={() => setImporting(false)}
           onImported={(proposed) => {
-            setCv(proposed);
+            setCv(proposed.cv);
+            setFound(proposed.contact);
+            setUseFound(true);
+            setContact(withFound(savedContact, proposed.contact));
             setImported(true);
             setImporting(false);
             setOpenSections(new Set(SECTIONS.map((s) => s.id)));

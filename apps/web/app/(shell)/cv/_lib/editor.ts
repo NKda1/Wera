@@ -2,6 +2,7 @@
 // on its own: the sections and their one-line digests, what is unsaved where, how a line's checks
 // read, and the skills list's grouping, order and suggestions.
 
+import { OTHER_SKILLS } from "@/lib/skillGroups";
 import type { Contact, CvInsights, CvIssue, CvLineCheck, CvSkillSuggestion, KeywordCategory, MasterCV, Skill } from "@/lib/types";
 
 export type SectionId = "contact" | "summary" | "experience" | "projects" | "education" | "skills" | "import";
@@ -166,6 +167,31 @@ export function groupSkills(
     grouped.set(group, [...(grouped.get(group) ?? []), { skill, index, jobs }]);
   });
   return SKILL_GROUPS.filter((g) => grouped.has(g.id)).map((g) => ({ ...g, items: grouped.get(g.id)! }));
+}
+
+/** 6 Dec: whether the CV lays its skills out in its own groups ("Languages", "AI & agents"). */
+export const hasSkillGroups = (skills: Skill[]) => skills.some((s) => s.group?.trim());
+
+/** 6 Dec: the skills under the CV's own group headers, groups in the order the CV first uses them
+ *  and each in the CV's order, with "Other skills" (no group, or one called that) last. `jobs` as
+ *  `groupSkills` counts them, so a chip says how many recent jobs ask for it either way. */
+export function cvSkillGroups(
+  skills: Skill[],
+  insights: Pick<CvInsights, "skills" | "suggestions"> | null | undefined,
+): { id: string; label: string; group: string | null; items: { skill: Skill; index: number; jobs: number | null }[] }[] {
+  const known = new Map((insights?.skills ?? []).map((s) => [key(s.name), s]));
+  const suggested = new Map((insights?.suggestions ?? []).map((s) => [key(s.term), s]));
+  const grouped = new Map<string, { label: string; group: string | null; items: { skill: Skill; index: number; jobs: number | null }[] }>();
+  skills.forEach((skill, index) => {
+    const label = skill.group?.trim() || OTHER_SKILLS;
+    const id = key(label);
+    const jobs = known.get(key(skill.name))?.jobs ?? suggested.get(key(skill.name))?.jobs ?? null;
+    const at = grouped.get(id) ?? { label, group: id === key(OTHER_SKILLS) ? null : label, items: [] };
+    at.items.push({ skill, index, jobs });
+    grouped.set(id, at);
+  });
+  const other = key(OTHER_SKILLS);
+  return [...grouped].sort(([a], [b]) => Number(a === other) - Number(b === other)).map(([id, g]) => ({ id, ...g }));
 }
 
 /** The list with the skill at `from` moved to where `to` is (before it when moving up, after it

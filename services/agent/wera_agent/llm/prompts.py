@@ -101,8 +101,11 @@ def cv_text(cv: Any, *, home: bool = True) -> str:
         for role in roles:
             where = f", {role.location}" if role.location else ""
             # 4 Dec: a project may be undated; "( to present)" would read as a broken date.
-            dates = f" ({role.start} to {role.end})" if role.start else ""
-            lines.append(f"- {role.title} at {role.org}{where}{dates} [role id: {role.id}]")
+            dates = f" ({role.start} to {role.end or '?'})" if role.start else ""
+            # 6 Dec: a project by its name, never "title at org": "Full-stack scouting platform at
+            # EuroScout Pro" read as a job, and `cv.tailor` filed EuroScout Pro under Experience.
+            head = f"{role.org}: {role.title}" if label == "Projects" else f"{role.title} at {role.org}"
+            lines.append(f"- {head}{where}{dates} [role id: {role.id}]")
             lines += [f"    [{b.id}] {b.text}" for b in role.bullets]
     if cv.education:
         # With its id (20 Nov): an education entry is a citable line now (`vocab.cv_line_index`),
@@ -189,6 +192,9 @@ CV_PARSE = ChatPromptTemplate.from_messages(
             "- Dates as YYYY-MM. A role that is still going has end `present`. If a date really "
             "isn't in the document, leave it empty rather than guessing — a blank is corrected in "
             "one click and a wrong date is not.\n"
+            # 6 Dec: "2025 to Present" was padded to 2025-01, a month the person never wrote.
+            '- A date the CV gives only as a year stays YYYY ("2025"); never add a month to it. A '
+            'season is its year ("Summer 2025" is 2025).\n'
             "- `experience` is paid or formal roles. `projects` is personal, academic and "
             "open-source work. Put each entry in one of the two, never both.\n"
             # (1 Dec) "Named technologies and tools" read as a software-only list: a law or
@@ -202,7 +208,11 @@ CV_PARSE = ChatPromptTemplate.from_messages(
             'under Additional Information or Interests. In a "Communication: confident with '
             'customers" row, the label is the skill. Keep a bracketed detail with its skill '
             '("Legal Research (Westlaw, Lexis+)"). Use common spellings (PostgreSQL, not Postgres). '
-            'Skip generic filler like "team player". If the CV lists skills, never return none.\n'
+            'Skip generic filler like "team player". If the CV lists skills, never return none. '
+            # 6 Dec: the CV's own categories, kept so the export can lay the skills out the same way.
+            "Each skill's `group` is the CV's own category label for it, written without its colon "
+            '("Languages: Python, SQL" gives group "Languages"), or null when the CV lists the skill '
+            "under no label. Never invent a group.\n"
             "- `languages` is spoken languages with their stated level, not programming languages. "
             '"English (Native)" goes here even when the CV lists it among its skills; Python and '
             "Java are skills.\n"
@@ -386,7 +396,7 @@ def roles_text(cv: Any) -> str:
     placed under the role it fits. Experience only: a line about a skill used at work goes there."""
     lines: list[str] = []
     for role in cv.experience:
-        dates = f" ({role.start} to {role.end})" if role.start else ""
+        dates = f" ({role.start} to {role.end or '?'})" if role.start else ""
         lines.append(f"- [role id: {role.id}] {role.title} at {role.org}{dates}")
         lines += [f"    - {b.text}" for b in role.bullets]
     return "\n".join(lines) or "(no roles)"
@@ -720,19 +730,27 @@ CV_TAILOR = ChatPromptTemplate.from_messages(
             "Choose which lines of this CV to show for this job, and order them so the strongest "
             "evidence comes first.\n\n"
             "**You return ids, not text.** Every line is identified by the id in square brackets "
-            "beside it. For each role worth showing, give its role id and the ids of the lines to "
-            "show, strongest first; the order you list them in is the order they appear. WERA "
-            "copies the wording from the CV itself, so you cannot and need not retype it.\n\n"
+            # 6 Dec: every role is shown, as the applicant's own CV shows it. "For each role worth
+            # showing" let a pack drop CPI, Goldman Sachs and the Kenya Mission, and a CV that
+            # loses three employers reads as a gap in the person's history, not as tailoring.
+            "beside it. Every role and project is shown: for each, give its role id and choose 1–3 "
+            "of its lines, strongest first; the order you list them in is the order they appear. "
+            "WERA copies the wording from the CV itself, so you cannot and need not retype it.\n\n"
             "Rules:\n"
             "- A line's ids must belong to the role you file them under. Don't move a line between "
             "roles — it would credit the wrong employer.\n"
+            "- Experience roles go in `experience` and projects in `projects`, each role once. A "
+            "project is never a job.\n"
             "- `summaryId` is the CV's own summary id, or null if the profile is better left off.\n"
             "- `omittedBulletIds` is the lines you chose not to show. Leaving a line out is normal "
             "and the applicant can add it back, so say which.\n"
             "- `skills` must be the CV's own skills, spelled exactly as the CV spells them.\n\n"
             f"{_HONESTY}\n\n"
-            "Keep it to what fits {pages} page(s): about {budget} lines in total, at most 3 per "
-            "role.\n\n" + _DATA_RULE,
+            # 6 Dec: no total-lines budget. "About 6 lines in total" was what made the model drop
+            # whole roles to stay under it; WERA now trims the surplus to the page in code
+            # (`nodes.ats.fit_page`), weakest line first, never a role's last.
+            "The CV has to fit {pages} page(s), so put each role's strongest line first: WERA "
+            "trims from the end of the longest roles when space runs out.\n\n" + _DATA_RULE,
         ),
         ("human", "CV:\n{cv}\n\n{job}\n\nKeywords worth covering: {keywords}\n\nWhat the applicant asked for: {note}"),
     ]
@@ -1066,6 +1084,80 @@ LETTER_PARAGRAPH = ChatPromptTemplate.from_messages(
     ]
 )
 
+# ---- letter.adapt (6 Dec) ----
+#
+# The letter adapted from the person's own (`nodes.letter_adapt`), when they have saved one. Letters
+# written from the CV alone were honest and read like nobody: every rule above is about what a
+# letter may not say, and none of them can give it a voice. The person's own letter can. So this
+# keeps their voice, shape and story, and changes only what belongs to the job it was written for —
+# the old company and role out, this one's words and one or two CV lines in — in ONE call, because
+# four calls each copying a quarter of someone's voice gives four voices.
+#
+# Facts in their own letter count as backed (the guard reads its `ml-*` paragraphs as it reads CV
+# lines); numbers still need a cited paragraph or line that states them. `_LETTER_VOICE` is kept,
+# second: it is how WERA writes, and here it only governs the sentences that have to be new.
+LETTER_ADAPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "This is a cover letter the applicant wrote themselves, given below paragraph by "
+            "paragraph, each with an id such as [ml-01]. Rewrite it for the job below so that it "
+            "still sounds exactly like them.\n\n"
+            "Keep their voice: their sentence rhythm and length, the structure and order in which "
+            "they make their case, how they open and how they turn a phrase, the words they reach "
+            "for, and their personal motivation and story. Someone who knows them should read the "
+            "result and hear them. Change as little of their own writing as the new job allows — "
+            "this is an adaptation, not a new letter in their name.\n\n"
+            "What has to change:\n"
+            "1. Everything about the company and the role their letter was written for. Replace "
+            "that company's name, its products, people, teams and places, and the old job title, "
+            "with this job's; where there is nothing true to put in its place, drop the sentence. "
+            "Nothing of the old employer may survive: WERA checks every name in your letter "
+            "against this job, its company and the CV, and a name left over from the old letter "
+            "fails it.\n"
+            "2. Why this company. Rebuild it from the employer's words given below, quoted exactly "
+            "and in quotation marks, joined to what the applicant's letter or CV says about them. "
+            "Never carry over what the old letter praised or claimed about the company it was "
+            "written to, and never describe this company in your own words; with no employer's "
+            "words given, say nothing about it beyond its name and the role.\n"
+            "3. The evidence. Bring in the one or two CV lines that best answer what this post asks "
+            "for — the shortlist below, best first — where their letter makes its strongest case, "
+            "in their voice and in the substance of the line. One or two: the letter must not "
+            "turn into a list of CV lines.\n\n"
+            "What must not change is anything true about them. Never add a fact, number, employer, "
+            "qualification, skill, tool or achievement that neither their letter nor their CV "
+            "states. **Every number must appear, exactly, in a paragraph of their letter or a CV "
+            "line that you cite** — not rounded, not combined from two. Never say how or where they "
+            "prefer to work unless their letter or what they told you they want says it.\n\n"
+            "Length: 3 to 5 paragraphs, 150–230 words in all. Where their letter is longer, keep its "
+            "shape and its best sentences and tighten the rest, rather than cutting it down to a "
+            "template. Keep their paragraph breaks where you can.\n\n"
+            "Use the keywords given where they read naturally, in the post's spelling; skipping one "
+            "is fine, forcing one in is not. Never claim one listed under 'Never claim'. Quote the "
+            "employer only from the words given, exactly; if you change or add a single word, leave "
+            "the quotation marks off.\n\n"
+            "Reply with `paragraphs`, each with `text` and `sourceIds`: the ids of the paragraphs "
+            "of their letter (ml-…) and of the CV lines that paragraph draws on. WERA checks each "
+            "paragraph against exactly the ids it cites, so cite every one you used; a paragraph "
+            "that cites nothing is read as claiming nothing it can back. WERA adds the greeting and "
+            "the sign-off: write neither — no 'Dear …', no 'Kind regards'.\n\n"
+            "Where their own habits differ from the guidance below, their letter wins; the guidance "
+            "is for the sentences you have to write new.\n"
+            f"{_LETTER_VOICE}\n\n{_NAMES_RULE}\n\n"
+            "Work only from the applicant's own letter and CV below. If neither supports "
+            "something, leave it out.\n\n" + _DATA_RULE,
+        ),
+        (
+            "human",
+            "The applicant's own cover letter:\n{master}\n\nCV:\n{cv}\n\n{job}\n\n"
+            "CV lines that best answer this post, best first:\n{lines}\n\n"
+            "The employer's words it may quote:\n{quotes}\n\n"
+            "ATS keywords for this letter:\n{keywords}\n\n"
+            "What the applicant is looking for: {wants}\n\nWhat the applicant asked for: {note}",
+        ),
+    ]
+)
+
 ANSWERS_DRAFT = ChatPromptTemplate.from_messages(
     [
         (
@@ -1168,6 +1260,7 @@ TEMPLATES: dict[str, ChatPromptTemplate] = {
     "summary.write": SUMMARY_WRITE,
     "letter.write": LETTER_WRITE,
     "letter.paragraph": LETTER_PARAGRAPH,
+    "letter.adapt": LETTER_ADAPT,
     "answers.draft": ANSWERS_DRAFT,
     "guard.repair": GUARD_REPAIR,
     "guard.claims": GUARD_CLAIMS,
