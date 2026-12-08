@@ -27,13 +27,16 @@ export function usePreview(cv: MasterCV, withPages: boolean): PreviewState {
   const [state, setState] = useState<PreviewState>({ pages: [], issues: [], rendering: true, lines: {} });
   const seq = useRef(0);
   const answered = useRef(false);
+  const asked = useRef(withPages);
   const body = JSON.stringify(cv);
 
   useEffect(() => {
     const mine = ++seq.current;
     setState((s) => ({ ...s, rendering: true }));
-    // The first render at once; after that, once typing pauses.
-    const delay = answered.current ? PREVIEW_DELAY_MS : 0;
+    // The first render at once; after that, once typing pauses. 7 Dec (M26): and at once when the
+    // pages are first asked for — opening "Preview CV" shouldn't wait out a typing pause.
+    const delay = answered.current && asked.current === withPages ? PREVIEW_DELAY_MS : 0;
+    asked.current = withPages;
     const t = setTimeout(async () => {
       try {
         const out = await api.previewCv(JSON.parse(body) as MasterCV, { pages: withPages });
@@ -58,20 +61,19 @@ export function usePreview(cv: MasterCV, withPages: boolean): PreviewState {
   return state;
 }
 
+/** The rendered pages and what stops them rendering. 7 Dec (M26): shown in the "Preview CV" dialog,
+ *  whose title names it, so the heading is gone; an issue with a field to go to is a button. */
 export function PreviewPane({ preview, onIssue }: { preview: PreviewState; onIssue: (issue: CvIssue) => void }) {
   const { pages, issues, rendering } = preview;
   return (
-    <section id="cv-preview" aria-label="Preview" aria-busy={rendering || undefined} className="scroll-mt-32 space-y-3">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-[18px] font-bold tracking-[-0.01em]">Preview</h2>
-        <p className="text-small text-ink-2" aria-live="polite">
-          {rendering
-            ? "Updating…"
-            : issues.length
-              ? "Fix the CV to update the preview."
-              : `${pages.length} page${pages.length === 1 ? "" : "s"}, as a general CV prints`}
-        </p>
-      </div>
+    <section id="cv-preview" aria-label="Preview" aria-busy={rendering || undefined} className="space-y-3">
+      <p className="text-small text-ink-2" aria-live="polite">
+        {rendering
+          ? "Updating…"
+          : issues.length
+            ? "Fix the CV to update the preview."
+            : `${pages.length} page${pages.length === 1 ? "" : "s"}, as a general CV prints`}
+      </p>
       {issues.length ? (
         <ul className="space-y-1 text-small text-red-700" role="alert">
           {issues.map((issue, i) => (

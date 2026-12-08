@@ -156,7 +156,9 @@ describe("the panel", () => {
     expect(t).toContain("7 jobs ask for it");
     expect(t).toContain("1 job asks for it");
     expect(t).toContain("Add all 2 → about +5.4 pts");
-    expect(t).toContain("Written by GPT-6 Luna · 2 hours ago");
+    expect(t).toContain("Written 2 hours ago");
+    // 6 Dec (M24): the model is telemetry, never shown.
+    expect(t).not.toContain("GPT-6 Luna");
     expect(t).toContain("Refresh");
   });
 
@@ -202,7 +204,7 @@ describe("adding from the summary", () => {
     const saved = d.putCv.mock.calls[0][0];
     expect(saved.skills).toEqual([{ name: "Python" }, { name: "SQL" }]);
     expect(saved.experience).toEqual(savedCv().experience);
-    expect(addedMessage(got)).toBe("Added SQL to your skills. Re-scoring your shortlist…");
+    expect(addedMessage(got)).toBe("Added SQL to your skills. Re-scoring your jobs against it…");
   });
 
   it("a new skill never saves without the confirm: asking and Luna's line only read", async () => {
@@ -241,7 +243,7 @@ describe("adding from the summary", () => {
     expect(saved.skills.map((s) => s.name)).toEqual(["Python", "Tableau"]);
     expect(saved.experience[0].bullets.at(-1)).toEqual({ id: "exp-a-03", text: "Built dashboards for the team in Tableau.", tags: [] });
     expect(saved.experience[1]).toEqual(savedCv().experience[1]); // Luna's role, not chosen: untouched
-    expect(addedMessage(got)).toBe("Added Tableau to your skills and a line under Analyst. Re-scoring your shortlist…");
+    expect(addedMessage(got)).toBe("Added Tableau to your skills and a line under Analyst. Re-scoring your jobs against it…");
 
     const only = cvDeps();
     await addToCv(only, ["Tableau"]);

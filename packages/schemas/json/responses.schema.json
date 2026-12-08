@@ -1488,10 +1488,20 @@
       "type": "object"
     },
     "CvReview": {
-      "description": "Luna's 2\u20133 sentence read of the numbers (`cv.review`), kept per CV and strength version.",
+      "description": "Luna's read of the numbers (`cv.review`), kept per CV and strength version.\n\n6 Dec (M25): a one-sentence `diagnosis` and up to three `fixes`, each tied to a counted reason.\n`text` is the two joined, for readers of the 4 Dec shape and for reviews kept from before.",
       "properties": {
         "createdAt": {
           "type": "string"
+        },
+        "diagnosis": {
+          "type": "string"
+        },
+        "fixes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ReviewFix"
+          },
+          "type": "array"
         },
         "model": {
           "type": "string"
@@ -1507,7 +1517,8 @@
         "text",
         "version",
         "model",
-        "createdAt"
+        "createdAt",
+        "fixes"
       ],
       "title": "CvReview",
       "type": "object"
@@ -1588,6 +1599,10 @@
         "cvVersion": {
           "type": "integer"
         },
+        "fromPrevious": {
+          "default": false,
+          "type": "boolean"
+        },
         "gaps": {
           "default": [],
           "items": {
@@ -1611,6 +1626,17 @@
         "previousScore": {
           "type": "number"
         },
+        "reasons": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StrengthReason"
+          },
+          "type": "array"
+        },
+        "rescoring": {
+          "default": false,
+          "type": "boolean"
+        },
         "review": {
           "$ref": "#/$defs/CvReview"
         },
@@ -1627,6 +1653,10 @@
             "$ref": "#/$defs/StrengthSearch"
           },
           "type": "array"
+        },
+        "staleJobs": {
+          "default": 0,
+          "type": "integer"
         },
         "strongAt": {
           "type": "number"
@@ -1650,7 +1680,11 @@
         "parts",
         "searches",
         "gaps",
-        "reviewStale"
+        "reviewStale",
+        "staleJobs",
+        "fromPrevious",
+        "rescoring",
+        "reasons"
       ],
       "title": "CvStrength",
       "type": "object"
@@ -4350,6 +4384,30 @@
       ],
       "type": "string"
     },
+    "ReviewFix": {
+      "description": "6 Dec (M25): one thing to change on the CV, tied to a reason WERA counted.",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "area": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "term": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "area",
+        "reason",
+        "action"
+      ],
+      "title": "ReviewFix",
+      "type": "object"
+    },
     "Role": {
       "properties": {
         "bullets": {
@@ -5699,6 +5757,15 @@
         "jobs": {
           "type": "integer"
         },
+        "line": {
+          "type": "string"
+        },
+        "requiredShare": {
+          "type": "number"
+        },
+        "share": {
+          "type": "number"
+        },
         "status": {
           "enum": [
             "quick_win",
@@ -5748,6 +5815,35 @@
         "weakest"
       ],
       "title": "StrengthPart",
+      "type": "object"
+    },
+    "StrengthReason": {
+      "description": "6 Dec (M25): a reason counted in code over the window's jobs, e.g. \"3+ years of experience\"\nasked by 41 of 179. Only reasons that apply to at least a tenth of the jobs are kept.",
+      "properties": {
+        "jobs": {
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "years",
+            "right_to_work",
+            "vetting",
+            "seniority",
+            "degree",
+            "rough"
+          ],
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "label",
+        "jobs"
+      ],
+      "title": "StrengthReason",
       "type": "object"
     },
     "StrengthSearch": {
@@ -6039,6 +6135,64 @@
         "bulletIds"
       ],
       "title": "Trait",
+      "type": "object"
+    },
+    "UpgradeKind": {
+      "enum": [
+        "new_role",
+        "add_to_role",
+        "new_project",
+        "add_to_project"
+      ],
+      "type": "string"
+    },
+    "UpgradeProposal": {
+      "description": "The bullets and skills Luna wrote from the paragraph. `role_id` is the role they go under\n(absent for a new entry: the web gives it an id when it is staged).",
+      "properties": {
+        "bullets": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/UpgradeKind"
+        },
+        "model": {
+          "type": "string"
+        },
+        "roleId": {
+          "type": "string"
+        },
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/UpgradeSkill"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "bullets",
+        "skills",
+        "model"
+      ],
+      "title": "UpgradeProposal",
+      "type": "object"
+    },
+    "UpgradeSkill": {
+      "properties": {
+        "group": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "UpgradeSkill",
       "type": "object"
     },
     "Upskill": {

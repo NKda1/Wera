@@ -287,6 +287,23 @@ FIELD_PARTS = 2
 _ROLE_LEVEL = re.compile(r"\b(?:entry[- ]level|graduate|junior|internship|intern|trainee|apprentice(?:ship)?|placement)\b", re.I)
 
 
+def _query_skills(profile: SearchProfile, cv_profile: CvProfile | None) -> list[str]:
+    """The skills a search pairs with the titles, best first (6 Dec, M22): the profile's own, in its
+    order, then the CV's technical stack for any the profile doesn't name. Only the stack was read,
+    in the CV's list order, so a skill added to the CV (appended last) or chosen for the profile
+    never reached a query, and the searches went on finding jobs without it. The profile puts the
+    skills a regenerate added first (`Store.generate_profile`)."""
+    stack = cv_profile.core_competencies.technical_stack if cv_profile else []
+    out: list[str] = []
+    seen: set[str] = set()
+    for skill in [*profile.skills, *stack]:
+        name = skill.strip()
+        if name and name.casefold() not in seen:
+            seen.add(name.casefold())
+            out.append(name)
+    return out
+
+
 def queries(
     profile: SearchProfile,
     cv_profile: CvProfile | None,
@@ -300,7 +317,8 @@ def queries(
 
     * Tier 1 — the top titles, as an open Google search and as a `site:` search of every reviewed
       board the person enabled that serves the country.
-    * Tier 2 — the remaining titles the same way, then the top titles with the CV's top skills,
+    * Tier 2 — the remaining titles the same way, then the top titles with the top skills (the
+      profile's, then the CV's: `_query_skills`),
       and with any `preferences` (the place left for a later "what work do you want" round).
     * Tier 3 — the titles as the Strategist says local boards write them, in their language.
 
@@ -322,7 +340,7 @@ def queries(
     if not titles:
         return []
     level = _level_word(profile)
-    stack = [s.strip() for s in (cv_profile.core_competencies.technical_stack if cv_profile else []) if s.strip()]
+    stack = _query_skills(profile, cv_profile)
     skills = stack[:SKILLS_PER_TITLE]
     extra = [p.strip() for p in preferences if p.strip()]
     out: list[PlannedQuery] = []

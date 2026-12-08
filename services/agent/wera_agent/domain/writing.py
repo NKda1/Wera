@@ -258,3 +258,32 @@ def writing_report(doc: TailoredCV, cv: MasterCV, *, implied: Mapping[str, str] 
             high_hint="Keep the ones this post asks for.",
         ),
     )
+
+
+# 7 Dec (M26): phrases that tell a reader a quality instead of showing it (the iwoca TAP pack's
+# "avoid clichés: show qualities through examples"), for lines Luna writes from the person's own
+# paragraph (`llm_outputs.UpgradeReply`). From `SUMMARY_WRITE`'s adjectives and the letter's
+# banned phrases, kept to what reads as self-praise on a CV line. Whole words, hyphen or space
+# alike ("results oriented" is "results-oriented"); "driven" alone isn't here, since "data-driven"
+# is a method, not a boast.
+CLICHES = (
+    "passionate", "highly motivated", "self-motivated", "results-oriented", "results-driven",
+    "detail-oriented", "enthusiastic", "team player", "self-starter", "go-getter", "hard-working",
+    "hardworking", "proven track record", "track record of success", "wealth of experience",
+    "think outside the box", "hit the ground running", "fast-paced environment", "synergy",
+    "synergies", "best-in-class", "world-class", "go above and beyond", "went above and beyond",
+    "excellent communication skills", "strong work ethic", "dynamic environment", "leverage my skills",
+)  # fmt: skip
+
+
+def _unhyphen(text: str) -> str:
+    return re.sub(r"[-‐‑–]", " ", normalise_text(text).casefold())
+
+
+_CLICHE_RE = [(c, re.compile(rf"(?<!\w){re.escape(_unhyphen(c))}(?!\w)")) for c in CLICHES]
+
+
+def cliches_in(text: str) -> list[str]:
+    """The `CLICHES` a line uses, as listed."""
+    flat = _unhyphen(text)
+    return [c for c, pattern in _CLICHE_RE if pattern.search(flat)]

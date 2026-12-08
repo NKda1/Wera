@@ -30,7 +30,7 @@ from .api import (
     TestResult,
 )
 from .applications import Application, ApplicationListItem, ApplicationWithJob
-from .cv import Contact, ContactProposal, CvLine, CvProposal, MasterCV
+from .cv import Contact, ContactProposal, CvLine, CvProposal, MasterCV, UpgradeIn, UpgradeProposal
 from .cv_file import CvFile, CvFileIn, CvPreview
 from .cv_insights import CvInsights, MasterCvPreview
 from .cv_profile import CvProfile
@@ -49,6 +49,7 @@ from .upskills import UpskillsAiSummary, UpskillsAiSummaryState, UpskillsLine, U
 # Responses describe what the web app receives; request bodies what it sends.
 RESPONSES = [
     MasterCV,
+    UpgradeProposal,
     CvProposal,
     ContactProposal,
     MasterLetter,
@@ -111,6 +112,7 @@ RESPONSES = [
     ApiErrorBody,
 ]
 REQUESTS = [
+    UpgradeIn,
     MasterLetterIn,
     MasterLetterParseIn,
     DecisionIn,

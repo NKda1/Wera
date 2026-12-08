@@ -38,9 +38,11 @@ import type {
   UpskillsAiSummary,
   UpskillsAiSummaryState,
   UpskillsLine,
+  UpgradeProposal,
   UpskillsVersion,
   WritingReport,
 } from "./types";
+import type { UpgradeIn } from "./cvUpgrade";
 
 /** 4 Dec (M7): `POST /upskills/summary/line`'s body (the agent's `UpskillsLineIn`; request bodies
  *  aren't generated). */
@@ -168,6 +170,8 @@ export const api = {
   getRun: (id: string) => call<IntakeRun>(`/api/intake/runs/${id}`),
   cancelRun: (id: string) => call<IntakeRun>(`/api/intake/runs/${id}/cancel`, { method: "POST", body: {} }),
 
+  /** 6 Dec (M23): the saved profile, for the profile diff opened from the CV page. */
+  getProfile: () => call<SearchProfile>("/api/profile"),
   /** Saving a changed "where" re-filters the jobs already found; `refiltered` says how many moved. */
   putProfile: (p: SearchProfile) => call<SavedProfile>("/api/profile", { method: "PUT", body: p }),
   /** PRF-04: a proposal and its diff. Nothing is saved until putProfile. */
@@ -238,6 +242,9 @@ export const api = {
   /** CV-03: a PDF, DOCX or YAML file. Returns a proposal; nothing is saved until putCv. 6 Dec: with
    *  the contact details found on it, saved only if the person keeps them (putContact). */
   uploadCv: (file: File) => upload<CvProposal>("/api/cv/upload", file),
+  /** 7 Dec (M26): "Upgrade your CV" — Luna's bullets and skills from the person's paragraph, for one
+   *  role or project. A paid call that saves nothing: the page stages it and "Update CV" saves. */
+  upgradeCv: (body: UpgradeIn) => call<UpgradeProposal>("/api/cv/upgrade", { method: "POST", body }),
   /** CV text pasted in rather than uploaded — the way out when a PDF is a scan. */
   parseCv: (text: string) => call<CvProposal>("/api/cv/parse", { method: "POST", body: { text } }),
   /** 6 Dec: the master cover letter, or null when none is saved (it's optional). */

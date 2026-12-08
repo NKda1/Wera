@@ -463,6 +463,69 @@
       "title": "TierModels",
       "type": "object"
     },
+    "UpgradeIn": {
+      "description": "6 Dec (M26) `POST /cv/upgrade`: a paragraph about experience the CV doesn't show yet, for\nLuna to write as bullets. For an add, `role_id` names the role or project; for a new entry the\nfields describe it. Nothing is saved: the reply is a proposal the person reviews.",
+      "properties": {
+        "end": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/YearMonth"
+            },
+            {
+              "enum": [
+                "present",
+                ""
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/UpgradeKind"
+        },
+        "location": {
+          "type": "string"
+        },
+        "org": {
+          "type": "string"
+        },
+        "roleId": {
+          "type": "string"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/YearMonth"
+            },
+            {
+              "const": "",
+              "type": "string"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "title": "UpgradeIn",
+      "type": "object"
+    },
+    "UpgradeKind": {
+      "enum": [
+        "new_role",
+        "add_to_role",
+        "new_project",
+        "add_to_project"
+      ],
+      "type": "string"
+    },
     "UpskillsLineIn": {
       "description": "`POST /upskills/summary/line` (4 Dec, M7): Luna's suggested CV line for a skill the person\nsays they have. `role_id` asks for a line for that role; left out, Luna picks the likeliest.",
       "properties": {
@@ -481,6 +544,10 @@
       ],
       "title": "UpskillsLineIn",
       "type": "object"
+    },
+    "YearMonth": {
+      "pattern": "^\\d{4}(-\\d{2})?$",
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

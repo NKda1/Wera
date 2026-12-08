@@ -325,6 +325,38 @@ class TestARunawayReply:
         assert second["model"] == wera().fallbacks["fast"][0] != first["model"]
 
 
+class TestHostRouting:
+    """7 Dec (M29): the same model on 18 hosts ranged from 1.0 to 7.6 s at the median, so a model
+    can name the hosts to try first (`providers` in wera.yaml)."""
+
+    @respx.mock
+    def test_a_routed_model_asks_for_its_hosts_first(self, store, live, monkeypatch):
+        from wera_agent.config import ProviderRouting
+
+        monkeypatch.setitem(wera().providers, FAST, ProviderRouting(order=["wafer", "nebius"]))
+        respx.post(COMPLETIONS).mock(return_value=reply(GOOD))
+        generate(store)
+        sent = json.loads(respx.calls[0].request.content)["provider"]
+        assert sent == {"data_collection": "deny", "order": ["wafer", "nebius"], "allow_fallbacks": True}
+
+    @respx.mock
+    def test_a_runaway_is_still_steered_off_a_routed_host(self, store, live, monkeypatch):
+        from wera_agent.config import ProviderRouting
+
+        monkeypatch.setitem(wera().providers, FAST, ProviderRouting(order=["wafer", "nebius"]))
+        respx.post(COMPLETIONS).mock(side_effect=[ran_on("wafer"), reply(GOOD)])
+        generate(store)
+        second = json.loads(respx.calls[1].request.content)["provider"]
+        assert second["order"] == ["wafer", "nebius"] and second["ignore"] == ["wafer"]
+
+    @respx.mock
+    def test_an_unrouted_model_is_left_to_openrouter(self, store, live, monkeypatch):
+        monkeypatch.delitem(wera().providers, FAST, raising=False)
+        respx.post(COMPLETIONS).mock(return_value=reply(GOOD))
+        generate(store)
+        assert json.loads(respx.calls[0].request.content)["provider"] == {"data_collection": "deny"}
+
+
 class TestACeilingForOneCall:
     @respx.mock
     def test_a_caller_can_give_one_call_more_room(self, store, live):

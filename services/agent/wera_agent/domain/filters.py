@@ -543,7 +543,7 @@ def apply(jobs: list[Job], profile: SearchProfile, now: int | None = None, *, pl
     kept: list[Job] = []
     hidden: list[Job] = []
     at = now if now is not None else now_ms()
-    _warm([job.title for job in jobs], profile)
+    warm([job.title for job in jobs], profile)
     for job in jobs:
         reason = hidden_reason(job, profile, at, places=places)
         if reason is None:
@@ -567,7 +567,7 @@ def only_place(job: Job, reason: str | None, profile: SearchProfile, now: int) -
     return is_place_reason(reason) and too_old(job, profile, now) is None
 
 
-def _warm(titles: list[str], profile: SearchProfile) -> None:
+def warm(titles: list[str], profile: SearchProfile) -> None:
     """One embedding batch for every title the word rule won't take, before `close_in_meaning`
     asks about them one by one (a watched board's thousands of vacancies, 20 Nov)."""
     from ..nodes import prefilter

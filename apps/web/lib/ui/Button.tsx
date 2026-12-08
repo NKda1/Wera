@@ -33,7 +33,9 @@ export function Button({
   ...props
 }: ComponentProps<"button"> & { variant?: Variant; busy?: boolean }) {
   return (
-    <button type="button" className={buttonClass(variant, className)} aria-busy={busy || undefined} {...props}>
+    // 7 Dec (M27): busy also means disabled. A busy button still took clicks, and a slow profile
+    // save clicked again queued three more saves behind the first one's lock.
+    <button type="button" className={buttonClass(variant, className)} aria-busy={busy || undefined} {...props} disabled={props.disabled || busy}>
       {busy ? <Spinner /> : null}
       {children}
     </button>

@@ -70,13 +70,18 @@ class FastEmbedder:
 
 
 _cached: dict[str, Any] = {}
+# The worker loads the model in the background as it starts (M27), so a first request can ask for
+# it while that load is running: it waits for the one load rather than starting a second.
+_load_lock = threading.Lock()
 
 
 def embedder(demo_mode: bool) -> Embedder:
     """One embedder per process: loading the real model twice is pure waste."""
     key = "hash" if demo_mode else "fast"
     if key not in _cached:
-        _cached[key] = HashEmbedder() if demo_mode else FastEmbedder()
+        with _load_lock:
+            if key not in _cached:
+                _cached[key] = HashEmbedder() if demo_mode else FastEmbedder()
     return _cached[key]
 
 

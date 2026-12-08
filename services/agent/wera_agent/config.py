@@ -297,6 +297,15 @@ class Price(BaseModel):
     output: float = Field(alias="out")
 
 
+class ProviderRouting(BaseModel):
+    """7 Dec (M29): the OpenRouter hosts to try first for one model, best first (`providers` in
+    config/wera.yaml). Sent as OpenRouter's `provider.order`; with `allow_fallbacks` any other host
+    may still answer when these can't, so a routed model is never less available than before."""
+
+    order: list[str] = []
+    allow_fallbacks: bool = True
+
+
 class Task(BaseModel):
     """One row of the SPEC §9.3 task table."""
 
@@ -569,6 +578,7 @@ class WeraConfig(BaseModel):
     models: Models
     fallbacks: dict[str, list[str]] = {}
     prices: dict[str, Price]
+    providers: dict[str, ProviderRouting] = {}
     tasks: dict[str, Task]
     weights: Weights
     crawl_cache: CrawlCacheConfig = CrawlCacheConfig()

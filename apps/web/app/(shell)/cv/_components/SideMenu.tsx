@@ -2,22 +2,20 @@ import { cn } from "@/lib/ui/cn";
 import { SECTIONS, type SectionId } from "../_lib/editor";
 
 /** The sections, sticky beside the form from `lg` and across its top below it (CV-12). A click opens
- *  the section and scrolls to it; an amber dot marks unsaved changes. "Preview" appears where the
- *  preview is stacked under the form rather than beside it. */
+ *  the section and scrolls to it; an amber dot marks unsaved changes. 7 Dec (M26): no "Preview"
+ *  entry — the preview is the page's "Preview CV" dialog now. */
 export function SideMenu({
   open,
   dirty,
   onGo,
   onAll,
   allOpen,
-  preview,
 }: {
   open: Set<SectionId>;
   dirty: Set<SectionId>;
   onGo: (id: SectionId) => void;
   onAll: (open: boolean) => void;
   allOpen: boolean;
-  preview: boolean;
 }) {
   const item =
     "flex min-h-11 shrink-0 items-center gap-2 rounded-control px-3 text-[14px] font-semibold whitespace-nowrap hover:bg-mint-100 focus-visible:outline-2 focus-visible:outline-forest-700 lg:min-h-10 lg:w-full";
@@ -48,13 +46,6 @@ export function SideMenu({
             </a>
           </li>
         ))}
-        {preview ? (
-          <li className="xl:hidden">
-            <a href="#cv-preview" className={cn(item, "text-ink-2")}>
-              Preview
-            </a>
-          </li>
-        ) : null}
         <li className="lg:mt-2 lg:border-t lg:border-line lg:pt-2">
           <button type="button" onClick={() => onAll(!allOpen)} className={cn(item, "text-forest-700")}>
             {allOpen ? "Collapse all" : "Expand all"}

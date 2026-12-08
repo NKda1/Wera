@@ -209,7 +209,9 @@ class TestANewCvIsANewSearch:
     def test_a_different_cv_makes_new_queries_and_a_new_queue(self, client):
         with transaction() as session:
             store = Store(session)
-            store.put_profile(store.get_profile().model_copy(update={"countries": ["GB"]}))
+            # One skill of the profile's own, which leads the CV's (6 Dec, M22: `_query_skills`), so
+            # the CV's top skill is the one the queries pair with next.
+            store.put_profile(store.get_profile().model_copy(update={"countries": ["GB"], "skills": ["Kotlin"]}))
         assert client.post("/strategy").status_code == 200
         with transaction() as session:
             store = Store(session)

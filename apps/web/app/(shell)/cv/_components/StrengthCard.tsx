@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { formatAgo } from "@/lib/format";
-import type { CvReview, CvStrength, MasterCV } from "@/lib/types";
+import type { CvReview, CvStrength, MasterCV, StrengthGap, StrengthReason } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { HaveSkillDialog } from "@/lib/ui/HaveSkillDialog";
@@ -55,7 +55,41 @@ export const reviewAction = (s: Pick<CvStrength, "review" | "reviewStale">): "wr
 
 export const weakestOf = (s: Pick<CvStrength, "parts">) => s.parts.find((p) => p.weakest);
 
+/** 6 Dec (M24): when the review was written — never by which model (that stays in telemetry). */
+export function reviewWritten(s: Pick<CvStrength, "review" | "reviewStale">, now?: Date): string {
+  if (!s.review) return "";
+  return `${s.reviewStale ? "Written for older numbers · " : "Written "}${formatAgo(s.review.createdAt, now)}`;
+}
+
+/** 6 Dec (M25): a reason WERA counted, as the card lists it: "3+ years of experience: 41 of 179 jobs". */
+export const reasonText = (r: StrengthReason, jobs: number) => `${r.label}: ${r.jobs} of ${jobs} job${jobs === 1 ? "" : "s"}`;
+
+/** 6 Dec (M25): the gap a review fix names, so the fix offers the gap's own Add or "I have this". */
+export const gapOf = (s: Pick<CvStrength, "gaps">, term: string | null | undefined): StrengthGap | undefined =>
+  term ? s.gaps.find((g) => g.term.toLowerCase() === term.toLowerCase()) : undefined;
+
 const jobs = (n: number) => `${n} job${n === 1 ? "" : "s"}`;
+
+// ---- re-scoring after a save (6 Dec, M22) ----
+
+/** How often the card asks again while a save's re-score runs, and for how long at most. */
+export const POLL_MS = 5_000;
+export const POLL_CAP_MS = 10 * 60_000;
+
+/** Whether to ask again: a re-score is going and the card hasn't been asking for ten minutes. */
+export const shouldPoll = (s: Pick<CvStrength, "rescoring">, startedAt: number, now: number) => s.rescoring && now - startedAt < POLL_CAP_MS;
+
+/** The line beside the score while it isn't all this CV's yet: the jobs a save's re-score has left
+ *  to do, and whether the numbers are still the previous CV's (`fromPrevious`). None when every
+ *  counted job is scored against this CV. Not running with jobs left is the day's limit or the
+ *  week's budget, which the Jobs screen explains. */
+export function rescoreStatus(s: Pick<CvStrength, "rescoring" | "staleJobs" | "fromPrevious">): string | null {
+  const n = s.staleJobs;
+  const wait = n === 1 ? "waits" : "wait";
+  if (s.fromPrevious) return s.rescoring ? `From your previous CV — re-scoring ${jobs(n)} against your new CV…` : `From your previous CV — ${jobs(n)} ${wait} to be re-scored`;
+  if (!n) return null;
+  return s.rescoring ? `Re-scoring ${jobs(n)} against your new CV…` : `${jobs(n)} still scored against an older CV ${wait} to be re-scored`;
+}
 
 // ---- the card ----
 
@@ -66,7 +100,9 @@ const live: StrengthDeps = { get: api.cvStrength, review: api.writeCvReview };
  * CV strength (4 Dec, M9): the master CV reviewed against every job WERA's searches scored — "so at
  * a glance one knows what's wrong with their CV" (the user). The mean fit with its share of strong
  * matches and the trend, the weakest of the four fit parts, each search title's jobs with its best
- * match, the top gaps, and Luna's two or three sentences on demand (one paid call per version).
+ * match, the top gaps, and Luna's review on demand (one paid call per version) — since 6 Dec (M25) a
+ * one-sentence diagnosis and up to three numbered fixes, each tied to a reason counted in code and
+ * listed under the parts; a fix that names a gap carries the gap's own Add or "I have this".
  *
  * Loaded after the page, like the insights, and again whenever a save makes a new version. 4 Dec
  * (M11): a quick win's **Add** and a gap's **I have this** (the Upskills dialog, `HaveSkillDialog`)
@@ -93,18 +129,33 @@ export function StrengthCard({
   const [reviewError, setReviewError] = useState<string>();
   const [have, setHave] = useState<HaveView>();
 
+  // 6 Dec (M22): asked again every `POLL_MS` while a save's re-score runs (`rescoring`), so the new
+  // numbers arrive as the scores land rather than on the next visit; never past `POLL_CAP_MS`, and
+  // stopped when the card goes. A failed ask while polling keeps the numbers shown and tries again.
   useEffect(() => {
     let stopped = false;
-    deps.get().then(
-      (s) => {
-        if (stopped) return;
-        setStrength(s);
-        setFailed(undefined);
-      },
-      (e: unknown) => !stopped && setFailed(e instanceof Error ? e.message : "Couldn't load it."),
-    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const started = Date.now();
+    let loaded = false;
+    const load = () =>
+      deps.get().then(
+        (s) => {
+          if (stopped) return;
+          loaded = true;
+          setStrength(s);
+          setFailed(undefined);
+          if (shouldPoll(s, started, Date.now())) timer = setTimeout(load, POLL_MS);
+        },
+        (e: unknown) => {
+          if (stopped) return;
+          if (!loaded) return setFailed(e instanceof Error ? e.message : "Couldn't load it.");
+          if (Date.now() - started < POLL_CAP_MS) timer = setTimeout(load, POLL_MS);
+        },
+      );
+    load();
     return () => {
       stopped = true;
+      clearTimeout(timer);
     };
   }, [version, deps]);
 
@@ -169,6 +220,29 @@ export function StrengthCard({
 const SMALL_BUTTON =
   "inline-flex min-h-9 shrink-0 items-center gap-1.5 border border-line bg-surface px-3 text-small font-semibold text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:opacity-50 pointer-coarse:min-h-11";
 
+/** A gap's action — Added when the draft lists it, Add for a quick win, else "I have this" — shared by
+ *  the gaps list and a review fix that names the gap (6 Dec, M25). */
+function GapAction({ gap, draft, onAdd, onHave }: { gap: StrengthGap; draft: MasterCV; onAdd: (term: string) => void; onHave: (term: string) => void }) {
+  if (inDraft(draft, gap.term))
+    return (
+      <span className="inline-flex min-h-9 items-center gap-1 text-small font-semibold text-forest-700">
+        <Check className="size-4" aria-hidden="true" />
+        Added
+      </span>
+    );
+  if (gap.status === "quick_win")
+    return (
+      <button type="button" onClick={() => onAdd(gap.term)} aria-label={`Add ${gap.term} to my skills`} className={SMALL_BUTTON}>
+        Add
+      </button>
+    );
+  return (
+    <button type="button" onClick={() => onHave(gap.term)} className={SMALL_BUTTON}>
+      I have this<span className="sr-only">: {gap.term}</span>
+    </button>
+  );
+}
+
 /** The card as it draws, from props — split out so it renders in tests without effects. */
 export function StrengthBody({
   strength,
@@ -204,6 +278,11 @@ export function StrengthBody({
           Version {s.cvVersion} as saved, against the jobs your searches scored in the last {s.windowDays} days
         </p>
       </div>
+      {rescoreStatus(s) ? (
+        <p role="status" className={cn("mt-2 text-small font-semibold", s.rescoring ? "text-forest-700" : "text-amber-700")}>
+          {rescoreStatus(s)}
+        </p>
+      ) : null}
       {s.jobs === 0 || s.score == null ? (
         <p className="mt-3 text-[15px] text-ink-2">Run a search and WERA will review your CV against what it finds.</p>
       ) : (
@@ -267,6 +346,18 @@ function Scored({
               </div>
             ))}
           </dl>
+          {s.reasons.length ? (
+            <div className="mt-3">
+              <h3 className="text-[12px] font-semibold text-ink-2">What WERA counted in these jobs</h3>
+              <ul className="mt-1 space-y-0.5 text-small text-ink">
+                {s.reasons.map((r) => (
+                  <li key={r.kind} className="tabular-nums">
+                    {reasonText(r, s.jobs)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
 
         <section aria-labelledby="review-title" className="border border-line bg-mint-50 px-4 py-3">
@@ -283,14 +374,43 @@ function Scored({
           </div>
           {s.review ? (
             <div className={cn(writing && "opacity-60")}>
-              <p className="mt-2 text-[15px] text-ink">{s.review.text}</p>
-              <p className="mt-1.5 text-[12px] text-ink-2">
-                {s.reviewStale ? "Written for older numbers · " : ""}Written by {s.review.model} · {formatAgo(s.review.createdAt, now)}
-              </p>
+              {/* 6 Dec (M25): the diagnosis, then the numbered fixes; a review kept from before has only its text. */}
+              {s.review.diagnosis ? (
+                <>
+                  <p className="mt-2 text-[15px] font-semibold text-ink">{s.review.diagnosis}</p>
+                  {s.review.fixes.length ? (
+                    <ol className="mt-2.5 space-y-3">
+                      {s.review.fixes.map((f, i) => {
+                        const gap = gapOf(s, f.term);
+                        return (
+                          <li key={i} className="flex gap-2.5">
+                            <span aria-hidden="true" className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-forest-700 text-[12px] font-bold text-white tabular-nums">
+                              {i + 1}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[12px] font-semibold tracking-[0.04em] text-forest-700 uppercase [overflow-wrap:anywhere]">{f.area}</p>
+                              <p className="text-small text-ink-2">{f.reason}</p>
+                              <p className="text-[15px] text-ink">{f.action}</p>
+                              {gap ? (
+                                <div className="mt-1">
+                                  <GapAction gap={gap} draft={draft} onAdd={onAdd} onHave={onHave} />
+                                </div>
+                              ) : null}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  ) : null}
+                </>
+              ) : (
+                <p className="mt-2 text-[15px] text-ink">{s.review.text}</p>
+              )}
+              <p className="mt-2 text-[12px] text-ink-2">{reviewWritten(s, now)}</p>
             </div>
           ) : (
             <p className="mt-2 text-small text-ink-2">
-              {writing ? "Luna is reading the numbers…" : "Luna reads these numbers and says, in a few sentences, what to fix first. One small model call."}
+              {writing ? "Luna is reading the numbers…" : "Luna reads these numbers and names what holds your CV back, with up to three fixes tied to what WERA counted. One small model call."}
             </p>
           )}
           {reviewError ? (
@@ -368,20 +488,7 @@ function Scored({
                 <Pill tone={g.status === "quick_win" ? "neutral" : "amber"} dot={false}>
                   {g.status === "quick_win" ? "On your CV, not listed" : "Not on your CV"}
                 </Pill>
-                {inDraft(draft, g.term) ? (
-                  <span className="inline-flex min-h-9 items-center gap-1 text-small font-semibold text-forest-700">
-                    <Check className="size-4" aria-hidden="true" />
-                    Added
-                  </span>
-                ) : g.status === "quick_win" ? (
-                  <button type="button" onClick={() => onAdd(g.term)} aria-label={`Add ${g.term} to my skills`} className={SMALL_BUTTON}>
-                    Add
-                  </button>
-                ) : (
-                  <button type="button" onClick={() => onHave(g.term)} className={SMALL_BUTTON}>
-                    I have this<span className="sr-only">: {g.term}</span>
-                  </button>
-                )}
+                <GapAction gap={g} draft={draft} onAdd={onAdd} onHave={onHave} />
               </li>
             ))}
           </ul>

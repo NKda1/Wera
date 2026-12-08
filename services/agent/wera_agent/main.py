@@ -161,6 +161,12 @@ async def lifespan(_app: FastAPI):
         _sweep_if_due()
     # A.9: evidence for the next stall, if there is one. Live only — demo mode makes no slow calls.
     stop_watchdog = None if get_settings().wera_demo_mode else watchdog.start(asyncio.get_running_loop())
+    if not get_settings().wera_demo_mode:
+        # 7 Dec (M27): the embedding model loaded in the background as the worker starts, not inside
+        # the first request that needs it — a profile save on 4 Dec waited for the load.
+        from .nodes import prefilter
+
+        asyncio.get_running_loop().run_in_executor(None, prefilter.embedder, False)
     yield
     if stop_watchdog is not None:
         stop_watchdog.set()

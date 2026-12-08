@@ -205,11 +205,18 @@ def make_chat(
     env = get_settings()
     key = env.llm_api_key.get_secret_value() if env.llm_api_key else ""
 
+    routing = cfg.providers.get(model)
     options: dict[str, Any] = {
         # PRIV: never routed to a provider that trains on prompts. `require_parameters` is
         # deliberately not set — with it, OpenRouter finds no endpoint for these models at all
         # (404) because no provider advertises support for every option WERA sends.
-        "provider": {"data_collection": "deny", **({"ignore": list(ignore)} if ignore else {})},
+        "provider": {
+            "data_collection": "deny",
+            # 7 Dec (M29): the hosts to try first for this model (`providers` in wera.yaml). A host
+            # the retry is steering away from (`ignore`) is skipped even when it is first here.
+            **({"order": routing.order, "allow_fallbacks": routing.allow_fallbacks} if routing and routing.order else {}),
+            **({"ignore": list(ignore)} if ignore else {}),
+        },
         "reasoning": _REASONING[reasoning],
     }
     if trace:

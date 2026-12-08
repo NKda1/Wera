@@ -55,7 +55,6 @@ describe("digests", () => {
     expect(digest("projects", cv, contact)).toBe("No projects yet");
     expect(digest("education", cv, contact)).toBe("BSc Computer Science, UCL");
     expect(digest("skills", cv, contact)).toBe("4 skills · 1 language");
-    expect(digest("import", cv, contact)).toMatch(/^Version 4/);
   });
 
   it("clips a long summary and says when there is none", () => {

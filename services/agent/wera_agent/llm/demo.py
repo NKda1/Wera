@@ -677,6 +677,47 @@ DEMO_CATEGORY = {
 DEMO_CULTURE = ("curiosity", "ownership", "collaboration", "communication", "mentoring", "end to end", "good docs")
 
 
+# 7 Dec (M26): the skills the demo's "Upgrade your CV" can find in a paragraph — the demo's tech and
+# a few from outside engineering, since the page is for every kind of CV.
+DEMO_UPGRADE_SKILLS = (
+    *(t for t in DEMO_TECH if t[:1].isupper()),
+    *("Kafka", "Redis", "Terraform", "Excel", "Power BI", "Tableau", "Figma", "Salesforce", "Xero"),
+)
+_SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _demo_upgrade(context: dict) -> dict:
+    """7 Dec (M26): `cv.upgrade`, deterministically — the paragraph's own sentences that open with
+    an action verb once "I" or "We" (and an "also" or "then") is off, at most two, cut to fit; else
+    one line built on its opening words. Its words are the paragraph's, so it passes the same checks
+    as Luna's reply. Skills: the known ones the paragraph names that the CV doesn't list, ungrouped."""
+    from ..domain.writing import BULLET_WORDS, cliches_in, opens_with_action
+
+    text = str(context.get("text") or "")
+    cv = context.get("cv")
+    low, high = BULLET_WORDS
+    bullets: list[str] = []
+    for sentence in _SENTENCES.split(text):
+        words = sentence.strip().rstrip(".!?").split()
+        if words and words[0].lower() in ("i", "we"):
+            words = words[1:]
+        if words and words[0].lower() in ("also", "then", "later"):
+            words = words[1:]
+        words = words[: high - 2]
+        line = " ".join(words)
+        line = f"{line[:1].upper()}{line[1:]}."
+        if len(words) >= low and opens_with_action(line) and not cliches_in(line) and line not in bullets:
+            bullets.append(line)
+        if len(bullets) == 2:
+            break
+    if not bullets:
+        opening = " ".join(w for w in text.split()[:20])
+        bullets = [f"Delivered the work described: {opening.rstrip('.!?,;')}."]
+    on_cv = {n.casefold() for s in (cv.skills if cv is not None else []) for n in [s.name, *(s.aliases or [])]}
+    skills = [{"name": t} for t in DEMO_UPGRADE_SKILLS if t.casefold() not in on_cv and text_has_term(text, t)][:3]
+    return {"bullets": bullets, "skills": skills}
+
+
 def _demo_education(post: str) -> dict[str, object] | None:
     """The degree a demo post asks for, read off its sentence that names one (UPSK-05)."""
     from ..domain.degrees import level_of
@@ -820,6 +861,55 @@ def _demo_strategy(context: dict) -> dict:
         for country in sorted(context.get("countries") or [])
     ]
     return {"field": "software engineering", "markets": markets}
+
+
+# 6 Dec (M25): the demo review's edit for each kind of counted reason — concrete, as the prompt asks.
+_REVIEW_FIX = {
+    "years": ("Experience", "Put the dates and scope of your longest roles first so the experience reads as continuous."),
+    "seniority": ("Experience", "Open each recent role with what you owned and decided, so the level reads at a glance."),
+    "degree": ("Eligibility", "Put your education near the top with its dates, and any study in progress with its end date."),
+    "right_to_work": ("Eligibility", "State your right to work and where it applies in your header, beside your location."),
+    "vetting": ("Eligibility", "Name any vetting you hold, with its level and dates, under your header."),
+}
+
+
+def _demo_review(demo: dict) -> dict:
+    """The demo `cv.review`: the diagnosis from the score and the weakest part, then a fix for the
+    first counted reason, the top gap and the weakest search — every number and name one code put in
+    the input, so it passes `CvReviewReply` as Luna's reply must."""
+    score, weakest = demo.get("score", "a middling fit"), demo.get("weakest")
+    diagnosis = f"Your CV averages {score} out of 10 across the jobs your searches found"
+    diagnosis += f", held back most by {weakest} at {demo['weakest_score']}." if weakest else "."
+    fixes: list[dict] = []
+    if (reason := demo.get("reason")) and reason["kind"] in _REVIEW_FIX:
+        area, action = _REVIEW_FIX[reason["kind"]]
+        fixes.append({"area": area, "reason": f"{reason['label']}: {reason['jobs']} of {demo['jobs']} jobs.", "action": action})
+    if gap := demo.get("gap"):
+        action = (
+            f"Add {gap['term']} to your skills list: your CV already shows it in a role."
+            if gap["status"] == "quick_win"
+            else f"If you have used {gap['term']}, add it to your skills and say in which role you used it."
+        )
+        fixes.append(
+            {"area": "Skills", "reason": f"{gap['term']} is asked by {gap['jobs']} jobs.", "action": action, "term": gap["term"]}
+        )
+    if (search := demo.get("search")) and len(fixes) < 3:
+        fixes.append(
+            {
+                "area": f"Search: {search['title']}",
+                "reason": f"Your weakest search averages {search['score']} over {search['jobs']} jobs.",
+                "action": "Echo that title's wording in your headline and in your most recent role's title line.",
+            }
+        )
+    if not fixes and weakest:
+        fixes.append(
+            {
+                "area": weakest,
+                "reason": f"{weakest} averages {demo['weakest_score']} out of 10.",
+                "action": "Open each role with the scope and outcome of the work, in the words the posts use.",
+            }
+        )
+    return {"diagnosis": diagnosis, "fixes": fixes}
 
 
 def _demo_cv_profile(cv: MasterCV) -> dict:
@@ -1049,7 +1139,7 @@ def respond(task: str, variables: dict, context: dict | None, demo_input: PackIn
             taken = {n.casefold() for n in names} | {c.casefold() for c in found}
             keywords = grouped + [k for k in keywords if k["term"].casefold() not in taken]
         return {"keywords": keywords, "education": _demo_education(job_text)}
-    if task == "fit.score":
+    if task in ("fit.score", "fit.rough"):
         if cv is None:
             raise KeyError("fit.score needs the master CV in validation context")
         return _fit_score_output(variables, cv)
@@ -1116,16 +1206,14 @@ def respond(task: str, variables: dict, context: dict | None, demo_input: PackIn
         ctx = context or {}
         role = ctx.get("role_id") or (ctx.get("roles") or [""])[0]
         return {"line": f"Used {ctx.get('term', 'it')} day to day in this role.", "roleId": role}
+    if task == "cv.upgrade":
+        return _demo_upgrade(context or {})
     if task == "cv.review":
         # 4 Dec (M9): the numbers as code wrote them into the prompt (`cv_strength.review_input`),
         # the weakest part and the first gap, so it passes the same checks as Luna's reply.
-        demo = (context or {}).get("demo") or {}
-        text = f"Your CV averages {demo.get('score', 'a middling fit')} out of 10 across the jobs your searches found."
-        if demo.get("weakest"):
-            text += f" Its weakest part is {demo['weakest']}, at {demo['weakest_score']}."
-        if demo.get("gap"):
-            text += f" Start with {demo['gap']}: it is the gap these jobs name most."
-        return {"text": text}
+        # 6 Dec (M25): the new shape — a one-sentence diagnosis and numbered fixes, each tied to a
+        # counted reason, the top gap or the weakest search.
+        return _demo_review((context or {}).get("demo") or {})
     if task == "email.extract":
         # Demo mode never opens a mailbox (DEMO-02), so there is no email to read. Returning
         # nothing is honest; inventing cards would make the demo look like it had an inbox.

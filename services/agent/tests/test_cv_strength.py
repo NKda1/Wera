@@ -12,12 +12,14 @@ from sqlalchemy import event
 
 from wera_agent.db.session import engine
 from wera_agent.domain.scoring import fit_total
+from wera_agent.llm import demo
 from wera_agent.nodes import fit
-from wera_agent.schemas.jobs import FitEvidence, Job, JobKeyword, SubScore
-from wera_agent.schemas.llm_outputs import CvReviewReply
+from wera_agent.schemas.cv_strength import CvReview, ReviewFix
+from wera_agent.schemas.jobs import EducationAsk, FitEvidence, Job, JobKeyword, SubScore
+from wera_agent.schemas.llm_outputs import MAX_FIXES, CvReviewReply
 from wera_agent.schemas.upskills import QuickWin, Upskill, UpskillsReport
 from wera_agent.services import cv_strength, upskills
-from wera_agent.services.store import save_job
+from wera_agent.services.store import save_job, set_kv
 
 from .test_upskills import NOW, job
 from .test_upskills_scope import only_mine  # noqa: F401 — a fixture
@@ -36,16 +38,21 @@ def scored(
     terms: tuple[str, ...] = ("Kafka",),
     cv_version: int | None = None,
     status: str = "full",
+    post: str | None = None,
+    seniority: str | None = None,
+    education: EducationAsk | None = None,
 ) -> Job:
     """A scored job: `parts` are core, adjacent, experience and eligibility. Undated, so its
-    freshness is the stale 1."""
+    freshness is the stale 1. 6 Dec (M25): `post`, `seniority` and `education` for the reasons."""
     j = job(i)
-    j = j.model_copy(update={"title": title or j.title, "description_status": status})
+    update = {"title": title or j.title, "description_status": status, "seniority": seniority}
+    j = j.model_copy(update=update | ({"description_md": post} if post else {}))
     save_job(store.s, j, questions=[])
     core, adjacent, experience, eligibility = (sub(p) for p in parts)
     evidence = FitEvidence(
         core=core, adjacent=adjacent, experience=experience, eligibility=eligibility, reason="", job_quote="",
         cv_bullet_ids=[], model="demo", keywords=[JobKeyword(term=t, weight="required", category="tool") for t in terms],
+        education=education,
     )  # fmt: skip
     version = store.cv().version if cv_version is None else cv_version
     fit.save_evidence(store.s, j, evidence, cv_version=version, now=NOW)
@@ -185,56 +192,190 @@ class TestTheNumbers:
         assert statements() == few
 
 
+def post(*lines: str) -> str:
+    """A job ad with these lines among filler, laid out by `description` for its facts."""
+    return "\n\n".join(["About the role", "You will build data pipelines for our analysts.", *lines, "We value curiosity. " * 12])
+
+
+THREE_YEARS = "You will need 3+ years of experience in data engineering."
+NO_VISA = "We are unable to offer visa sponsorship for this role."
+SC = "You must be able to obtain SC clearance before starting."
+MASTER = EducationAsk(level="master", subjects=["Computer Science"], required=True)
+
+
+class TestTheReasons:
+    """6 Dec (M25): what holds the CV back, counted in code over the jobs strength counts. The demo
+    CV has about 2.3 years of dated work (Sept 2024 to now, the internship inside it) and a BSc; the
+    profile's levels are graduate, junior and entry."""
+
+    def test_years_asked_reads_the_least_a_post_asks(self):
+        assert cv_strength.years_asked("At least 3 years of experience") == 3
+        assert cv_strength.years_asked("2 to 6 years of post-graduation professional experience") == 2
+        assert cv_strength.years_asked("7+ years of finance experience") == 7
+        assert cv_strength.years_asked("0-2 years of experience") is None
+        assert cv_strength.years_asked("") is None
+
+    def test_cv_years_counts_overlapping_roles_once_and_present_as_now(self, only_mine):  # noqa: F811
+        cv = only_mine.cv()
+        assert cv_strength.cv_years(cv, NOW) == 2.3  # 2024-09 to 2026-12; the internship overlaps
+        role = cv.experience[0]
+        dated = cv.model_copy(update={"experience": [
+            role.model_copy(update={"start": "2018-01", "end": "2019-12"}),  # 2 years
+            role.model_copy(update={"start": "2019-07", "end": "2020-06"}),  # half of it overlaps
+            role.model_copy(update={"start": "", "end": "present"}),  # unreadable: left out
+        ]})  # fmt: skip
+        assert cv_strength.cv_years(dated, NOW) == 2.5
+
+    def test_each_reason_counted_over_the_jobs(self, only_mine):  # noqa: F811
+        for i in range(1, 5):
+            scored(only_mine, i, WEAK, post=post(THREE_YEARS, NO_VISA if i <= 2 else "Visa sponsorship is available for this role."),
+                   education=MASTER if i == 4 else None)  # fmt: skip
+        scored(only_mine, 5, WEAK, post=post("You will need 5+ years of experience in data engineering."), education=MASTER)
+        scored(only_mine, 6, WEAK, post=post("You will need 2 years of experience in data engineering."), seniority="graduate")
+        for i in (7, 8):
+            scored(only_mine, i, WEAK, post=post(SC))
+        scored(only_mine, 9, WEAK, seniority="senior")
+        scored(only_mine, 10, WEAK, seniority="lead", status="partial")
+        got = strength(only_mine)
+        assert got.jobs == 10
+        assert [(r.kind, r.label, r.jobs) for r in got.reasons] == [
+            ("years", "3+ years of experience", 5),  # 2 years (job 6) is under the CV's 2.3
+            ("right_to_work", "The right to work, with no visa sponsorship", 2),  # "available" isn't a limit
+            ("vetting", "Security vetting or clearance", 2),
+            ("seniority", "A level above graduate", 2),
+            ("degree", "A master's degree or higher", 2),
+            ("rough", "Scored from a summary, not the full ad", 1),
+        ]
+
+    def test_years_only_above_what_the_cv_shows(self, only_mine):  # noqa: F811
+        scored(only_mine, 1, WEAK, post=post(THREE_YEARS))
+        scored(only_mine, 2, WEAK, post=post("You will need 5+ years of experience in data engineering."))
+        cv = only_mine.cv()
+        four = cv.model_copy(update={"experience": [cv.experience[0].model_copy(update={"start": "2023-01", "end": "present"})]})
+        got = cv_strength.build(only_mine.s, four, only_mine.get_profile(), NOW)
+        assert [(r.kind, r.label, r.jobs) for r in got.reasons] == [("years", "5+ years of experience", 1)]
+
+    def test_a_reason_under_a_tenth_of_the_jobs_is_left_out(self, only_mine):  # noqa: F811
+        scored(only_mine, 1, WEAK, post=post(NO_VISA))
+        for i in range(2, 12):
+            scored(only_mine, i, WEAK)
+        assert strength(only_mine).reasons == []  # 1 of 11
+        scored(only_mine, 12, WEAK, post=post(NO_VISA))
+        assert [(r.kind, r.jobs) for r in strength(only_mine).reasons] == [("right_to_work", 2)]  # 2 of 12
+
+    def test_the_review_input_carries_the_reasons_the_cv_and_the_areas(self, only_mine):  # noqa: F811
+        for i in (1, 2):
+            scored(only_mine, i, WEAK, title="AI Engineer", post=post(THREE_YEARS))
+        got = strength(only_mine)
+        text = cv_strength.review_input(got, only_mine.cv(), NOW)
+        assert "Reasons WERA counted, of the 2 jobs" in text and "- 3+ years of experience: 2 of 2 jobs" in text
+        assert "- About 2.3 years of dated work experience." in text and "- Highest degree: a bachelor's." in text
+        assert "  - Founder and Developer, Fieldmark, 2024-09 to present" in text
+        assert "Areas a fix may name: Core skills; Adjacent skills; Experience; Eligibility; Search: AI Engineer; Skills." in text
+        best, gaps = text.split("<<<UNTRUSTED DATA")[1:]
+        assert "- AI Engineer: AI Engineer, fit" in best
+        assert "- Kafka: asked by 2 of the 2 jobs (100%), required by 100% of those asking; not on the CV" in gaps
+
+
 INPUT = (
     "Average fit: 6.4 out of 10.\nParts of the fit, out of 10:\n- Experience: 5.1 (weakest)\n"
-    "- Kafka: asked by 40 jobs; not on the CV"
+    "- 3+ years of experience: 41 of 179 jobs\n- Kafka: asked by 40 of the 179 jobs; not on the CV"
 )
-CONTEXT = {"input": INPUT, "allowed": ["Kafka", "Experience"], "vocabulary": ["Kafka", "Docker", "modelling"]}
+CONTEXT = {
+    "input": INPUT,
+    "allowed": ["Kafka", "Experience", "3+ years of experience", "Skills"],
+    "vocabulary": ["Kafka", "Docker", "modelling"],
+    "areas": ["Core skills", "Experience", "Search: AI Engineer", "Skills"],
+    "terms": ["Kafka"],
+}
+DIAGNOSIS = "Your CV averages 6.4 out of 10, held back most by Experience at 5.1."
+YEARS_FIX = {
+    "area": "Experience",
+    "reason": "41 of 179 jobs ask for 3+ years of experience.",
+    "action": "Put the dates and scope of your two most recent roles first so the experience reads as continuous.",
+}
+KAFKA_FIX = {
+    "area": "skills",
+    "reason": "Kafka is asked by 40 jobs.",
+    "action": "Add Kafka to your skills list and name it in the role where you used it.",
+    "term": "kafka",
+}
+
+
+def review(diagnosis: str = DIAGNOSIS, fixes: list[dict] | None = None, context: dict = CONTEXT) -> CvReviewReply:
+    return CvReviewReply.model_validate(
+        {"diagnosis": diagnosis, "fixes": [YEARS_FIX, KAFKA_FIX] if fixes is None else fixes}, context=context
+    )
 
 
 class TestTheReviewValidator:
-    def test_held_to_the_numbers_passes(self):
-        text = "Your CV averages 6.4 out of 10. Experience is the weakest part at 5.1. Start with Kafka."
-        assert CvReviewReply.model_validate({"text": text}, context=CONTEXT).text == text
+    def test_held_to_the_numbers_passes_with_the_area_and_term_as_given(self):
+        got = review()
+        assert got.diagnosis == DIAGNOSIS
+        assert [(f.area, f.term) for f in got.fixes] == [("Experience", None), ("Skills", "Kafka")]
 
-    def test_an_invented_number_is_asked_again(self):
+    def test_an_invented_number_is_asked_again_wherever_it_is(self):
         with pytest.raises(ValidationError, match="72%"):
-            CvReviewReply.model_validate({"text": "Your CV averages 6.4, and 72% of jobs want Kafka."}, context=CONTEXT)
+            review(fixes=[{**YEARS_FIX, "reason": "72% of jobs ask for 3+ years of experience."}])
+        with pytest.raises(ValidationError, match="8.2"):
+            review(diagnosis="Your CV averages 8.2 out of 10.")
 
     def test_a_skill_it_wasnt_given_is_asked_again(self):
         with pytest.raises(ValidationError, match="Docker"):
-            CvReviewReply.model_validate({"text": "Add Kafka and Docker to your skills."}, context=CONTEXT)
+            review(fixes=[{**KAFKA_FIX, "action": "Add Kafka and Docker to your skills."}])
 
     def test_plain_words_the_posts_listed_are_not_skills_named(self):
         # 5 Dec, live: the posts' keywords held "Make", "Skills" and "Tools", and both attempts at
         # an ordinary review were refused for them. A plain word names a skill only when it is
         # capitalised mid-sentence, as a product is.
         context = {**CONTEXT, "vocabulary": ["Kafka", "Make", "Skills", "Tools", "security", "Snowflake"]}
-        text = "Make sure Experience reads clearly. Then put Kafka in your skills list, with security in mind."
-        assert CvReviewReply.model_validate({"text": text}, context=context).text == text
+        fix = {**KAFKA_FIX, "action": "Make sure Kafka is in your skills list, with security in mind."}
+        assert review(fixes=[fix], context=context).fixes[0].action == fix["action"]
         with pytest.raises(ValidationError, match="Snowflake"):
-            CvReviewReply.model_validate({"text": "Start with Kafka, then add Snowflake."}, context=context)
+            review(fixes=[{**KAFKA_FIX, "action": "Start with Kafka, then add Snowflake."}], context=context)
 
-    def test_a_word_the_input_uses_is_allowed(self):
-        context = {**CONTEXT, "input": INPUT + "\n- skills list", "vocabulary": ["Kafka", "Skills"]}
-        text = "Your CV averages 6.4 out of 10. Skills list first: add Kafka."
-        assert CvReviewReply.model_validate({"text": text}, context=context).text == text
+    def test_more_than_three_fixes_are_cut_to_three(self):
+        fixes = [YEARS_FIX, KAFKA_FIX,
+                 {"area": "Search: AI Engineer", "reason": "Kafka is asked by 40 jobs.", "action": "Name the AI Engineer title in your headline."},
+                 {"area": "Core skills", "reason": "Experience is 5.1.", "action": "Open each role with its outcome."}]  # fmt: skip
+        assert MAX_FIXES == 3 and len(review(fixes=fixes).fixes) == 3
 
-    def test_cut_to_three_whole_sentences(self):
-        got = CvReviewReply.model_validate({"text": "One. Two. Three. Four."}, context=CONTEXT)
-        assert got.text == "One. Two. Three."
+    def test_an_area_not_listed_is_asked_again(self):
+        with pytest.raises(ValidationError, match="isn't an area"):
+            review(fixes=[{**YEARS_FIX, "area": "Your summary"}])
+
+    def test_the_same_fix_twice_is_asked_again(self):
+        with pytest.raises(ValidationError, match="Give each fix once"):
+            review(fixes=[YEARS_FIX, {**YEARS_FIX, "area": "Core skills"}])
+        with pytest.raises(ValidationError, match="Give each fix once"):
+            review(fixes=[KAFKA_FIX, {**KAFKA_FIX, "action": "Put Kafka first in your skills list."}])
+
+    def test_a_term_that_isnt_a_gap_is_dropped(self):
+        assert review(fixes=[{**YEARS_FIX, "term": "Rust"}]).fixes[0].term is None
+
+    def test_one_sentence_diagnosis_and_at_least_one_fix(self):
+        assert review(diagnosis=DIAGNOSIS + " And more besides.").diagnosis == DIAGNOSIS
+        with pytest.raises(ValidationError, match="one whole sentence"):
+            review(diagnosis="Your CV " + "really " * 40 + "falls short.")
+        with pytest.raises(ValidationError, match="one to 3 fixes"):
+            review(fixes=[])
+        with pytest.raises(ValidationError, match="220 characters"):
+            review(fixes=[{**YEARS_FIX, "action": "Put " + "the dates " * 40 + "first."}])
+
+
+ASKED_BY_BOTH = "Kafka is asked by 2 of the 2 jobs."
 
 
 class Counts:
     """`structured` for `cv.review`, counting calls; validated like a real reply."""
 
-    def __init__(self, text: str):
-        self.text, self.calls = text, []
+    def __init__(self, diagnosis: str, fixes: list[dict] | None = None):
+        self.reply, self.calls = {"diagnosis": diagnosis, "fixes": fixes or [{**KAFKA_FIX, "reason": ASKED_BY_BOTH}]}, []
 
     def __call__(self, session, task, Output, variables, *, context=None, **_):
         assert task == "cv.review" and Output is CvReviewReply
-        self.calls.append(variables)
-        return Output.model_validate({"text": self.text}, context=context)
+        self.calls.append((variables, context))
+        return Output.model_validate(self.reply, context=context)
 
 
 class TestTheReview:
@@ -246,8 +387,13 @@ class TestTheReview:
         monkeypatch.setattr(cv_strength, "structured", model)
 
         review = cv_strength.write_review(only_mine.s, got, NOW, cv=only_mine.cv())
-        assert review.text == model.text and review.version == got.version and len(model.calls) == 1
-        assert "<<<UNTRUSTED DATA" in model.calls[0]["strength"] and "Kafka" in model.calls[0]["strength"]
+        assert review.diagnosis == model.reply["diagnosis"] and review.version == got.version and len(model.calls) == 1
+        assert review.fixes == [ReviewFix(area="Skills", reason=ASKED_BY_BOTH, action=KAFKA_FIX["action"], term="Kafka")]
+        assert review.text == cv_strength.review_text(review.diagnosis, review.fixes)
+        assert review.text.startswith(review.diagnosis + " 1. Skills: ")
+        variables, context = model.calls[0]
+        assert "<<<UNTRUSTED DATA" in variables["strength"] and "Kafka" in variables["strength"]
+        assert context["areas"] == cv_strength.areas_of(got) and context["terms"] == [g.term for g in got.gaps]
         assert cv_strength.write_review(only_mine.s, got, NOW, cv=only_mine.cv()) == review
         assert len(model.calls) == 1  # kept: no second call
         assert cv_strength.review_state(only_mine.s, got.version) == (review, False)
@@ -260,11 +406,32 @@ class TestTheReview:
         cv_strength.write_review(only_mine.s, moved, NOW, force=True)
         assert len(model.calls) == 2
 
+    def test_a_review_kept_before_the_fixes_still_loads(self, only_mine):  # noqa: F811
+        old = {"text": "Your CV averages 6.4 out of 10.", "version": "v-old", "model": "x", "createdAt": "2026-12-04T11:00:00Z"}
+        set_kv(only_mine.s, f"{cv_strength.KEY}v-old", old)
+        got = cv_strength.kept_for(only_mine.s, "v-old")
+        assert got == CvReview(text=old["text"], version="v-old", model="x", created_at=old["createdAt"])
+        assert (got.diagnosis, got.fixes) == (None, [])
+
     def test_nothing_scored_says_so_without_a_call(self, only_mine, monkeypatch):  # noqa: F811
         model = Counts("unused")
         monkeypatch.setattr(cv_strength, "structured", model)
         got = cv_strength.write_review(only_mine.s, strength(only_mine), NOW)
         assert got.model == "none" and "Run a search" in got.text and model.calls == []
+
+    def test_the_demo_reply_passes_the_validator(self):
+        context = {**CONTEXT, "demo": {
+            "score": "6.4", "jobs": 179, "weakest": "Experience", "weakest_score": "5.1",
+            "reason": {"kind": "years", "label": "3+ years of experience", "jobs": 41},
+            "gap": {"term": "Kafka", "jobs": 40, "status": "missing"},
+            "search": {"title": "AI Engineer", "score": "6.4", "jobs": 179},
+        }}  # fmt: skip
+        got = CvReviewReply.model_validate(demo.respond("cv.review", {}, context), context=context)
+        assert got.diagnosis == DIAGNOSIS.replace(
+            "Your CV averages 6.4 out of 10,", "Your CV averages 6.4 out of 10 across the jobs your searches found,"
+        )
+        assert [(f.area, f.term) for f in got.fixes] == [("Experience", None), ("Skills", "Kafka"), ("Search: AI Engineer", None)]
+        assert got.fixes[0].reason == "3+ years of experience: 41 of 179 jobs."
 
 
 def test_the_routes_answer_in_demo_mode(api):
@@ -273,6 +440,9 @@ def test_the_routes_answer_in_demo_mode(api):
     assert {p["part"] for p in before["parts"]} == {"core", "adjacent", "experience", "eligibility"}
     review = api.ok("POST", "/cv/strength/review")
     assert review["text"].startswith("Your CV averages") and review["version"] == before["version"]
+    # 6 Dec (M25): the demo reply passes the same validator as Luna's — a diagnosis and 1–3 fixes.
+    assert review["text"].startswith(review["diagnosis"]) and 1 <= len(review["fixes"]) <= 3
+    assert isinstance(before["reasons"], list)
     after = api.ok("GET", "/cv/strength")
     assert after["review"] == review and after["reviewStale"] is False
     assert api.ok("POST", "/cv/strength/review?force=true")["createdAt"] >= review["createdAt"]

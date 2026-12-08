@@ -292,8 +292,15 @@ def version(session: Session, cv: MasterCV, *, titles: list[str] | None = None) 
     land after a search on the near-miss thread."""
     import hashlib
 
+    from ..nodes.fit import scoring_fingerprint
+
     parts = [
         *session.execute(select(func.count(), func.max(FitReportRow.created_at))).one(),
+        # 6 Dec (M22): a re-score rewrites its report in place, keeping `created_at`, so the count
+        # and the newest write above don't move as a CV save's re-scores land. The newest version
+        # scored for, and how many are scored against this CV, do.
+        session.scalar(select(func.max(FitReportRow.cv_version))),
+        session.scalar(select(func.count()).select_from(FitReportRow).where(FitReportRow.cv_hash == scoring_fingerprint(cv))),
         *session.execute(select(func.count(), func.max(JobSignalRow.seen_at)).select_from(JobSignalRow)).one(),
         *session.execute(select(func.count(), func.max(DocumentRow.id)).where(DocumentRow.kind == "ats")).one(),
         *session.execute(select(func.count(), func.max(DecisionRow.id)).select_from(DecisionRow)).one(),

@@ -90,25 +90,30 @@ class TestAnEdit:
             assert not store.jobs_needing_score(cv_version=store.cv().version, model=store.scoring_model())
             assert not any(j.fit.stale for j in store.list_jobs("new"))
 
-    def test_a_level_edit_re_scores_the_review_list_first_and_offers_the_board(self, scored):
+    def test_a_level_edit_re_scores_the_review_list_first_then_the_board(self, scored):
+        """6 Dec (M22): the board too, not only offered — an added skill reached no board score
+        until the person pressed "Re-score the other N" or searched again."""
         with transaction() as session:
             store = Store(session)
             cv = store.cv()
             cv.skills[0].level = "expert" if cv.skills[0].level != "expert" else "familiar"
             store.put_cv(cv)
-            review = store.jobs_needing_score(cv_version=store.cv().version, model=store.scoring_model(), scope="review")
+            version, model = store.cv().version, store.scoring_model()
+            review = store.jobs_needing_score(cv_version=version, model=model, scope="review")
+            everything = store.jobs_needing_score(cv_version=version, model=model, scope="cv")
             assert review, "the demo seed's applications should need a new score"
+            assert [j.id for j in everything[: len(review)]] == [j.id for j in review]
+            assert store.stale_on_board() > 0
         (run,) = rescore_runs()
 
-        intake.rescore(run.id, scope="review")
+        intake.rescore(run.id, scope="cv")
 
         with transaction() as session:
             store = Store(session)
             version, model = store.cv().version, store.scoring_model()
             assert store.jobs_needing_score(cv_version=version, model=model, scope="review") == []
-            # The board is offered, not re-scored unasked.
-            assert store.stale_on_board() > 0
-            assert store.shortlist_meta().stale_scores == store.stale_on_board()
+            assert store.stale_on_board() == 0
+            assert store.shortlist_meta().stale_scores == 0
 
     def test_the_board_offer_re_scores_the_rest(self, scored):
         with transaction() as session:

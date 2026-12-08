@@ -49,7 +49,7 @@ const listed = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")}
 
 /** The toast after an add. The single-skill wording is the one `StartCard` has always shown. */
 export function addedMessage(r: AddResult): string {
-  const rescoring = " Re-scoring your shortlist…";
+  const rescoring = " Re-scoring your jobs against it…";
   if (r.line) {
     const skill = r.added.length ? `${listed(r.added)} to your skills and ` : "";
     return `Added ${skill}a line under ${r.line.title}.${rescoring}`;

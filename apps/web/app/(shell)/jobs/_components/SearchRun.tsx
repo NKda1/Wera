@@ -18,7 +18,7 @@ const NAMES: Record<IntakeChannel, string> = {
   board_search: "Board search",
   email_alert: "Alert inbox",
   watchlist: "ATS watchlist",
-  rescore: "Re-scoring your shortlist",
+  rescore: "Re-scoring your jobs",
   score_more: "Scoring more jobs",
   read_previews: "Reading previews",
 };

@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { use, useState } from "react";
 import { api, ApiRequestError } from "@/lib/api";
-import type { ChannelSummary, PlaceOption, ProfileProposalResult, Recency, SearchProfile, Seniority, SiteOption } from "@/lib/types";
+import type { ChannelSummary, PlaceOption, Recency, SearchProfile, Seniority, SiteOption } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { Card, SectionLabel } from "@/lib/ui/Card";
 import { Chip, ChipList } from "@/lib/ui/Chip";
@@ -17,7 +17,8 @@ import dynamic from "next/dynamic";
 import { DialogError, Streamed } from "./Streamed";
 import { savedMessage, WhereFields, whereSummary } from "./WhereFields";
 
-const RegenerateDialog = dynamic(() => import("./RegenerateDialog").then((m) => m.RegenerateDialog));
+// 6 Dec (M23): shared with the CV page, which opens it after a save that changed skills or roles.
+const ProfileDiffDialog = dynamic(() => import("@/lib/ui/ProfileDiffDialog").then((m) => m.ProfileDiffDialog));
 
 // `SiteOption` comes from the generated contracts (SCH-03). It used to be re-declared here by
 // hand, which is why the UI couldn't see `countries` or `region` the moment the agent grew them
@@ -44,25 +45,14 @@ export function ProfileCard({
   cvVersion: number;
   onPasteJob: () => void;
 }) {
-  const toast = useToast();
   // Two ways in: the whole profile, or just where. Location is the setting people change most
   // and it sat ninth of eleven sections in the full dialog, below the boards' terms of service.
   const [editing, setEditing] = useState<"all" | "where">();
-  const [proposal, setProposal] = useState<ProfileProposalResult>();
+  const [regenerating, setRegenerating] = useState(false);
   const [generating, setGenerating] = useState(false);
   // PRF-04: the CV has moved on since this profile was generated.
   const stale = cvVersion > profile.generatedFromCvVersion;
-
-  const regenerate = async () => {
-    setGenerating(true);
-    try {
-      setProposal(await api.generateProfile());
-    } catch (err) {
-      toast({ tone: "error", message: err instanceof Error ? err.message : "Couldn't propose a profile." });
-    } finally {
-      setGenerating(false);
-    }
-  };
+  const regenerate = () => setRegenerating(true);
 
   const [open, setOpen] = useState(false);
   const more = (items: string[], n: number) => (items.length > n ? `${items.slice(0, n).join(", ")} +${items.length - n}` : items.join(", "));
@@ -169,7 +159,9 @@ export function ProfileCard({
           )}
         </Streamed>
       ) : null}
-      {proposal ? <RegenerateDialog result={proposal} current={profile} onClose={() => setProposal(undefined)} /> : null}
+      {regenerating ? (
+        <ProfileDiffDialog open current={profile} onBusy={setGenerating} onClose={() => setRegenerating(false)} />
+      ) : null}
     </Card>
   );
 }

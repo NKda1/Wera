@@ -123,6 +123,40 @@ class CvProposal(Model):
     contact: Opt[ContactProposal] = None
 
 
+type UpgradeKind = Literal["new_role", "add_to_role", "new_project", "add_to_project"]
+
+
+class UpgradeIn(Model):
+    """6 Dec (M26) `POST /cv/upgrade`: a paragraph about experience the CV doesn't show yet, for
+    Luna to write as bullets. For an add, `role_id` names the role or project; for a new entry the
+    fields describe it. Nothing is saved: the reply is a proposal the person reviews."""
+
+    kind: UpgradeKind
+    text: Annotated[str, check(lambda v: 40 <= len(v.strip()) <= 3000, "text", "Write between 40 and 3,000 characters")]
+    role_id: Opt[str] = None
+    title: Opt[str] = None
+    org: Opt[str] = None
+    location: Opt[str] = None
+    start: Opt[YearMonth | Literal[""]] = None
+    end: Opt[YearMonth | Literal["present", ""]] = None
+
+
+class UpgradeSkill(Model):
+    name: str
+    group: Opt[str] = None
+
+
+class UpgradeProposal(Model):
+    """The bullets and skills Luna wrote from the paragraph. `role_id` is the role they go under
+    (absent for a new entry: the web gives it an id when it is staged)."""
+
+    kind: UpgradeKind
+    role_id: Opt[str] = None
+    bullets: list[str]
+    skills: list[UpgradeSkill]
+    model: str
+
+
 class CvLine(Model):
     text: str
     where: str

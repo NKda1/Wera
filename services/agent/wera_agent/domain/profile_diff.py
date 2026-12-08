@@ -39,6 +39,13 @@ def diff_lists(current: list[str], proposed: list[str]) -> dict[str, list[str]]:
     }
 
 
+def new_first(current: list[str], proposed: list[str]) -> list[str]:
+    """`proposed` with what `current` doesn't have first, each side in its own order (6 Dec, M22):
+    a regenerated profile's new skills lead, so the searches that read the first few use them."""
+    have = {_norm(v) for v in current}
+    return [v for v in proposed if _norm(v) not in have] + [v for v in proposed if _norm(v) in have]
+
+
 def profile_diff(current: SearchProfile, proposed: SearchProfile) -> dict[str, Any]:
     """`{field: {added, removed, kept}}` for list fields, `{field: {from, to}}` for the rest.
 

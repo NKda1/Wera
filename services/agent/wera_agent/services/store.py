@@ -22,7 +22,7 @@ import yaml
 from pydantic import ValidationError
 from sqlalchemy import Boolean, bindparam, func, inspect, literal_column, not_, select, update
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 
 from ..clock import iso, now_ms, parse_ms
 from ..config import sites, wera
@@ -43,13 +43,14 @@ from ..db.models import (
     MasterCvRow,
     ProfileRow,
     SettingsRow,
+    SkillNoteRow,
 )
 from ..db.session import account_of, owned
 from ..domain import cv_build, cv_extract, dedupe, description, filters
 from ..domain.applications import ALLOWED
 from ..domain.cv_profile import build_profile
 from ..domain.places import COUNTRIES
-from ..domain.profile_diff import diff_lists, profile_diff
+from ..domain.profile_diff import diff_lists, new_first, profile_diff
 from ..domain.scoring import (
     PREVIEW_GOOD,
     PREVIEW_STRONG,
@@ -70,6 +71,7 @@ from ..llm.gateway import structured
 from ..llm.pricing import pending_calls, spent_this_week_usd
 from ..llm.prompts import cv_text, profile_text, untrusted
 from ..nodes import strategist
+from ..nodes.fit import SCORE_TASKS
 from ..pii import scrub_contacts
 from ..schemas.api import (
     ApplicationPatchIn,
@@ -178,6 +180,28 @@ PLAN_RETRY_MS = 6 * 60 * 60 * 1000
 # whether a pack's current draft read only a summary, by application id.
 FULL_AD_LOOKUP_KEY = "full_ad_lookup:"
 FROM_SUMMARY_KEY = "from_summary:"
+
+
+async def remeasure_packs() -> None:
+    """After a CV save (6 Dec, M22): every drafted pack's ATS report measured again against the CV
+    as saved (`Store.remeasure_ats`), on a worker thread in its own transaction. Never raises: a pack
+    that won't measure keeps the report it had, and the save has already been answered."""
+    import asyncio
+
+    await asyncio.to_thread(_remeasure_packs)
+
+
+def _remeasure_packs() -> None:
+    from ..db.session import transaction
+
+    try:
+        with transaction() as session:
+            moved = Store(session).remeasure_ats(apply=True)
+    except Exception as err:  # the save stands; the next save or "Re-check" measures again
+        logfire.warn("Couldn't re-measure the packs' ATS reports after a CV save: {err}", err=str(err))
+        return
+    if moved:
+        logfire.info("Re-measured {count} pack(s)' ATS reports against the saved CV", count=len(moved))
 
 
 async def _as_account(account: str, make: Callable[[], Any]) -> Any:
@@ -529,7 +553,7 @@ class Store:
         is out of date". The same restraint `liveness` shows in only reporting `gone` on positive
         evidence: a badge nobody can act on teaches people to ignore badges.
         """
-        from ..nodes.fit import current_rubric, job_hash
+        from ..nodes.fit import current_model, current_rubric, job_hash
 
         row = owned(self.s, FitReportRow, job.id)
         if row is None:
@@ -541,7 +565,7 @@ class Store:
                 return True
         elif row.cv_version is not None and row.cv_version != self.cv().version:
             return True
-        if row.model and row.model != self.scoring_model():
+        if row.model and not current_model(self.s, job, row.model, self.scoring_model()):
             return True
         # A score from an older rubric is out of date in the same way (MATCH-04): the 16 Nov
         # rubric stopped charging a job for being somewhere other than the CV's home city.
@@ -780,7 +804,7 @@ class Store:
         limit = wera().max_scored_per_day
         oldest = self.s.scalar(
             select(func.min(LlmCallRow.called_at)).where(
-                LlmCallRow.task == "fit.score",
+                LlmCallRow.task.in_(SCORE_TASKS),
                 LlmCallRow.attempt == 1,
                 LlmCallRow.called_at >= max(iso(self.now - DAY), str(get_kv(self.s, SCORE_WINDOW_KEY) or "")),
             )
@@ -873,11 +897,11 @@ class Store:
         written = self.s.scalar(
             select(func.count())
             .select_from(LlmCallRow)
-            .where(LlmCallRow.task == "fit.score", LlmCallRow.attempt == 1, LlmCallRow.called_at >= since)
+            .where(LlmCallRow.task.in_(SCORE_TASKS), LlmCallRow.attempt == 1, LlmCallRow.called_at >= since)
         )
         # Plus this unit of work's own calls, which are written only when it commits (`gateway._record`).
         pending = sum(
-            1 for r in pending_calls(self.s) if r["task"] == "fit.score" and r["attempt"] == 1 and r["called_at"] >= since
+            1 for r in pending_calls(self.s) if r["task"] in SCORE_TASKS and r["attempt"] == 1 and r["called_at"] >= since
         )
         return int(written or 0) + pending
 
@@ -899,27 +923,94 @@ class Store:
 
         # Newest first, so the order is deterministic and the day's cap favours recent postings
         # when the embedding pre-filter has nothing to choose between.
-        if scope == "review":
-            # The review list (18 Nov): what the person is acting on — shortlisted, in an
-            # application, or with a pack in Review or the tracker — re-scored before the board.
-            applied = select(ApplicationRow.job_id).where(ApplicationRow.status != "discarded")
-            rows = self.s.scalars(
-                select(JobRow)
-                .where(JobRow.status.in_(("shortlisted", "in_application")) | JobRow.id.in_(applied))
-                .order_by(JobRow.first_seen.desc())
-            ).all()
+        if scope == "cv":
+            # 6 Dec (M22): what a CV save re-scores — the review list, then the board, then the jobs
+            # the fit bar hid. Saving with nothing shortlisted used to re-score nothing at all (the
+            # review list alone), so an added skill reached no score until the next search, and a
+            # job hidden under the bar never had the chance to come back.
+            jobs, fits = self._cv_scope()
         else:
-            rows = self.s.scalars(select(JobRow).where(JobRow.status == "new").order_by(JobRow.first_seen.desc())).all()
-        jobs = [self._job(r) for r in rows]
+            if scope == "review":
+                rows = self._review_rows()
+            else:
+                rows = self.s.scalars(select(JobRow).where(JobRow.status == "new").order_by(JobRow.first_seen.desc())).all()
+            jobs = [self._job(r) for r in rows]
+            # 3 Dec: the fit reports in one query, held while `cached_evidence` looks each one up,
+            # which is then the session's map and not a round trip. A job with none needs a score.
+            fits = self._fit_rows([j.id for j in jobs])
         fingerprint = self.cv_fingerprint()
-        # 3 Dec: the fit reports in one query, held while `cached_evidence` looks each one up, which
-        # is then the session's map and not a round trip. A job with none needs a score whatever.
-        fits = self._fit_rows([j.id for j in jobs])
         return [
             j
             for j in jobs
             if j.id not in fits or fit.cached_evidence(self.s, j, cv_version=cv_version, model=model, cv_hash=fingerprint) is None
         ]
+
+    def _review_rows(self) -> list[JobRow]:
+        """The review list (18 Nov): what the person is acting on — shortlisted, in an application,
+        or with a pack in Review or the tracker — newest first. Re-scored before the board."""
+        applied = select(ApplicationRow.job_id).where(ApplicationRow.status != "discarded")
+        return list(
+            self.s.scalars(
+                select(JobRow)
+                .where(JobRow.status.in_(("shortlisted", "in_application")) | JobRow.id.in_(applied))
+                .order_by(JobRow.first_seen.desc())
+            ).all()
+        )
+
+    def _fit_hidden_rows(self) -> list[JobRow]:
+        """Jobs the fit bar hid (`fit_bar`, "Fit 3.2, below your bar of 4"), first seen in the
+        Upskills window, newest first (6 Dec, M22). Only those: a job hidden by the filters, as a
+        duplicate or by the person has no score a new CV could lift, and an older one isn't
+        counted anywhere a new score would show."""
+        from .upskills import WINDOW_DAYS
+
+        since = iso(self.now - WINDOW_DAYS * DAY)
+        return list(
+            self.s.scalars(
+                select(JobRow)
+                .join(FitReportRow, FitReportRow.job_id == JobRow.id)
+                .where(
+                    JobRow.status == "hidden",
+                    JobRow.first_seen >= since,
+                    JobRow.data["hiddenReason"].as_string().like(f"{filters.FIT_BELOW}%"),
+                )
+                .order_by(JobRow.first_seen.desc())
+            ).all()
+        )
+
+    def _cv_scope(self) -> tuple[list[Job], dict[str, FitReportRow]]:
+        """Scope `"cv"`'s jobs in the order the day's cap should spend on them (6 Dec, M22): the
+        review list newest first, then the board, then the fit-hidden jobs, each of those two by
+        its previous total, best first — the likeliest to matter are re-scored before the cap is
+        reached. A board job with no score yet comes after the scored ones (a job its first search
+        left unscored waits as it did). With their fit reports, read once."""
+        review = self._review_rows()
+        mine = {r.id for r in review}
+        board = [
+            r
+            for r in self.s.scalars(select(JobRow).where(JobRow.status == "new").order_by(JobRow.first_seen.desc())).all()
+            if r.id not in mine
+        ]
+        hidden = [r for r in self._fit_hidden_rows() if r.id not in mine]
+        rows = [*review, *board, *hidden]
+        jobs = {r.id: self._job(r) for r in rows}
+        fits = self._fit_rows(list(jobs))
+        weights = self._weights()
+
+        def previous(row: JobRow) -> float:
+            report = fits.get(row.id)
+            if report is None:
+                return -1.0
+            try:
+                evidence = FitEvidence.model_validate(report.evidence)
+            except ValidationError:
+                return -1.0
+            job = jobs[row.id]
+            return build_fit_report(job.id, evidence, job.posted_at, rough_only(job), weights, self.now).total
+
+        # `sorted` is stable, so equal totals keep the newest first.
+        ordered = [*review, *sorted(board, key=lambda r: -previous(r)), *sorted(hidden, key=lambda r: -previous(r))]
+        return [jobs[r.id] for r in ordered], fits
 
     def _fit_rows(self, job_ids: list[str]) -> dict[str, FitReportRow]:
         """The account's fit reports for these jobs, by job id, loaded `ID_CHUNK` at a time (3 Dec).
@@ -934,17 +1025,19 @@ class Store:
                 found[row.job_id] = row
         return found
 
-    def review_scored(self) -> int:
-        """The review list's scored jobs (23 Nov): what a CV save that moves the scorer's fingerprint
-        re-scores straight away (`put_cv`, CV-08), for Upskills' "Add to my skills" to say."""
+    def rescored_on_save(self) -> int:
+        """The scored jobs a CV save that moves the scorer's fingerprint re-scores straight away
+        (`put_cv`, CV-08), for Upskills' "Add to my skills" and the CV page to say (23 Nov). 6 Dec
+        (M22): scope `"cv"`'s — the review list, the board and the fit-hidden jobs — not the review
+        list alone; the day's allowance is said beside it (`score_allowance`)."""
         applied = select(ApplicationRow.job_id).where(ApplicationRow.status != "discarded")
         stmt = (
             select(func.count())
             .select_from(JobRow)
             .join(FitReportRow, FitReportRow.job_id == JobRow.id)
-            .where(JobRow.status.in_(("shortlisted", "in_application")) | JobRow.id.in_(applied))
+            .where(JobRow.status.in_(("shortlisted", "in_application", "new")) | JobRow.id.in_(applied))
         )
-        return int(self.s.scalar(stmt) or 0)
+        return int(self.s.scalar(stmt) or 0) + len(self._fit_hidden_rows())
 
     def list_awaiting_score(self, *, limit: int) -> list[Job]:
         """New jobs with no fit report, newest first — the queue, not just its size.
@@ -1940,8 +2033,15 @@ class Store:
 
         Never a job the person brought back from hiding, which stays where they put it, and never
         one they are acting on (only `new` jobs). Unhide brings one back like any hidden job.
+
+        6 Dec (M22): and the other way. A job the bar hid, re-scored against a new CV (scope `"cv"`),
+        comes back to the board when it now clears the bar, and otherwise keeps its place with its
+        new score in the reason. Only with `apply`, and only a job the bar itself hid.
         """
         bar = wera().surface.min_fit
+        totals = list(totals)
+        if apply:
+            self._lift_fit_hidden(totals, bar)
         if not bar:
             return []
         unhidden = set(self.s.scalars(select(DecisionRow.job_id).where(DecisionRow.decision == "unhide")).all())
@@ -1959,6 +2059,26 @@ class Store:
             under.append((job, total))
         self.s.flush()
         return under
+
+    def _lift_fit_hidden(self, totals: list[tuple[str, float]], bar: float) -> None:
+        """`fit_bar`'s way back (6 Dec, M22): each job here that the bar hid, back on the board when
+        its new total clears it (or the bar is off), else its reason rewritten with the new total."""
+        lifted = 0
+        for job_id, total in totals:
+            row = owned(self.s, JobRow, job_id)
+            if row is None or row.status != "hidden":
+                continue
+            job = self._job(row)
+            if not (job.hidden_reason or "").startswith(filters.FIT_BELOW):
+                continue
+            if not bar or total >= bar:
+                job.status, job.hidden_reason = "new", None
+                lifted += 1
+            else:
+                job.hidden_reason = filters.fit_below(total, bar)
+            save_job(self.s, job)
+        if lifted:
+            logfire.info("Brought back {count} job(s) a new CV lifted over the fit bar", count=lifted)
 
     def apply_fit_bar(self, *, apply: bool = False) -> list[tuple[Job, float]]:
         """The fit bar over the shortlist as it is: what a list saved before 19 Nov keeps under it.
@@ -3761,7 +3881,29 @@ class Store:
             logfire.info("Tidied {count} saved job(s)", count=len(found))
         return found
 
-    def refilter_hidden(self, *, apply: bool = False) -> list[Job]:
+    def _jobs_without_description(self, status: str) -> list[tuple[str, Job]]:
+        """Every job of one status, read without `descriptionMd` and `descriptionView` — most of a
+        row's size, and only the scheme check (`filters.scheme_reason`) reads them (M27).
+
+        On Postgres from the stored `brief` column (migration 0028): taking the keys off `data` in
+        the query still unpacked every row's whole JSON, 3.4–6.6 s for 3,551 rows."""
+        if self.s.get_bind().dialect.name == "postgresql":
+            data = literal_column("jobs.brief", Json)
+        else:
+            data = func.json_remove(JobRow.data, "$.descriptionMd", "$.descriptionView", type_=Json)
+        return [
+            (job_id, Job.model_validate({**raw, "descriptionMd": None}))
+            for job_id, raw in self.s.execute(select(JobRow.id, data).where(JobRow.status == status)).all()
+        ]
+
+    def _job_rows(self, job_ids: list[str]) -> list[JobRow]:
+        """These jobs' rows, read in batches."""
+        rows: list[JobRow] = []
+        for start in range(0, len(job_ids), 500):
+            rows += self.s.scalars(select(JobRow).where(JobRow.id.in_(job_ids[start : start + 500]))).all()
+        return rows
+
+    def refilter_hidden(self, *, apply: bool = False, profile: SearchProfile | None = None) -> list[Job]:
         """MATCH-01 again, over the jobs it hid: the ones today's filters and profile would keep.
 
         For when a filter was wrong or the profile changed — a profile reading "London, UK" once hid
@@ -3778,13 +3920,25 @@ class Store:
         from ..sources.postings import classify
 
         brought: list[Job] = []
-        profile = self._profile()
-        for row in self.s.scalars(select(JobRow).where(JobRow.status == "hidden")).all():
-            job = self._job(row)
+        profile = profile or self._profile()
+        # 7 Dec (M27): a "where" change took 65–90 s with ~3,500 hidden jobs — every row read with
+        # its description (~50 MB over the pooler) and every title embedded one Redis round trip at
+        # a time (1,304 `MGET`s, 57 s). Now the titles are warmed in one batch, and the jobs are read
+        # first without their description. Only the scheme check reads it, and its answer depends on
+        # the job alone, so a job still hidden for the reason it was saved with is settled there;
+        # the rest — a new reason, or none — are read in full and judged as before.
+        light = [
+            (job_id, job)
+            for job_id, job in self._jobs_without_description("hidden")
             # A posting that isn't a job, or one scored under the fit bar, wasn't hidden by the
             # filters, so passing them now is no reason to bring it back.
-            if not job.hidden_reason or job.hidden_reason.startswith(("Not a job posting", filters.FIT_BELOW)):
-                continue
+            if job.hidden_reason and not job.hidden_reason.startswith(("Not a job posting", filters.FIT_BELOW))
+        ]
+        filters.warm([job.title for _, job in light], profile)
+        unsettled = [job_id for job_id, job in light if filters.hidden_reason(job, profile, self.now) != job.hidden_reason]
+        rows = self._job_rows(unsettled)
+        for row in rows:
+            job = self._job(row)
             reason = filters.hidden_reason(job, profile, self.now)
             if reason is not None:
                 # Still hidden, but perhaps for a better-worded reason — a near miss, since 14 Nov.
@@ -3802,6 +3956,12 @@ class Store:
             if apply:
                 job.status, job.hidden_reason = "new", None
                 save_job(self.s, job)
+        # 7 Dec: a job brought back writes `status` and `data`, one reworded only `data`, and the
+        # flush batches only neighbouring rows of the same shape — mixed, it was ~110 UPDATEs one
+        # round trip at a time, 5.2 s of a 12.4 s save. Every changed row writes both, so it's one.
+        for row in rows:
+            if inspect(row).attrs.data.history.has_changes():
+                flag_modified(row, "status")
         self.s.flush()
         if apply and brought:
             logfire.info("Brought back {count} job(s) the filters no longer hide", count=len(brought))
@@ -3957,13 +4117,24 @@ class Store:
                 f"Add when “{name}” ended, or tick “present”, under Experience{more}.",
                 {path: "Add the year or month this ended, or tick present" for path in open_ended},
             )
+        from ..nodes.fit import scoring_fingerprint
+
         self._settle_summary(cv)
+        before = self._saved_cv()
         cv.version = self._cv_version_or_zero() + 1
+        if before is not None and not start_fresh and scoring_fingerprint(before) != scoring_fingerprint(cv):
+            # 6 Dec (M22): the strength of the CV being replaced, for the trend once its scores are
+            # re-scored in place (`cv_strength.remember_previous`).
+            from .cv_strength import remember_previous
+
+            remember_previous(self.s, before, now=self.now)
         self.s.add(MasterCvRow(version=cv.version, data=cv.model_dump(mode="json"), saved_at=iso(self.now)))
         if replace:
             # 3 Dec: a new CV, not an edit of this one. Upskills stops counting what was scored or
             # read for the old one (`upskills.imported_at`); nothing is deleted.
             set_kv(self.s, CV_IMPORTED_KEY, iso(self.now))
+        elif before is not None:
+            self._carry_upskills_notes(before.version, cv.version)
         self.s.flush()
         self._cv_cache = cv
 
@@ -3984,15 +4155,64 @@ class Store:
         if rescore and start_fresh:
             self.reset_job_world(keep_shared=True)
             return cv.version
-        # The review list first (18 Nov): the jobs the person is acting on are re-scored now, and the
-        # rest of the board is offered on the Jobs screen (`stale_on_board`, `POST /intake/rescore`).
-        # Nothing at all when the save changed nothing the scorer reads (`fit.scoring_fingerprint`).
-        run_id = self.start_rescore_if_idle(scope="review") if rescore else None
+        # 6 Dec (M22): every current job, not the review list alone (scope `"cv"`): the review list,
+        # then the board and the jobs the fit bar hid, best previous score first, within the day's
+        # allowance and the week's budget. With nothing shortlisted the review list's pass re-scored
+        # nothing, and an added skill reached neither the strength score nor the board until the next
+        # search. Nothing at all when the save changed nothing the scorer reads (`scoring_fingerprint`).
+        run_id = self.start_rescore_if_idle(scope="cv") if rescore else None
         if run_id is not None:
             from ..graphs.intake import run_rescore
 
-            self.defer(lambda: run_rescore(run_id, scope="review"), name=f"rescore:{run_id}")
+            self.defer(lambda: run_rescore(run_id, scope="cv"), name=f"rescore:{run_id}")
+        # 6 Dec (M22): the packs' ATS reports measured again against this CV (`remeasure_ats`), which
+        # only answered `in_master_cv` for the CV they were drafted against. No model call; after the
+        # response, since each one renders its CV file for the page count.
+        if self._has_measured_packs():
+            self.defer(remeasure_packs, name="ats:remeasure")
         return cv.version
+
+    def _saved_cv(self) -> MasterCV | None:
+        """The newest saved CV as stored, or None before the first. Read from its row, not the cache:
+        a caller may have edited the cached CV in place and be saving that very object."""
+        row = self.s.scalars(select(MasterCvRow).order_by(MasterCvRow.version.desc()).limit(1)).first()
+        return MasterCV.model_validate(row.data) if row is not None else None
+
+    def _carry_upskills_notes(self, previous: int, version: int) -> None:
+        """6 Dec (M22): an edit keeps the Upskills analyst's notes and summary (UPSK-08). Both are kept
+        per CV version, so the version an edit saved had none until the next search labelled every
+        term again — merges and traits undone, and paid for twice. Not on an import (`replace`): a
+        new CV's gaps are another person's, as far as the notes know."""
+        from .upskills_analyst import SUMMARY_KEY
+
+        for note in self.s.scalars(select(SkillNoteRow).where(SkillNoteRow.cv_version == previous)).all():
+            self.s.merge(
+                SkillNoteRow(
+                    term=note.term,
+                    cv_version=version,
+                    kind=note.kind,
+                    same_as=note.same_as,
+                    evidence=note.evidence,
+                    family_note=note.family_note,
+                    model=note.model,
+                    created_at=note.created_at,
+                )
+            )
+        summary = get_kv(self.s, f"{SUMMARY_KEY}{previous}")
+        if summary:
+            # Its `version` names the report it read, so the next search sees the report moved and
+            # writes a new one; until then the page shows this one rather than none.
+            set_kv(self.s, f"{SUMMARY_KEY}{version}", summary)
+
+    def _has_measured_packs(self) -> bool:
+        """Whether any drafted pack has an ATS report `remeasure_ats` would measure again."""
+        stmt = (
+            select(func.count())
+            .select_from(ApplicationRow)
+            .join(DocumentRow, DocumentRow.application_id == ApplicationRow.id)
+            .where(DocumentRow.kind == "ats", ApplicationRow.status.notin_(("drafting", "discarded")))
+        )
+        return bool(self.s.scalar(stmt))
 
     def mark_cv_import(self, version: int, *, dry_run: bool = False) -> str:
         """3 Dec: stamp `CV_IMPORTED_KEY` at CV `version`'s save time, for a CV imported before
@@ -4114,17 +4334,19 @@ class Store:
                 {"countries": f"{names} isn't searched for now: WERA covers Europe, the US and Canada."},
             )
         profile.updated_at = iso(self.now)
+        moved = before is not None and any(getattr(before, f) != getattr(profile, f) for f in self.WHERE_FIELDS)
+        # The jobs first, the profile row last (M27): its UPDATE locks the row until the commit, and
+        # with the re-filter after it a slow save held that lock for 76 s while three more queued.
+        self.where_change = self.refilter_where(profile) if moved else None
         row = owned(self.s, ProfileRow)
         if row is None:
             # The first save for an account: its one profile row is created here (onboarding, 30 Nov).
             self.s.add(ProfileRow(data=profile.model_dump(mode="json")))
         else:
             row.data = profile.model_dump(mode="json")
-        moved = before is not None and any(getattr(before, f) != getattr(profile, f) for f in self.WHERE_FIELDS)
-        self.where_change = self.refilter_where() if moved else None
         return profile
 
-    def refilter_where(self) -> WhereChange:
+    def refilter_where(self, profile: SearchProfile | None = None) -> WhereChange:
         """MATCH-01's location rule again, over the jobs already found, after "where" changed.
 
         Before this, a job was judged on where it is once, when it arrived: change the profile
@@ -4139,13 +4361,13 @@ class Store:
 
         Only `new` jobs are touched in either direction — a decision a person made stays made.
         """
-        shown = len(self.refilter_hidden(apply=True))
-        profile = self._profile()
+        profile = profile or self._profile()
+        shown = len(self.refilter_hidden(apply=True, profile=profile))
         unhidden = set(self.s.scalars(select(DecisionRow.job_id).where(DecisionRow.decision == "unhide")).all())
         hidden = 0
-        for row in self.s.scalars(select(JobRow).where(JobRow.status == "new")).all():
-            if row.id in unhidden:
-                continue
+        rows = [row for row in self.s.scalars(select(JobRow).where(JobRow.status == "new")).all() if row.id not in unhidden]
+        filters.warm([row.title for row in rows], profile)
+        for row in rows:
             job = self._job(row)
             reason = filters.hidden_reason(job, profile, self.now)
             if reason and reason.startswith((filters.ELSEWHERE, filters.UNPLACED)):
@@ -4439,6 +4661,10 @@ class Store:
             updated_at=iso(self.now),
         )
         proposed = persona.apply(proposed, prefs)
+        # 6 Dec (M22): skills new to the profile first, then the rest in the proposal's order. The
+        # searches pair the titles with the profile's first skills (`strategist._query_skills`), so
+        # a skill just added to the CV is searched for once the person accepts it, not cut off last.
+        proposed.skills = new_first(current.skills, proposed.skills)
         diff = profile_diff(current, proposed)
         # Where and how remote are carried, so `profile_diff` never lists them; when the answers
         # move them, the diff says so, or a regenerate would change them silently (PRF-04).

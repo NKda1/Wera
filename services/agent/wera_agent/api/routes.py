@@ -44,7 +44,7 @@ from ..schemas.api import (
     TestResult,
 )
 from ..schemas.applications import ApplicationWithJob
-from ..schemas.cv import Contact, CvLine, CvProposal, MasterCV
+from ..schemas.cv import Contact, CvLine, CvProposal, MasterCV, UpgradeIn, UpgradeProposal
 from ..schemas.cv_file import CvFile, CvFileIn, CvPreview
 from ..schemas.cv_insights import CvInsights, MasterCvPreview
 from ..schemas.cv_profile import CvProfile
@@ -511,7 +511,7 @@ def get_upskills(s: S, days: int = Query(60, ge=7, le=365), family: str | None =
     from ..services.upskills_analyst import summary_for
 
     out.summary = summary_for(s.s, cv.version)
-    out.rescore_jobs, out.score_allowance = s.review_scored(), s.score_allowance()
+    out.rescore_jobs, out.score_allowance = s.rescored_on_save(), s.score_allowance()
     return out
 
 
@@ -718,6 +718,17 @@ def write_cv_review(s: S, force: bool = False) -> CvReview:
     cv = s.cv()
     strength = cv_strength.build(s.s, cv, s.get_profile(), s.now)
     return cv_strength.write_review(s.s, strength, s.now, force=force, cv=cv)
+
+
+@router.post("/cv/upgrade")
+def upgrade_cv(s: S, body: UpgradeIn) -> UpgradeProposal:
+    """7 Dec (M26): "Upgrade your CV" — the person's paragraph about a new or left-out role or
+    project, written by Luna as bullets with the skills it shows (one `cv.upgrade` call, held to the
+    paragraph and the CV). Saves nothing: the page stages it, and "Update CV" saves it as an edit.
+    422 before any call for a role the CV doesn't have or a new entry missing its details."""
+    from ..services import cv_upgrade
+
+    return cv_upgrade.propose(s.s, s.cv(), body)
 
 
 @router.get("/cv/lines")

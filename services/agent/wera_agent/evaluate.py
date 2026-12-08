@@ -237,6 +237,8 @@ class Row:
     # nothing about *which* judgement disagrees, which is the difference between a number and a
     # diagnosis — the seniority rubric was rewritten off a guess for want of these.
     sub_scores: dict[str, float] = field(default_factory=dict)
+    # 7 Dec (M29): the ad's wall time, score and keywords together — what a person waits for.
+    seconds: float | None = None
 
     @property
     def delta(self) -> float | None:
@@ -309,6 +311,24 @@ class Report:
         if not self.compared:
             return None
         return sum(r.delta or 0 for r in self.compared) / len(self.compared)
+
+    @property
+    def bar_agreement(self) -> tuple[int, int] | None:
+        """7 Dec (M29): how many hand-scored ads land on the same side of the fit bar
+        (`surface.min_fit`) as the person put them — shown or hidden, which is what a score decides."""
+        from .config import wera
+
+        bar = wera().surface.min_fit
+        compared = [r for r in self.compared if r.hand is not None and r.computed is not None]
+        if not compared:
+            return None
+        return sum(1 for r in compared if (r.hand >= bar) == (r.computed >= bar)), len(compared)
+
+    @property
+    def seconds(self) -> tuple[float, float] | None:
+        """Seconds per ad, median and slowest (7 Dec, M29)."""
+        timed = sorted(r.seconds for r in self.rows if r.seconds is not None)
+        return None if not timed else (timed[len(timed) // 2], timed[-1])
 
     @property
     def keyword_recall(self) -> float | None:
@@ -578,8 +598,10 @@ def run(*, model: str | None = None, cv_path: Path | None = None, only: list[str
                 keywords_expected=len(g.keywords),
             )
             # One transaction per ad, so a provider failure on the eleventh keeps the first ten.
+            started = time.monotonic()
             with transaction() as session:
                 evidence, _scored, code = fit.evidence_for(session, job, cv, model=model_id, now=now)
+            row.seconds = round(time.monotonic() - started, 2)
             if evidence is None:
                 row.error = code or "SCORE_FAILED"
             else:
@@ -609,6 +631,10 @@ def run(*, model: str | None = None, cv_path: Path | None = None, only: list[str
 
 # ---------------------------------------------------------------------------
 # The written report
+
+
+def _of(pair: tuple[int, int] | None) -> str:
+    return "—" if pair is None else f"{pair[0]} of {pair[1]}"
 
 
 def _n(value: float | None, places: int = 1, suffix: str = "") -> str:
@@ -939,6 +965,8 @@ def as_markdown(report: Report) -> str:
         f"| Agreement within ±{AGREEMENT_TOLERANCE} | **{_n(report.agreement, 1, '%')}** (SPEC §12.2 wants ≥{PASS_AGREEMENT:.0f}%) |",
         f"| Mean absolute error | {_n(report.mean_error, 2)} |",
         f"| Bias (model − person) | {_n(report.bias, 2)} |",
+        f"| Same side of the fit bar | {_of(report.bar_agreement)} |",
+        f"| Seconds per ad (median / slowest) | {_n(report.seconds and report.seconds[0])} / {_n(report.seconds and report.seconds[1])} |",
         f"| Keyword recall | {_n(None if report.keyword_recall is None else report.keyword_recall * 100, 1, '%')} |",
         f"| Model calls | {report.calls} |",
         f"| Cost | ${report.cost_usd:.4f} |",
@@ -1697,6 +1725,12 @@ if __name__ == "__main__":
     opt.add_argument("--n", type=int, default=15, help="how many approved packs (default 15)")
     opt.add_argument("--models", required=True, help="comma-separated model ids for the optimise tier")
     opt.add_argument("--out", type=Path, required=True)
+    # 7 Dec (M28): each job's letter from the CV and from the account's master letter (`letter_speed`).
+    master = sub.add_parser("letters-master", help="time each job's letter from the CV and from the master letter")
+    master.add_argument("--source", required=True, help="the live database, read only")
+    master.add_argument("--user", required=True, help="the account whose CV, master letter and jobs are read")
+    master.add_argument("--n", type=int, default=10, help="how many jobs (default 10)")
+    master.add_argument("--out", type=Path, required=True)
     # SPEC 3.30: one board search on wera_eval, per step, against a baseline (`search_latency`).
     lat = sub.add_parser("search-latency", help="time one board search on wera_eval, step by step, against a baseline")
     lat.add_argument("--baseline", type=Path, required=True, help="the baseline JSON; written on the first run")
@@ -1718,6 +1752,15 @@ if __name__ == "__main__":
         args.out.with_suffix(".json").write_text(json.dumps(timed.__dict__, indent=2), encoding="utf-8")
         print(f"Wrote {args.out}", file=sys.stderr)
         sys.exit(1 if timed.slower else 0)
+    if args.cmd == "letters-master":
+        from . import letter_speed
+
+        timed = letter_speed.run(letter_speed.read_account(args.source, args.user, n=args.n))
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(letter_speed.as_markdown(timed), encoding="utf-8")
+        args.out.with_suffix(".json").write_text(json.dumps([r.__dict__ for r in timed.rows], indent=2), encoding="utf-8")
+        print(f"Wrote {args.out}", file=sys.stderr)
+        sys.exit(0)
     if args.cmd == "optimise":
         found = run_optimise(source_url=args.source, n=args.n, models=[m.strip() for m in args.models.split(",") if m.strip()])
         args.out.parent.mkdir(parents=True, exist_ok=True)

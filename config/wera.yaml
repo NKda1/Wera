@@ -41,7 +41,10 @@ fallbacks:
 prices:
   default: { in: 3.0, out: 15.0 }
   qwen/qwen3.7-flash: { in: 0.03, out: 0.13 }
-  qwen/qwen3.8-27b: { in: 0.24, out: 2.20 }
+  # 7 Dec (M29): Wafer's, the first host in `providers` below (was 0.24/2.20, Parasail's — the
+  # dearest of the hosts the calls actually went to). OpenRouter's own figure for a call is used
+  # whenever it reports one; this is for the calls it doesn't, and for estimates.
+  qwen/qwen3.8-27b: { in: 0.06, out: 1.96 }
   qwen/qwen3.8-max-0902: { in: 2.00, out: 6.00 }
   deepseek/deepseek-v4.1-flash-1017: { in: 0.15, out: 0.60 }
   mistralai/mistral-small-3.2-24b-instruct: { in: 0.09, out: 0.25 }
@@ -50,6 +53,16 @@ prices:
   z-ai/glm-5.3-flash: { in: 0.028, out: 0.208 }
   # 3 Dec, from OpenRouter's /models: the Upskills summary's model.
   openai/gpt-6-luna: { in: 0.10, out: 0.50 }
+
+# 7 Dec (M29): which OpenRouter hosts serve a model, best first — sent as `provider.order`, with
+# OpenRouter free to fall back to any other host when these can't answer (`allow_fallbacks`).
+# Unrouted, OpenRouter spread `fit.score` over 18 hosts for the same model and the same price
+# list, and the host was most of the difference. From 1,509 calls in the telemetry archive
+# (p50 / p95 seconds, USD per 1,000 calls): Wafer 1.0 / 2.3, $0.95, half the prompt read from
+# cache; Tenstorrent 2.6 / 4.7, $0.75; Nebius 1.0 / 1.4, $2.01. Reka 2.5 / 7.5, Primeintellect
+# 4.5 / 11.7 and DeepInfra 7.6 / 19.8 were the slow tail. `data_collection: deny` still applies.
+providers:
+  qwen/qwen3.8-27b: { order: [wafer, tenstorrent, nebius] }
 
 # SPEC §9.3, one row per task. No task has tools.
 tasks:
@@ -92,7 +105,15 @@ tasks:
   upskills.line: { tier: summary, max_tokens: 200, reasoning: "off" }
   # 4 Dec (M9): the CV-strength review on the master CV, on the person's click, once per strength
   # version. Up to three sentences on numbers code measured; held to them (`llm_outputs.CvReviewReply`).
-  cv.review: { tier: summary, max_tokens: 250, reasoning: "off" }
+  # 6 Dec (M25): a one-sentence diagnosis (200 characters) and up to three fixes (area, reason and
+  # action of 220 characters each): ~1,500 characters at most, ~450 tokens with the JSON. 600 for
+  # room; only what is generated is billed.
+  cv.review: { tier: summary, max_tokens: 600, reasoning: "off" }
+  # 7 Dec (M26): "Upgrade your CV" — the person's paragraph about a new or left-out role or project,
+  # written as 2–5 bullets of at most 30 words, an optional context line and up to 8 skills, on their
+  # click. Held to the paragraph and the CV in code (`llm_outputs.UpgradeReply`). ~6 lines × ~45
+  # tokens plus the skills and the JSON is ~400; 500 for room. Only what is generated is billed.
+  cv.upgrade: { tier: summary, max_tokens: 500, reasoning: "off" }
   # A job's summary, on click (18 Nov). Short phrases, each held to the post in code
   # (`llm_outputs.JobSummaryOutput`); no thinking, because it is reading, not judging.
   job.summary: { tier: fast, max_tokens: 700, reasoning: "off" }
@@ -123,8 +144,14 @@ tasks:
   # fit.score.reasoning=…`, 20 ads): `low` agreed with the hand scores on 42.1% (one ad unscored:
   # its thinking overran even the 3,600-token retry, as it did on 3 calls of that run) for $0.079
   # and 6 minutes; `off` agreed on 55.0%, all 20 scored, for $0.017 and 2 minutes. The thinking
-  # was most of a reply's 1,200–1,500 tokens and bought no agreement. 2,400 stays as headroom.
-  fit.score: { tier: scoring, max_tokens: 2400, reasoning: "off" }
+  # was most of a reply's 1,200–1,500 tokens and bought no agreement.
+  # 1,200, down from 2,400 (7 Dec, M29): 1,509 replies came back at p50 410, p99 660, at most
+  # 1,007 tokens, and none was cut off; a reply that runs on retries at double, elsewhere.
+  fit.score: { tier: scoring, max_tokens: 1200, reasoning: "off" }
+  # 7 Dec (M29): a job judged on a job API's summary (MATCH-04's rough-only) is capped at 6.5
+  # whatever it scores — 24% of the jobs scored by 7 Dec, 470 characters each. The same prompt on
+  # the fast tier: a ~10x cheaper read is enough for a score that can't rise above the cap.
+  fit.rough: { tier: fast, max_tokens: 1200, reasoning: "off" }
   # The select tier, and 700 tokens rather than 4,500 — because the reply is now a list of ids.
   #
   # This was `{ tier: writing, max_tokens: 4500, reasoning: "on" }`, and it was the single

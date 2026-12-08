@@ -260,8 +260,7 @@ export function JobCard({
                     </li>
                   ))}
                   <li className="text-ink-2">
-                    Freshness {fit.freshness}/10, from the posting date — {POSTED_SOURCE[job.postedPrecision]}. Scored by{" "}
-                    <span className="font-mono">{fit.model}</span>.
+                    Freshness {fit.freshness}/10, from the posting date — {POSTED_SOURCE[job.postedPrecision]}.
                   </li>
                 </ul>
                 {fit.stale ? (

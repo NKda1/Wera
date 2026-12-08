@@ -25,6 +25,7 @@ from pydantic import Field, ValidationInfo, field_validator, model_validator
 from ..domain.verbatim import appears_in, quoted_in, stems_of, supported
 from ..domain.vocab import aliases_for, in_post, listed_names, master_cv_text, normalise_term, normalise_text, text_has_term
 from .base import Model, Opt, check, count, fail, required
+from .cv_strength import ReviewFix
 from .jobs import EducationAsk, Location, RemoteMode, Salary, SubScore
 from .pack import HookType, LetterSection, StrategicContext
 from .profile import Seniority
@@ -33,6 +34,12 @@ Score = Annotated[float, check(lambda v: 0 <= v <= 10, "range", "Scores run from
 # A provider's strict mode ignores `maxLength`, so this limit has to be in the prompt as well —
 # `llm.prompts` imports it from here so the two cannot drift.
 REASON_LIMIT = 200
+# 7 Dec (M29): what `fit.score` is asked for, inside what its schema accepts — the reply is most of
+# a score's cost. 140 characters of reason (it averaged 153), quotes of a dozen words (whole
+# requirement paragraphs came back), two bullet ids an axis (2.7 on average, up to five).
+REASON_TARGET = 140
+QUOTE_WORDS = 12
+AXIS_IDS = 2
 Reason = Annotated[str, check(lambda v: len(v) <= REASON_LIMIT, "max", f"Keep the reason under {REASON_LIMIT} characters")]
 Term = Annotated[str, required("This can't be empty")]
 
@@ -618,8 +625,9 @@ _BULLET_MARK = re.compile(r"^[\s\-–—•*·]+")
 
 
 def _tokens(text: str) -> list[str]:
-    """`text`'s words as the name check reads them, trailing punctuation off ("Next.js," → "next.js")."""
-    return [t.rstrip(".'’/-") for t in _TOKEN.findall(normalise_text(text))]
+    """`text`'s words as the name check reads them, trailing punctuation off ("Next.js," → "next.js").
+    7 Dec: a possessive too ("Acme's" is Acme), so a name the CV writes plain is known in either form."""
+    return [re.sub(r"['’]s$", "", t).rstrip(".'’/-") for t in _TOKEN.findall(normalise_text(text))]
 
 
 def _without(text: str, term: str) -> str:
@@ -707,10 +715,152 @@ class UpskillsLineReply(Model):
         return self
 
 
+# 7 Dec (M26): Luna's bullets for "Upgrade your CV" (`cv.upgrade`): the person writes a paragraph
+# about experience the CV doesn't show, and the reply turns it into CV bullets for one role or
+# project, with the skills it shows. The lines go on the CV under the person's name, so they are held
+# in code to the CV *and the paragraph*: the person vouches for what they wrote, and for nothing a
+# line might add to it. Every problem is collected and asked again once (the gateway's retry).
+UPGRADE_MAX_LINES = 5
+# What the prompt asks for: two to five bullets (fewer when the paragraph supports fewer), each at
+# most `writing.BULLET_WORDS`' 32 words — said as 30 so a line written to the limit still fits.
+UPGRADE_MIN_BULLETS = 2
+UPGRADE_MAX_BULLETS = 5
+UPGRADE_MAX_WORDS = 30
+UPGRADE_MAX_SKILLS = 8
+UPGRADE_SKILL_LIMIT = 60
+UPGRADE_GROUP_LIMIT = 40
+# The share of words two lines share above which they say the same thing (`_words`, as `_same_fix`).
+_SAME_LINE = 0.8
+
+
+def _clean_line(v: str) -> str:
+    return _BULLET_MARK.sub("", " ".join(str(v).split())).strip().strip('"“”').strip()
+
+
+def _same_line(a: str, b: str) -> bool:
+    x, y = _words(a), _words(b)
+    return bool(x and y) and len(x & y) / len(x | y) >= _SAME_LINE
+
+
+def _on_cv(name: str, cv: Any) -> bool:
+    """Whether the CV's skills list names `name` already: as a skill or an alias, or a spelling of
+    one (`text_has_term`: "Postgres" is PostgreSQL; "C#" is in "C# / .NET")."""
+    key = normalise_term(name)
+    return any(normalise_term(n) == key or text_has_term(n, name) for s in cv.skills for n in [s.name, *(s.aliases or [])])
+
+
+class UpgradeSkillOut(Model):
+    name: str
+    group: Opt[str] = None
+
+
+class UpgradeReply(Model):
+    """The bullets for one role or project, an optional context line, and the skills they show.
+
+    Validation context: `cv` (the master CV), `text` (the person's paragraph), `kind` (the
+    `UpgradeKind`), `existing` (the role's bullets now; none for a new entry) and `entry` (a new
+    entry's title, organisation and location, which a line may name).
+
+    `context` is one line on the employer or project — sector, scale, product — kept only for a new
+    entry; it needn't open with a verb. Each bullet must open with an action verb and no weak phrase
+    (`domain.writing`), run 6–32 words (`BULLET_WORDS`), use no cliché (`CLICHES`), add no number or
+    capitalised name the CV and the paragraph don't have (`new_figures`, `new_names`), and not repeat
+    a bullet the role has or another one here. One to five lines in all. Skills the paragraph and the
+    bullets don't show, or the CV lists already, are dropped rather than asked again: a skill is a
+    suggestion the person unticks, and a retry for one would cost more than it saves."""
+
+    context: Opt[str] = None
+    bullets: list[str]
+    skills: list[UpgradeSkillOut] = []
+
+    @field_validator("bullets")
+    @classmethod
+    def _clean_bullets(cls, v: list[str]) -> list[str]:
+        return [line for line in (_clean_line(b) for b in v) if line]
+
+    @field_validator("context")
+    @classmethod
+    def _clean_context(cls, v: str | None) -> str | None:
+        return _clean_line(v) or None if v else None
+
+    @model_validator(mode="after")
+    def _held_to_the_paragraph(self, info: ValidationInfo) -> "UpgradeReply":
+        # Here, not at the top: `domain.writing` reaches `cv_profile`, which imports this module.
+        from ..domain.vocab import OTHER_SKILLS, skill_groups
+        from ..domain.writing import BULLET_WORDS, bullet_length, cliches_in, opens_with_action, weak_opening
+
+        ctx = info.context or {}
+        cv, paragraph = ctx.get("cv"), str(ctx.get("text") or "")
+        existing = [str(b) for b in ctx.get("existing") or []]
+        if self.context and ctx.get("kind") not in ("new_role", "new_project"):
+            self.context = None  # an existing role has its context already
+        source = "\n".join([master_cv_text(cv) if cv is not None else "", paragraph])
+        names_from = "\n".join([source, str(ctx.get("entry") or "")])
+        problems: list[str] = []
+        if not self.bullets:
+            problems.append("Write at least one bullet.")
+        if len(self.bullets) + bool(self.context) > UPGRADE_MAX_LINES:
+            problems.append(f"Write at most {UPGRADE_MAX_LINES} lines in all, the context line included.")
+        low, high = BULLET_WORDS
+        lines = [("The context line", self.context)] if self.context else []
+        lines += [(f"Bullet {i + 1}", b) for i, b in enumerate(self.bullets)]
+        for label, line in lines:
+            n, length = bullet_length(line)
+            if length == "too_long":
+                problems.append(f"{label} is {n} words; keep it to {high} or fewer.")
+            elif length == "too_short" and label != "The context line":
+                problems.append(f"{label} is {n} words; say what was done and what changed, in at least {low}.")
+            if label != "The context line":
+                if weak := weak_opening(line):
+                    problems.append(f'{label} uses "{weak}": open with what was done (Built, Led, Cut, Reconciled…).')
+                elif not opens_with_action(line):
+                    problems.append(f"{label} must open with an action verb (Built, Led, Cut, Reconciled…).")
+            if found := cliches_in(line):
+                problems.append(f"{label}: take out {', '.join(found)}; show the quality through what was done.")
+            if figures := new_figures(line, source):
+                problems.append(f"{label}: take out {', '.join(figures)}; use no number the paragraph or the CV doesn't give.")
+            if names := new_names(line, names_from):
+                problems.append(
+                    f"{label}: take out {', '.join(names)}; name no employer, client, product or tool the paragraph or the CV doesn't."
+                )
+        for i, line in enumerate(self.bullets):
+            if any(_same_line(line, old) for old in existing):
+                problems.append(f"Bullet {i + 1} repeats a line the role already has; say something new or leave it out.")
+            elif any(_same_line(line, other) for other in self.bullets[:i]):
+                problems.append(f"Bullet {i + 1} repeats another bullet; merge them or leave one out.")
+        if problems:
+            raise fail("upgrade", " ".join(problems))
+
+        shown = "\n".join([paragraph, *self.bullets])
+        groups = {label.casefold(): label for label, _ in skill_groups(cv.skills)} if cv is not None else {}
+        kept: list[UpgradeSkillOut] = []
+        seen: set[str] = set()
+        for skill in self.skills:
+            name = " ".join(skill.name.split()).strip(" .,;")
+            key = normalise_term(name)
+            if not name or len(name) > UPGRADE_SKILL_LIMIT or key in seen or not text_has_term(shown, name):
+                continue
+            if cv is not None and _on_cv(name, cv):
+                continue
+            seen.add(key)
+            group = " ".join((skill.group or "").split())[:UPGRADE_GROUP_LIMIT].strip()
+            # A CV laid out as one list stays one (as `vocab.skill_groups` reads it): no group. On a
+            # grouped one, the CV's own spelling of a group it has; "Other skills" is no group.
+            group = (groups.get(group.casefold(), group) if groups else "") if group.casefold() != OTHER_SKILLS.casefold() else ""
+            kept.append(UpgradeSkillOut(name=name, group=group or None))
+        self.skills = kept[:UPGRADE_MAX_SKILLS]
+        return self
+
+
 # 4 Dec (M9): Luna's read of the CV-strength numbers (`cv.review`), shown at the top of the master CV.
 # Code measured everything; the reply only puts it into words, so it is held to what it was sent.
-REVIEW_LIMIT = 420
-REVIEW_SENTENCES = 3
+# 6 Dec (M25): a one-sentence diagnosis and at most three numbered fixes, each tied to a reason code
+# counted (`cv_strength.reasons_of`) — the three free sentences read as generic advice.
+DIAGNOSIS_LIMIT = 200
+FIX_LIMIT = 220
+MAX_FIXES = 3
+# The share of words two actions share above which they are the same fix said twice.
+_SAME_FIX = 0.8
 # Ends a sentence or a lead-in, so the word after it is capitalised for that reason alone.
 _SENTENCE_START = re.compile(r"(?:^|[.!?:]\s*)$")
 
@@ -728,47 +878,103 @@ def _names_skill(text: str, term: str) -> bool:
     return any(not _SENTENCE_START.search(text[: m.start()]) for m in name.finditer(text))
 
 
+def _skills_named(text: str, source: str, allowed: list[str], vocabulary: list[str]) -> list[str]:
+    """The skills of `vocabulary` that `text` names and neither `source` nor `allowed` gives. The
+    allowed terms are taken out first, so "financial modelling" allowed doesn't trip on "modelling"."""
+    rest = normalise_text(text)
+    for term in sorted(allowed, key=len, reverse=True):
+        rest = re.sub(rf"(?<!\w){re.escape(normalise_text(term))}(?!\w)", " ", rest, flags=re.IGNORECASE)
+    keys = {normalise_text(t).casefold() for t in allowed}
+    return [
+        t
+        for t in vocabulary
+        if len(t) > 1 and normalise_text(t).casefold() not in keys and not text_has_term(source, t) and _names_skill(rest, t)
+    ]
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", normalise_text(text).casefold()))
+
+
+def _same_fix(a: ReviewFix, b: ReviewFix) -> bool:
+    """Two fixes are one said twice when their actions share most of their words, or they name the
+    same skill in the same area."""
+    if a.term and b.term and a.term.casefold() == b.term.casefold() and a.area.casefold() == b.area.casefold():
+        return True
+    x, y = _words(a.action), _words(b.action)
+    return bool(x and y) and len(x & y) / len(x | y) >= _SAME_FIX
+
+
 class CvReviewReply(Model):
-    """Two or three sentences on what is wrong with the CV against the jobs, and what to do first.
+    """6 Dec (M25): a one-sentence diagnosis of what holds the CV back against the jobs, and one to
+    `MAX_FIXES` numbered fixes — each an edit to the CV, tied to a reason WERA counted.
+
     Validation context: `input` (the text the model was sent), `allowed` (the terms it was given —
-    the gaps, the parts' labels, the search titles) and `vocabulary` (every skill WERA knows of —
-    the posts' keywords, the CV's skills, the common tech).
+    the gaps, the parts' labels, the search titles, the reasons' labels, the best jobs' titles),
+    `vocabulary` (every skill WERA knows of — the posts' keywords, the CV's skills, the common tech),
+    `areas` (what a fix's `area` may be: the parts' labels, "Search: <title>", "Skills") and `terms`
+    (the gap terms a fix's `term` may name).
 
-    Cut to whole sentences, at most `REVIEW_SENTENCES` and `REVIEW_LIMIT` characters. Asked again
-    (the gateway's one retry) when it uses a number `input` doesn't give (`new_figures`) or names a
-    skill of `vocabulary` that isn't among `allowed` — the allowed terms are taken out first, so
-    "financial modelling" allowed doesn't trip on "modelling". Without an `input` nothing is checked."""
+    The diagnosis is cut to its first sentence and the fixes to the first `MAX_FIXES`; a reason or an
+    action to whole sentences of at most `FIX_LIMIT` characters. Asked again (the gateway's one retry)
+    when any of them uses a number `input` doesn't give (`new_figures`) or names a skill of
+    `vocabulary` that isn't among `allowed` (`_names_skill`, so the posts' plain words aren't
+    skills), when an area isn't one of `areas`, or when a fix repeats another. A `term` that isn't a
+    gap term isn't worth a retry: it is dropped, so the card offers no Add for something it doesn't
+    list. Without an `input` nothing is checked against it."""
 
-    text: Term
+    diagnosis: Term
+    fixes: list[ReviewFix]
 
-    @field_validator("text")
+    @field_validator("diagnosis")
     @classmethod
-    def _short(cls, v: str) -> str:
-        return whole_sentences(v, REVIEW_LIMIT, most=REVIEW_SENTENCES) or ""
+    def _one_sentence(cls, v: str) -> str:
+        return whole_sentences(v, DIAGNOSIS_LIMIT, most=1) or ""
+
+    @field_validator("fixes")
+    @classmethod
+    def _at_most(cls, v: list[ReviewFix]) -> list[ReviewFix]:
+        out: list[ReviewFix] = []
+        for f in v[:MAX_FIXES]:
+            reason, action = whole_sentences(f.reason, FIX_LIMIT, most=2), whole_sentences(f.action, FIX_LIMIT, most=2)
+            if not reason or not action:
+                raise fail("fixes", f"Keep each fix's reason and action to whole sentences of {FIX_LIMIT} characters at most.")
+            out.append(
+                ReviewFix(area=" ".join(f.area.split()), reason=reason, action=action, term=(f.term or "").strip() or None)
+            )
+        return out
 
     @model_validator(mode="after")
     def _held_to_the_numbers(self, info: ValidationInfo) -> "CvReviewReply":
-        if not self.text:
-            raise fail("text", f"Write two or three whole sentences, {REVIEW_LIMIT} characters at most.")
+        if not self.diagnosis:
+            raise fail("diagnosis", f"Write the diagnosis as one whole sentence, {DIAGNOSIS_LIMIT} characters at most.")
+        if not self.fixes:
+            raise fail("fixes", f"Give one to {MAX_FIXES} fixes.")
         ctx = info.context or {}
-        source = str(ctx.get("input") or "")
-        if not source:
-            return self
         problems: list[str] = []
-        if figures := new_figures(self.text, source):
-            problems.append(f"Take out {', '.join(figures)}: use no number the input doesn't give.")
-        allowed = [str(t) for t in ctx.get("allowed") or [] if str(t).strip()]
-        rest = normalise_text(self.text)
-        for term in sorted(allowed, key=len, reverse=True):
-            rest = re.sub(rf"(?<!\w){re.escape(normalise_text(term))}(?!\w)", " ", rest, flags=re.IGNORECASE)
-        keys = {normalise_text(t).casefold() for t in allowed}
-        named = [
-            t
-            for t in dict.fromkeys(str(v).strip() for v in ctx.get("vocabulary") or [])
-            if len(t) > 1 and normalise_text(t).casefold() not in keys and not text_has_term(source, t) and _names_skill(rest, t)
-        ]
-        if named:
-            problems.append(f"Take out {', '.join(named[:5])}: name only the skills in the input.")
+        areas = {" ".join(str(a).split()).casefold(): str(a) for a in ctx.get("areas") or []}
+        terms = {str(t).strip().casefold(): str(t) for t in ctx.get("terms") or [] if str(t).strip()}
+        for f in self.fixes:
+            if areas:
+                if f.area.casefold() in areas:
+                    f.area = areas[f.area.casefold()]
+                else:
+                    problems.append(f"{f.area!r} isn't an area: use one of {', '.join(areas.values())}.")
+            if f.term is not None:
+                f.term = terms.get(f.term.casefold())
+        if any(_same_fix(a, b) for i, a in enumerate(self.fixes) for b in self.fixes[i + 1 :]):
+            problems.append("Give each fix once: no two fixes may make the same change.")
+        source = str(ctx.get("input") or "")
+        if source:
+            texts = [self.diagnosis, *(t for f in self.fixes for t in (f.reason, f.action))]
+            figures = list(dict.fromkeys(n for t in texts for n in new_figures(t, source)))
+            if figures:
+                problems.append(f"Take out {', '.join(figures)}: use no number the input doesn't give.")
+            allowed = [str(t) for t in ctx.get("allowed") or [] if str(t).strip()]
+            vocabulary = list(dict.fromkeys(str(v).strip() for v in ctx.get("vocabulary") or []))
+            named = list(dict.fromkeys(n for t in texts for n in _skills_named(t, source, allowed, vocabulary)))
+            if named:
+                problems.append(f"Take out {', '.join(named[:5])}: name only the skills in the input.")
         if problems:
             raise fail("review", " ".join(problems))
         return self

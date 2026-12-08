@@ -105,7 +105,7 @@ export function HaveSkillDialog({
       <Label htmlFor={`${id}-line`}>Suggested line</Label>
       <Textarea id={`${id}-line`} value={view.line} onChange={(e) => onChange({ ...view, line: e.target.value })} aria-describedby={`${id}-help`} />
       <Help id={`${id}-help`}>
-        Written by {view.model}. Edit it until it says what you really did.{" "}
+        Edit it until it says what you really did.{" "}
         {saveHelp ? saveHelp(term) : `Save adds ${term} to your skills and this line to the role below.`}
       </Help>
       <Label htmlFor={`${id}-role`} className="mt-4">

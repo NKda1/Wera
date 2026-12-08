@@ -121,7 +121,7 @@ describe("StartCard", () => {
   it("a chip's add saves the skill through the shared hook, with the toast it always had", async () => {
     const cv = { version: 2, skills: [{ name: "Python" }], experience: [] } as unknown as MasterCV;
     const deps = { getCv: vi.fn(async () => cv), putCv: vi.fn(async (_: MasterCV) => ({})) };
-    expect(addedMessage(await addToCv(deps, ["Excel"]))).toBe("Added Excel to your skills. Re-scoring your shortlist…");
+    expect(addedMessage(await addToCv(deps, ["Excel"]))).toBe("Added Excel to your skills. Re-scoring your jobs against it…");
     expect(deps.putCv.mock.calls[0][0].skills).toEqual([{ name: "Python" }, { name: "Excel" }]);
     expect(addedMessage(await addToCv(deps, ["python"]))).toBe("python is in your skills already.");
     expect(deps.putCv).toHaveBeenCalledTimes(1);

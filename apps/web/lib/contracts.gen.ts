@@ -64,6 +64,7 @@ export type PostedPrecision = "exact" | "approximate" | "unknown";
 export type Recency = "24h" | "7d" | "21d";
 export type SecretStatus = "set" | "missing" | "invalid";
 export type SuggestionKind = "exclude_term" | "remove_title" | "add_title" | "add_location";
+export type UpgradeKind = "new_role" | "add_to_role" | "new_project" | "add_to_project";
 
 /**
  * A line that states a number, with the numbers isolated from it.
@@ -795,28 +796,46 @@ export interface Summary {
   text: string;
 }
 /**
- * Luna's 2–3 sentence read of the numbers (`cv.review`), kept per CV and strength version.
+ * Luna's read of the numbers (`cv.review`), kept per CV and strength version.
+ *
+ * 6 Dec (M25): a one-sentence `diagnosis` and up to three `fixes`, each tied to a counted reason.
+ * `text` is the two joined, for readers of the 4 Dec shape and for reviews kept from before.
  */
 export interface CvReview {
   createdAt: string;
+  diagnosis?: string;
+  fixes: ReviewFix[];
   model: string;
   text: string;
   version: string;
+}
+/**
+ * 6 Dec (M25): one thing to change on the CV, tied to a reason WERA counted.
+ */
+export interface ReviewFix {
+  action: string;
+  area: string;
+  reason: string;
+  term?: string;
 }
 /**
  * `GET /cv/strength`. `jobs` 0 means no scored jobs in the window yet: nothing to review.
  */
 export interface CvStrength {
   cvVersion: number;
+  fromPrevious: boolean;
   gaps: StrengthGap[];
   jobs: number;
   parts: StrengthPart[];
   previousCvVersion?: number;
   previousScore?: number;
+  reasons: StrengthReason[];
+  rescoring: boolean;
   review?: CvReview;
   reviewStale: boolean;
   score?: number;
   searches: StrengthSearch[];
+  staleJobs: number;
   strongAt: number;
   strongShare?: number;
   version: string;
@@ -827,6 +846,9 @@ export interface CvStrength {
  */
 export interface StrengthGap {
   jobs: number;
+  line?: string;
+  requiredShare?: number;
+  share?: number;
   status: "quick_win" | "missing";
   term: string;
 }
@@ -838,6 +860,15 @@ export interface StrengthPart {
   part: "core" | "adjacent" | "experience" | "eligibility";
   score: number;
   weakest: boolean;
+}
+/**
+ * 6 Dec (M25): a reason counted in code over the window's jobs, e.g. "3+ years of experience"
+ * asked by 41 of 179. Only reasons that apply to at least a tenth of the jobs are kept.
+ */
+export interface StrengthReason {
+  jobs: number;
+  kind: "years" | "right_to_work" | "vetting" | "seniority" | "degree" | "rough";
+  label: string;
 }
 /**
  * One search title's jobs: how the CV does on what that search finds.
@@ -1719,6 +1750,21 @@ export interface TestResult {
   code?: string;
   message: string;
   ok: boolean;
+}
+/**
+ * The bullets and skills Luna wrote from the paragraph. `role_id` is the role they go under
+ * (absent for a new entry: the web gives it an id when it is staged).
+ */
+export interface UpgradeProposal {
+  bullets: string[];
+  kind: UpgradeKind;
+  model: string;
+  roleId?: string;
+  skills: UpgradeSkill[];
+}
+export interface UpgradeSkill {
+  group?: string;
+  name: string;
 }
 /**
  * The Upskills page's AI summary (3 Dec): the easiest wins to add to the master CV and how far

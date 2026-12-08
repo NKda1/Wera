@@ -20,6 +20,7 @@ import logfire
 from sqlalchemy.orm import Session
 
 from ..clock import iso
+from ..config import wera
 from ..db.models import FitReportRow
 from ..db.session import owned, transaction
 from ..domain.degrees import looks_like_degree
@@ -81,19 +82,53 @@ def scoring_fingerprint(cv: MasterCV) -> str:
     return hashlib.sha256(f"{RUBRIC}\n{cv_text(cv, home=False)}".encode()).hexdigest()[:32]
 
 
+def scored_for_cv(row_hash: str | None, row_version: int | None, *, cv_hash: str | None, cv_version: int) -> bool:
+    """Whether a fit report was judged against this CV: by the scoring fingerprint when both sides
+    have one, else by the CV version (18 Nov). The CV half of `cached_evidence`'s key, named on its
+    own (6 Dec, M22) so CV strength counts exactly the scores a re-score would keep."""
+    if cv_hash is not None and row_hash is not None:
+        return row_hash == cv_hash
+    return row_version == cv_version
+
+
+# The tasks that score a job, one call per job: what the day's scoring limit counts (MATCH-05).
+SCORE_TASKS = ("fit.score", "fit.rough")
+
+
+def judge_for(session: Session, job: Job, scoring_model: str) -> tuple[str, str]:
+    """The task and the model that score this job (7 Dec, M29).
+
+    A rough-only job (MATCH-04: a job API's summary, or nothing) goes to `fit.rough` on the fast
+    tier: its total is capped at `ROUGH_CAP` whatever it scores, and it was 24% of the jobs scored.
+    Everything else is `fit.score` on the scoring tier, as before.
+    """
+    if rough_only(job):
+        from ..db import state
+
+        return "fit.rough", state.settings_data(session)["models"]["fast"]
+    return "fit.score", scoring_model
+
+
+def current_model(session: Session, job: Job, row_model: str | None, scoring_model: str) -> bool:
+    """Whether a stored score's model is one today's routing would use for this job (7 Dec, M29).
+
+    The scoring model always counts — a rough job scored on it before `fit.rough` existed is no
+    less right for it. The fast model counts for a rough job, which `judge_for` sends there.
+    """
+    return row_model == scoring_model or row_model == judge_for(session, job, scoring_model)[1]
+
+
 def cached_evidence(session: Session, job: Job, *, cv_version: int, model: str, cv_hash: str | None = None) -> FitEvidence | None:
     """A score already paid for, if it is still the right score (COST-04, SCH-02).
 
     Judged by the CV's scoring fingerprint when both the score and the caller have one, else by
-    the CV version — the rule for scores written before fingerprints existed (18 Nov).
+    the CV version — the rule for scores written before fingerprints existed (18 Nov). `model` is
+    the scoring tier's; a rough job's score from the fast tier counts too (`current_model`).
     """
     row = owned(session, FitReportRow, job.id)
-    if row is None or row.model != model:
+    if row is None or not current_model(session, job, row.model, model):
         return None
-    if cv_hash is not None and row.cv_hash is not None:
-        if row.cv_hash != cv_hash:
-            return None
-    elif row.cv_version != cv_version:
+    if not scored_for_cv(row.cv_hash, row.cv_version, cv_hash=cv_hash, cv_version=cv_version):
         return None
     if (row.job_hash or "") != job_hash(job) or not current_rubric(row.evidence):
         return None
@@ -149,10 +184,15 @@ def save_evidence(
     session.flush()
 
 
-def _job_block(job: Job) -> str:
-    """The job as the model sees it: WERA's own facts, then the ad itself as data (§9.3)."""
+def _job_block(job: Job, *, limit: int | None = None) -> str:
+    """The job as the model sees it: WERA's own facts, then the ad itself as data (§9.3).
+
+    `limit` cuts the ad to its first characters, as the writing prompts do (`tailor`): the job is
+    the first part, the tail is benefits and legal. The score passes it; `keywords.extract` reads
+    the whole ad, because every term it returns is checked against the whole post."""
     header = f"Job: {job.title} at {job.company} ({job.location.raw}); remote mode: {job.remote or 'not stated'}"
-    return f"{header}\n{untrusted('job post', job.description_md or '(no description available)')}"
+    description = (job.description_md or "")[:limit] if limit else job.description_md
+    return f"{header}\n{untrusted('job post', description or '(no description available)')}"
 
 
 class PostAsks(NamedTuple):
@@ -238,20 +278,24 @@ def refresh_keywords(session: Session, job: Job, cv: MasterCV) -> bool:
 
 
 def score(session: Session, job: Job, cv: MasterCV, *, model: str) -> FitEvidence:
-    """One job, judged by the scoring tier. The total is not asked for and not accepted.
+    """One job, judged by the scoring tier — or the fast tier, for a rough-only job (`judge_for`).
+    The total is not asked for and not accepted.
 
     What the post asks for (`keywords_for`) is read beside the score when a call slot is free
     (`CALL_SLOTS`, 3 Dec). Either way each call checks the weekly budget before it is sent and
     records its own `llm_calls` row, and a failure of either fails the job as it did in series —
     the score's first, as the score was asked first."""
+    task, model = judge_for(session, job, model)
     asks = known_keywords(session, job)
     beside = _keywords_beside(session, job, cv) if asks is None and job.description_md else None
     try:
         verdict = structured(
             session,
-            "fit.score",
+            task,
             FitScoreOutput,
-            {"cv": cv_text(cv, home=False), "job": _job_block(job)},
+            # 7 Dec (M29): the ad to `job_description_limit`, as the writing prompts have it — the
+            # longest scored ads ran to 18,800 characters, a tenth of them past 7,700.
+            {"cv": cv_text(cv, home=False), "job": _job_block(job, limit=wera().job_description_limit)},
             context={"cv": cv},
         )
     except BaseException:

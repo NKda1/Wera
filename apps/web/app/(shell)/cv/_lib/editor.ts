@@ -5,7 +5,8 @@
 import { OTHER_SKILLS } from "@/lib/skillGroups";
 import type { Contact, CvInsights, CvIssue, CvLineCheck, CvSkillSuggestion, KeywordCategory, MasterCV, Skill } from "@/lib/types";
 
-export type SectionId = "contact" | "summary" | "experience" | "projects" | "education" | "skills" | "import";
+// 7 Dec (M26): "import" is gone — Import and Export are the page header's actions now.
+export type SectionId = "contact" | "summary" | "experience" | "projects" | "education" | "skills";
 
 export const SECTIONS: { id: SectionId; label: string }[] = [
   { id: "contact", label: "Contact" },
@@ -14,7 +15,6 @@ export const SECTIONS: { id: SectionId; label: string }[] = [
   { id: "projects", label: "Projects" },
   { id: "education", label: "Education" },
   { id: "skills", label: "Skills" },
-  { id: "import", label: "Import" },
 ];
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -48,8 +48,6 @@ export function digest(id: SectionId, cv: MasterCV, contact: Contact): string {
         : `${plural(cv.education.length, "entry", "entries")} · ${cv.education[0].degree || cv.education[0].institution}`;
     case "skills":
       return `${plural(cv.skills.filter((s) => s.name.trim()).length, "skill")} · ${plural(cv.languages.length, "language")}`;
-    case "import":
-      return `Version ${cv.version} · import a new CV or export this one`;
   }
 }
 
@@ -66,8 +64,6 @@ function slice(id: SectionId, cv: MasterCV, contact: Contact): unknown {
       return cv[id];
     case "skills":
       return [cv.skills, cv.languages];
-    case "import":
-      return null;
   }
 }
 
@@ -81,7 +77,7 @@ export function sectionOf(path: string): SectionId {
   const head = path.split(".")[0];
   if (head === "person") return "contact";
   if (head === "languages") return "skills";
-  return (SECTIONS.find((s) => s.id === head)?.id ?? "import") as SectionId;
+  return SECTIONS.find((s) => s.id === head)?.id ?? "contact";
 }
 
 /** The input a field path names: every validated field's id is `f-` and its path, dashed. */

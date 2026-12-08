@@ -318,6 +318,6 @@ def for_store(s: Any) -> CvInsights:
         report=report,
         implied=implied,
         ats_scores=ats_scores(s.s),
-        rescore_jobs=s.review_scored(),
+        rescore_jobs=s.rescored_on_save(),
         score_allowance=s.score_allowance(),
     )

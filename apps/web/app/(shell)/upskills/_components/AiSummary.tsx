@@ -272,7 +272,7 @@ function SummaryBody({ summary, now, dim, actions }: { summary: UpskillsAiSummar
           <span />
         )}
         <p className="text-[12px] text-ink-2">
-          Written by {summary.model} · {formatAgo(summary.createdAt, now)}
+          Written {formatAgo(summary.createdAt, now)}
         </p>
       </div>
     </div>

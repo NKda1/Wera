@@ -37,15 +37,43 @@ class StrengthGap(Model):
     term: str
     jobs: int
     status: Literal["quick_win", "missing"]  # on the CV but not listed, or not on it at all
+    # 6 Dec (M25): for the review's prompt — of the scored jobs, the share asking; of those asking,
+    # the share that require it (a gap only); and a quick win's CV line that already shows it.
+    share: Opt[float] = None
+    required_share: Opt[float] = None
+    line: Opt[str] = None
+
+
+class ReviewFix(Model):
+    """6 Dec (M25): one thing to change on the CV, tied to a reason WERA counted."""
+
+    area: str  # a part label ("Eligibility"), "Search: <title>" or "Skills"
+    reason: str  # what WERA counted, with its number
+    action: str  # the edit to make on the CV
+    term: Opt[str] = None  # a gap term the fix names, so the card can offer Add / "I have this"
+
+
+class StrengthReason(Model):
+    """6 Dec (M25): a reason counted in code over the window's jobs, e.g. "3+ years of experience"
+    asked by 41 of 179. Only reasons that apply to at least a tenth of the jobs are kept."""
+
+    kind: Literal["years", "right_to_work", "vetting", "seniority", "degree", "rough"]
+    label: str
+    jobs: int
 
 
 class CvReview(Model):
-    """Luna's 2–3 sentence read of the numbers (`cv.review`), kept per CV and strength version."""
+    """Luna's read of the numbers (`cv.review`), kept per CV and strength version.
+
+    6 Dec (M25): a one-sentence `diagnosis` and up to three `fixes`, each tied to a counted reason.
+    `text` is the two joined, for readers of the 4 Dec shape and for reviews kept from before."""
 
     text: str
     version: str
     model: str
     created_at: str
+    diagnosis: Opt[str] = None
+    fixes: list[ReviewFix] = []
 
 
 class CvStrength(Model):
@@ -66,3 +94,10 @@ class CvStrength(Model):
     previous_cv_version: Opt[int] = None
     review: Opt[CvReview] = None
     review_stale: bool = False  # a review exists, written for an older version
+    # 6 Dec (M22): scored jobs whose report was written against an older CV and not yet re-scored.
+    # They no longer count towards the score unless no job has a current report yet (`from_previous`).
+    stale_jobs: int = 0
+    from_previous: bool = False
+    rescoring: bool = False  # a re-score run is going: the card polls until it ends
+    # 6 Dec (M25): the reasons WERA counted for the review, shown with it.
+    reasons: list[StrengthReason] = []

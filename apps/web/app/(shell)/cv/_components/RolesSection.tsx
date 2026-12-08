@@ -2,30 +2,18 @@ import type { CvInsights, CvLineCheck, MasterCV, Role } from "@/lib/types";
 import { Chip } from "@/lib/ui/Chip";
 import { ChipInput } from "@/lib/ui/ChipInput";
 import { Checkbox, FieldError, Input, Label, Textarea } from "@/lib/ui/Field";
+import { nextBulletId, nextRoleId, type RoleKind } from "@/lib/cvUpgrade";
 import { fieldId, savedText } from "../_lib/editor";
 import { AddButton, DateField, IconButton } from "./fields";
 import { LineChecks } from "./LineChecks";
 
-export type Kind = "experience" | "projects";
+export type Kind = RoleKind;
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-/** CV-04: ids are assigned once and never change when text is edited. */
-export function nextBulletId(role: Role): string {
-  const max = role.bullets.reduce((m, b) => {
-    const n = Number(b.id.slice(role.id.length + 1));
-    return b.id.startsWith(`${role.id}-`) && Number.isFinite(n) ? Math.max(m, n) : m;
-  }, 0);
-  return `${role.id}-${pad(max + 1)}`;
-}
-
-export function nextRoleId(cv: MasterCV, kind: Kind): string {
-  const prefix = kind === "experience" ? "exp" : "prj";
-  const taken = new Set([...cv.experience, ...cv.projects].map((r) => r.id));
-  let n = (kind === "experience" ? cv.experience : cv.projects).length + 1;
-  while (taken.has(`${prefix}-${n}`)) n++;
-  return `${prefix}-${n}`;
-}
+// 7 Dec (M26): the id helpers live in `lib/cvUpgrade` now, so "Upgrade your CV" gives ids the same
+// way without a lib importing this component; re-exported for the callers that import them here.
+export { nextBulletId, nextRoleId };
 
 /** The roles or projects, each line with its checks under it (CV-11). */
 export function RolesSection({

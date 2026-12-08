@@ -17,6 +17,7 @@ to wait for a model call they no longer want.
 
 import contextvars
 import functools
+import sys
 import threading
 import time
 from collections import Counter
@@ -892,7 +893,8 @@ def judge(
             # more correct: `upsert_jobs` has already written this run's finds, so these rows *are*
             # the merged jobs, and asking with `cached_evidence`'s own predicate means a re-sighting
             # whose score is still valid can't take a slot under the day's cap from one that has none.
-            # `scope="review"` (18 Nov): after a CV edit, the jobs the person is acting on go first.
+            # `scope="review"` (18 Nov): the jobs the person is acting on. `scope="cv"` (6 Dec): a CV
+            # save's — the review list, then the board and the fit-hidden jobs, best previous score first.
             step = time.monotonic()
             scoreable = store.jobs_needing_score(cv_version=cv.version, model=model, scope=scope)
             if only_these:
@@ -1124,7 +1126,11 @@ def rescore(run_id: str, channel: str = "rescore", scope: str = "board") -> dict
         return find_more(run_id)
 
     try:
-        judged = judge([], now=now, run_ids=run_ids, progress_from=0.0, scope=scope)
+        # 6 Dec (M22): a CV save's pass (scope `"cv"`) re-scores every job it lists, not one batch:
+        # the day's allowance (MATCH-05) and the week's budget (COST-01) are what stop it, as the
+        # user asked. `judge` still takes the allowance off whatever limit it is given.
+        limit = sys.maxsize if scope == "cv" else None
+        judged = judge([], now=now, run_ids=run_ids, progress_from=0.0, scope=scope, limit=limit)
     except Cancelled:
         logfire.info("{channel} cancelled", channel=channel)
         return summary

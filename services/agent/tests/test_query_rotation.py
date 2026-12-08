@@ -35,6 +35,9 @@ def profile(store, **over):
         "seniority": ["graduate", "junior"],
         "sites": [BOARD.domain],
         "exclude": ["Senior", "Lead"],
+        # 6 Dec (M22): a profile's own skills lead the CV's (`strategist._query_skills`); none here,
+        # so each test's `Stack` is what the phrasings pair with.
+        "skills": [],
     }
     return store.get_profile().model_copy(update=base | over)
 

@@ -20,7 +20,7 @@ export function Dialog({
   description?: ReactNode;
   children?: ReactNode;
   footer?: ReactNode;
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md" | "lg" | "xl";
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -46,11 +46,13 @@ export function Dialog({
       }}
       className={cn(
         "m-auto max-h-[calc(100dvh-32px)] w-[calc(100vw-32px)] overflow-hidden rounded-card border border-line bg-surface p-0 shadow-pop",
-        size === "sm" ? "max-w-md" : size === "md" ? "max-w-xl" : "max-w-3xl",
+        // 7 Dec (M26): `xl` for the CV preview — wide, and tall from the start, so the pages don't
+        // jump the dialog's height as they render.
+        size === "sm" ? "max-w-md" : size === "md" ? "max-w-xl" : size === "lg" ? "max-w-3xl" : "h-[calc(100dvh-32px)] max-w-5xl",
       )}
     >
       {open ? (
-        <div className="flex max-h-[calc(100dvh-34px)] flex-col">
+        <div className={cn("flex max-h-[calc(100dvh-34px)] flex-col", size === "xl" && "h-full")}>
           <div className="flex items-start justify-between gap-4 border-b border-line px-4 pt-5 pb-4 sm:px-6">
             <div>
               <h2 id={titleId} className="text-h2">
@@ -67,7 +69,7 @@ export function Dialog({
               <X className="size-5" />
             </button>
           </div>
-          <div className="overflow-y-auto px-4 py-5 sm:px-6">{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">{children}</div>
           {/* On a phone the footer is a column: its note on top, then each button full width, the
               primary (written last) first — side by side they wrapped into a ragged right-aligned
               pile, and a long label was cut off by the dialog's edge. */}

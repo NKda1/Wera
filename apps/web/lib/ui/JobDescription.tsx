@@ -117,7 +117,7 @@ export function JobSummaryView({ summary }: { summary: JobSummary }) {
         ))}
       </div>
       <p className="mt-3 text-small text-ink-2">
-        Written by <span className="font-mono">{summary.model}</span> from the post, and checked against it: anything the post doesn&apos;t say was left out.
+        Summarised from the post, and checked against it: anything the post doesn&apos;t say was left out.
       </p>
     </div>
   );
