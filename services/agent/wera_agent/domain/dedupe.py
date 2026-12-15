@@ -375,16 +375,22 @@ def collapse(jobs: list[Job]) -> list[Job]:
     """Folds a batch down to one job per posting, keeping the order they arrived in."""
     out: list[Job] = []
     by_key: dict[str, Job] = {}
+    # 8 Dec (M31): a near duplicate shares its employer and city (`is_near_duplicate` checks those
+    # first), so each job is compared only with the kept jobs in its own bucket, still in the order
+    # they arrived. It was compared with every kept job: 62 s of a watchlist pass of ~3,000 postings.
+    buckets: dict[tuple[str, str], list[Job]] = {}
     for job in jobs:
         key = key_for(job)
         if key in by_key:
             merge_sources(by_key[key], job)
             continue
-        near = next((k for k in out if is_near_duplicate(k, job)), None)
+        bucket = buckets.setdefault((employer_key(job.company, job.title), (job.location.city or "").lower()), [])
+        near = next((k for k in bucket if is_near_duplicate(k, job)), None)
         if near is not None:
             merge_sources(near, job)
             continue
         by_key[key] = job
         job.dedupe_key = key
         out.append(job)
+        bucket.append(job)
     return out

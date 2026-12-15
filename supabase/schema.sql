@@ -28,9 +28,17 @@ CREATE TABLE IF NOT EXISTS companies (
 	last_status VARCHAR(32),
 	last_job_count INTEGER,
 	consecutive_failures INTEGER NOT NULL,
+	next_due_at VARCHAR(32),
+	lease_until VARCHAR(32),
+	etag VARCHAR(256),
+	last_modified VARCHAR(64),
+	body_hash VARCHAR(32),
+	change_rate FLOAT,
+	last_changed_at VARCHAR(32),
 	PRIMARY KEY (vendor, token)
 );
 CREATE INDEX IF NOT EXISTS ix_companies_industry_code ON companies (industry_code);
+CREATE INDEX IF NOT EXISTS ix_companies_next_due_at ON companies (next_due_at);
 
 CREATE TABLE IF NOT EXISTS contact (
 	user_id VARCHAR(64) NOT NULL,
@@ -136,10 +144,12 @@ CREATE TABLE IF NOT EXISTS jobs (
 	snoozed_until VARCHAR(32),
 	data JSONB NOT NULL,
 	questions JSONB NOT NULL,
+	posting_id INTEGER,
 	PRIMARY KEY (user_id, id),
 	UNIQUE (user_id, dedupe_key)
 );
 CREATE INDEX IF NOT EXISTS ix_jobs_hidden_near ON jobs (user_id, first_seen) WHERE status = 'hidden' AND coalesce(data ->> 'hiddenReason', '') LIKE '%Close to your titles, but not one of them%';
+CREATE INDEX IF NOT EXISTS ix_jobs_posting_id ON jobs (posting_id);
 CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs (status);
 CREATE INDEX IF NOT EXISTS ix_jobs_user_status_seen ON jobs (user_id, status, first_seen);
 
@@ -189,6 +199,52 @@ CREATE TABLE IF NOT EXISTS master_letter (
 	saved_at VARCHAR(32) NOT NULL,
 	PRIMARY KEY (user_id)
 );
+
+CREATE TABLE IF NOT EXISTS match_queue (
+	account VARCHAR(64) NOT NULL,
+	due_at VARCHAR(32) NOT NULL,
+	lease_until VARCHAR(32),
+	attempts INTEGER NOT NULL,
+	last_error VARCHAR(300),
+	scheduled BOOLEAN NOT NULL,
+	watermark_at VARCHAR(32),
+	watermark_id INTEGER,
+	matched_at VARCHAR(32),
+	PRIMARY KEY (account)
+);
+CREATE INDEX IF NOT EXISTS ix_match_queue_due_at ON match_queue (due_at);
+
+CREATE TABLE IF NOT EXISTS postings (
+	id SERIAL NOT NULL,
+	key VARCHAR(512) NOT NULL,
+	source_kind VARCHAR(8) NOT NULL,
+	vendor VARCHAR(32) NOT NULL,
+	board_token VARCHAR(128),
+	external_id VARCHAR(256),
+	title TEXT NOT NULL,
+	title_norm TEXT NOT NULL,
+	company TEXT NOT NULL,
+	country VARCHAR(2),
+	city TEXT,
+	remote VARCHAR(8),
+	posted_at VARCHAR(32),
+	closes_at VARCHAR(32),
+	first_seen VARCHAR(32) NOT NULL,
+	changed_at VARCHAR(32) NOT NULL,
+	closed_at VARCHAR(32),
+	content_hash VARCHAR(32) NOT NULL,
+	description TEXT,
+	data JSONB NOT NULL,
+	title_vec BYTEA,
+	text_vec BYTEA,
+	embed_model VARCHAR(128),
+	PRIMARY KEY (id),
+	CONSTRAINT uq_postings_key UNIQUE (key)
+);
+CREATE INDEX IF NOT EXISTS ix_postings_board ON postings (vendor, board_token);
+CREATE INDEX IF NOT EXISTS ix_postings_changed ON postings (changed_at, id);
+CREATE INDEX IF NOT EXISTS ix_postings_open_country ON postings (country, changed_at) WHERE closed_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_postings_unembedded ON postings (id) WHERE text_vec IS NULL AND closed_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS provider_calls_daily (
 	id SERIAL NOT NULL,
@@ -343,6 +399,8 @@ alter table kv enable row level security;
 alter table llm_calls enable row level security;
 alter table master_cv enable row level security;
 alter table master_letter enable row level security;
+alter table match_queue enable row level security;
+alter table postings enable row level security;
 alter table provider_calls_daily enable row level security;
 alter table search_profile enable row level security;
 alter table settings enable row level security;

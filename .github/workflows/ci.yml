@@ -78,6 +78,8 @@ jobs:
         run: uv run wera schemas --check
       - name: Committed Postgres schema matches the models
         run: uv run wera supabase --check
+      - name: Generated wiki pages match the parser and config (M39)
+        run: uv run wera docs generate --check
       # The golden set on the demo responders: no network, no key, no cost. It cannot say
       # whether a model agrees with anyone — only a live run does that, before a model swap —
       # but it proves all twenty ads still load, score and validate through the real scoring
@@ -92,9 +94,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # SQLite is WERA's default and is what every other job uses, because it needs nothing
-  # installed. Postgres is what a real install runs on (ARCHITECTURE §4), and one schema serves
-  # both (db/models.py). This job is what makes that claim true rather than hopeful: the
+  # The other jobs run the suite on SQLite, because it needs nothing installed; SQLite exists
+  # only for the unit tests. Postgres is what every install runs on (SPEC 1.5, 3.44), and one
+  # schema serves both (db/models.py). This job is what makes that claim true rather than hopeful: the
   # migrations are applied to an empty Postgres database and the whole suite is re-run against
   # it. pgvector's image is used because Phase 3's vector pre-filter will need the extension,
   # and finding out then that the image doesn't work is worse than finding out now.

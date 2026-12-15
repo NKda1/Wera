@@ -263,7 +263,7 @@ def scrape_card(
         outcome.capped = outcome.capped or "pages"
         outcome.last_how = "capped"
         return None
-    if outcome.credits_used >= caps.max_credits:
+    if outcome.credits_used >= caps.max_credits or not platform_allows(JSON_SCRAPE_CREDITS):
         outcome.capped = outcome.capped or "credits"
         outcome.last_how = "capped"
         return None
@@ -308,6 +308,22 @@ def scrape_card(
 LINKS_SCRAPE_CREDITS = 1
 
 
+def platform_allows(credits: int) -> bool:
+    """Whether the platform's Firecrawl day has room for `credits`, counting them when it has
+    (8 Dec, M31). Every run's own cap (`max_credits_per_run`) and each account's week stay as they
+    were; this is the one meter that sees every account, so ten accounts searching at once can't
+    empty the plan between them. `guard.daily.firecrawl` sets the day; unset, or with no Redis to
+    ask, the credits are counted and allowed."""
+    from .provider_guard import Guard
+    from .targets import connect
+
+    try:
+        redis = connect()
+    except Exception:  # noqa: BLE001 — without Redis there is no platform meter, as before
+        return True
+    return Guard(redis, "firecrawl").take(credits) == "ok"
+
+
 @dataclass
 class Rendered:
     """A page as Firecrawl's browser drew it: its HTML (for the link text) and its links.
@@ -335,7 +351,7 @@ def render_links(url: str, outcome: SearchOutcome, caps: SearchCaps, *, lock: An
     if is_denied(url):
         return Rendered("", [], failed=True)
     with lock or nullcontext():
-        if outcome.credits_used + LINKS_SCRAPE_CREDITS > caps.max_credits:
+        if outcome.credits_used + LINKS_SCRAPE_CREDITS > caps.max_credits or not platform_allows(LINKS_SCRAPE_CREDITS):
             return None
         outcome.credits_used += LINKS_SCRAPE_CREDITS
     client = _client()
@@ -417,7 +433,7 @@ class FirecrawlSearch:
         if self.sent >= self.max_queries:
             self.stopped = "cap"
             return None
-        if self.spend.credits_used + SEARCH_CREDITS > self.caps.max_credits:
+        if self.spend.credits_used + SEARCH_CREDITS > self.caps.max_credits or not platform_allows(SEARCH_CREDITS):
             self.stopped = "credits"
             return None
         self.sent += 1

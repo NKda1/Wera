@@ -1,9 +1,8 @@
-"""SRCH-31/32 (22 Nov): Arbeitnow, The Muse and Jooble.
+"""SRCH-31/32 (22 Nov): Arbeitnow and Jooble (The Muse was removed on 14 Dec).
 
 Their answers' shapes as their API pages and public examples give them, with made-up jobs; nothing
 here reaches the network. What matters: Arbeitnow has no search, so its feed is read through the
-guard's day-long cache and matched here; The Muse is asked by category, level and place, its
-optional key never part of a shared answer; Jooble's key is in its URL and never in Redis, and its
+guard's day-long cache and matched here; Jooble's key is in its URL and never in Redis, and its
 tracked link is never requested — its leads take the lookups each ticked country's floor first,
 and the rest are previews. None of them runs before the user has read its terms.
 """
@@ -23,7 +22,7 @@ from wera_agent.nodes import strategist
 from wera_agent.schemas.strategy import PlannedQuery
 from wera_agent.settings import get_settings
 from wera_agent.sources import feeds, harvest, normalise
-from wera_agent.sources.feeds import arbeitnow, jooble, themuse
+from wera_agent.sources.feeds import arbeitnow, jooble
 from wera_agent.sources.provider_guard import ANSWERS, Guard
 from wera_agent.sources.targets import Target, TargetQueue
 
@@ -43,10 +42,9 @@ def redis():
 
 @pytest.fixture
 def reviewed(monkeypatch):
-    """The three APIs' terms reviewed, as config/wera.yaml would say once the user has read them."""
+    """Both APIs' terms reviewed, as config/wera.yaml would say once the user has read them."""
     day = date(2026, 11, 22)
     monkeypatch.setitem(wera().feeds, "arbeitnow", FeedConfig(terms_reviewed_on=day, max_pages=10, max_leads=40))
-    monkeypatch.setitem(wera().feeds, "themuse", FeedConfig(terms_reviewed_on=day, max_searches=4))
     monkeypatch.setitem(wera().feeds, "jooble", FeedConfig(terms_reviewed_on=day, max_searches=12))
 
 
@@ -54,7 +52,6 @@ def reviewed(monkeypatch):
 def keys(outbound, monkeypatch):
     monkeypatch.setenv("JOOBLE_API_KEY", "test-jooble")
     monkeypatch.setenv("SERPER_API_KEY", "test-serper")
-    monkeypatch.delenv("THEMUSE_API_KEY", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -77,31 +74,32 @@ def planned(title: str, *gls: str) -> list[PlannedQuery]:
 
 
 class TestTheGate:
-    @pytest.mark.parametrize("feed_id", ["arbeitnow", "themuse", "jooble"])
+    @pytest.mark.parametrize("feed_id", ["arbeitnow", "jooble"])
     def test_not_asked_before_the_user_has_read_its_terms(self, keys, feed_id):
         assert wera().feeds[feed_id].terms_reviewed_on is None  # only the user sets it (SRCH-04)
-        country = "us" if feed_id == "themuse" else "de"
-        assert "terms" in feeds.skipped(feed_id, countries={country}, person=None)
+        assert "terms" in feeds.skipped(feed_id, countries={"de"}, person=None)
 
     def test_jooble_without_its_key_is_skipped_and_says_so(self, outbound, reviewed, monkeypatch):
         monkeypatch.delenv("JOOBLE_API_KEY", raising=False)
         get_settings.cache_clear()
         assert feeds.skipped("jooble", countries={"ch"}, person=None) == "JOOBLE_API_KEY not set in .env.local"
 
-    def test_arbeitnow_needs_no_key_and_the_muses_is_optional(self, keys, reviewed):
-        assert feeds.missing_key("arbeitnow") is None and feeds.missing_key("themuse") is None
+    def test_arbeitnow_needs_no_key(self, keys, reviewed):
+        assert feeds.missing_key("arbeitnow") is None
         assert feeds.skipped("arbeitnow", countries={"nl"}, person=None) is None
-        assert feeds.skipped("themuse", countries={"us"}, person=None) is None
+
+    def test_the_muse_is_gone(self):
+        """14 Dec: removed — Cloudflare's bot check refused every server call from 22 Nov on."""
+        assert "themuse" not in feeds.FEEDS
 
     def test_each_only_where_it_has_jobs(self, keys, reviewed):
         assert feeds.skipped("arbeitnow", countries={"us"}, person=None).startswith("it has no jobs in US")
-        assert feeds.skipped("themuse", countries={"gb"}, person=None).startswith("it has no jobs in GB")
         assert feeds.skipped("jooble", countries={"ch", "nl"}, person=None) is None
 
     def test_full_text_apis_come_first(self):
         kinds = [feed.full_text for feed in feeds.FEEDS.values()]
         assert kinds == sorted(kinds, reverse=True)
-        assert feeds.FEEDS["arbeitnow"].full_text and feeds.FEEDS["themuse"].full_text
+        assert feeds.FEEDS["arbeitnow"].full_text
         assert not feeds.FEEDS["jooble"].full_text
 
 
@@ -242,112 +240,6 @@ class TestArbeitnow:
         note = search_pipeline._feeds_note(asked)
         assert "(Himalayas 2, Arbeitnow 40 matched of 1,000 read)" in note
         assert "not asked: Jooble (JOOBLE_API_KEY not set in .env.local)" in note
-
-
-# -- The Muse --------------------------------------------------------------------------------------
-
-US_NYC = feeds.FeedQuery("Graduate Data Analyst", "Data Analyst", "graduate", "New York", "us")
-US_ALL = feeds.FeedQuery("Graduate Data Analyst", "Data Analyst", "graduate", None, "us")
-
-
-def muse(name: str, *, n: int = 0, where: tuple[str, ...] = ("New York, NY",)) -> dict:
-    return {
-        "id": 1000 + n,
-        "name": name,
-        "type": "external",
-        "publication_date": "2026-11-20T15:04:05Z",
-        "short_name": f"job-{n}",
-        "model_type": "jobs",
-        "contents": TEXT,
-        "locations": [{"name": w} for w in where],
-        "categories": [{"name": "Data and Analytics"}],
-        "levels": [{"name": "Entry Level", "short_name": "entry"}],
-        "tags": [],
-        "refs": {"landing_page": f"https://www.themuse.com/jobs/acme/job-{n}"},
-        "company": {"id": 7, "short_name": "acme", "name": "Acme Corp"},
-    }
-
-
-def muse_page(*items: dict, page: int = 1, count: int = 1) -> dict:
-    return {"page": page, "page_count": count, "items_per_page": 20, "took": 5, "timed_out": False, "total": len(items), "results": list(items)}  # fmt: skip
-
-
-class TestTheMuse:
-    @respx.mock
-    def test_asked_by_category_entry_level_and_the_city_as_the_muse_writes_it_two_pages(self, keys):
-        route = respx.get(themuse.SEARCH).mock(
-            side_effect=lambda r: httpx.Response(
-                200, json=muse_page(muse(f"Data Analyst {r.url.params['page']}"), page=int(r.url.params["page"]), count=5)
-            )  # fmt: skip
-        )
-        leads, how = themuse.search(US_NYC, Guard(None, "themuse"), interns=False, remote="any")
-        assert route.call_count == 2  # pages 1 and 2, never more
-        params = route.calls[0].request.url.params
-        assert params.get_list("category") == ["Data and Analytics", "Data Science"]
-        assert params.get_list("level") == ["Entry Level"]
-        assert (params["location"], params["page"]) == ("New York, NY", "1")
-        assert "api_key" not in params  # the key is optional
-        assert route.calls[1].request.url.params["page"] == "2"
-        assert (how, [lead.title for lead in leads]) == ("fetched", ["Data Analyst 1", "Data Analyst 2"])
-
-    @respx.mock
-    def test_one_page_when_there_is_only_one_and_internships_for_someone_who_wants_them(self, keys):
-        route = respx.get(themuse.SEARCH).mock(return_value=httpx.Response(200, json=muse_page(muse("Data Analyst"))))
-        themuse.search(US_ALL, Guard(None, "themuse"), interns=True, remote="any")
-        assert route.call_count == 1
-        params = route.calls.last.request.url.params
-        assert params.get_list("level") == ["Entry Level", "Internship"]
-        assert params["location"] == "Flexible / Remote"  # no city ticked: the whole country, remote
-
-    def test_where_it_is_asked(self):
-        assert themuse.location_for("San Francisco", remote="any") == "San Francisco, CA"
-        assert themuse.location_for("Boston, MA", remote="any") == "Boston, MA"
-        assert themuse.location_for("Springfield", remote="any") == "Flexible / Remote"
-        assert themuse.location_for(None, remote="no_remote") is None  # all of the US, no remote filter
-        assert themuse.categories_for("Financial Analyst") == ("Accounting and Finance",)
-        assert themuse.categories_for("Software Engineer")[0] == "Software Engineering"
-        assert themuse.categories_for("Barista") == ()
-
-    @respx.mock
-    def test_the_key_is_sent_when_set_and_never_part_of_the_shared_answer(self, keys, redis, monkeypatch):
-        route = respx.get(themuse.SEARCH).mock(return_value=httpx.Response(200, json=muse_page(muse("Data Analyst"))))
-        monkeypatch.setenv("THEMUSE_API_KEY", "muse-secret")
-        get_settings.cache_clear()
-        themuse.search(US_NYC, Guard(redis, "themuse"), interns=False, remote="any")
-        assert route.calls.last.request.url.params["api_key"] == "muse-secret"
-        monkeypatch.delenv("THEMUSE_API_KEY")
-        get_settings.cache_clear()
-        _leads, how = themuse.search(US_NYC, Guard(redis, "themuse"), interns=False, remote="any")
-        assert how == "cached" and route.call_count == 1  # the same question, whoever's key asked it
-
-        def stored(key):
-            # Each key read as what it is: a string, or a set (the fair-share counters are sets).
-            kind = redis.type(key)
-            if kind == "set":
-                return " ".join(redis.smembers(key))
-            return redis.get(key) or ""
-
-        assert not any("muse-secret" in stored(k) or "muse-secret" in k for k in redis.keys("*"))
-
-    def test_the_card(self):
-        card = themuse.card_of(muse("Junior Data Analyst", n=3, where=("New York, NY", "Flexible / Remote")))
-        assert (card["title"], card["company"]) == ("Junior Data Analyst", "Acme Corp")
-        assert card["url"] == "https://www.themuse.com/jobs/acme/job-3"
-        assert (card["postedAt"], card["locationRaw"]) == ("2026-11-20T15:04:05Z", "New York, NY; Flexible / Remote")
-        assert (card["remote"], card["country"]) == ("remote", "US")
-        assert "<" not in card["description"] and "- Build dashboards" in card["description"]
-        on_site = themuse.card_of(muse("Data Analyst", where=("Chicago, IL",)))
-        assert "remote" not in on_site and on_site["country"] == "US"
-
-    @respx.mock(assert_all_called=False)
-    def test_one_search_per_family_and_place_and_none_for_a_title_in_no_family(self, keys, reviewed, redis, store, respx_mock):  # fmt: skip
-        route = respx_mock.get(themuse.SEARCH).mock(return_value=httpx.Response(200, json=muse_page(muse("Junior Data Analyst"))))  # fmt: skip
-        profile = profile_of(store, titles=["Graduate Data Analyst", "Junior Data Analyst", "Barista"], countries=["US"], locations=["New York, US"])  # fmt: skip
-        plan = [*planned("Graduate Data Analyst", "us"), *planned("Junior Data Analyst", "us"), *planned("Barista", "us")]
-        found = strategist.discover_feeds(plan, profile, queue=TargetQueue(redis, "plan"), known_urls=set(), sites=[], now=NOW, redis=redis)  # fmt: skip
-        asked = {(c.request.url.params.get("location"), c.request.url.params["page"]) for c in route.calls}
-        assert asked == {("New York, NY", "1"), ("Flexible / Remote", "1")}  # Data Analyst once a place
-        assert found.by_feed["themuse"]["searches"] == 2
 
 
 # -- Jooble ----------------------------------------------------------------------------------------

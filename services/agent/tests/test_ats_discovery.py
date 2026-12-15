@@ -53,14 +53,29 @@ def row(vendor: str, token: str) -> CompanyRow | None:
         return found
 
 
+# 8 Dec (M31): a board's failures count once a day, so each failure here is a day after the last.
+_DAYS = [0]
+
+
+def _a_day_later():  # noqa: ANN202 — a context manager from `mock.patch.object`
+    from unittest import mock
+
+    from wera_agent.clock import now_ms
+
+    _DAYS[0] += 1
+    later = now_ms() + _DAYS[0] * 24 * 3600 * 1000
+    return mock.patch.object(watchlist, "now_ms", lambda: later)
+
+
 def fail(token: str, times: int = 1, vendor: str = "greenhouse") -> None:
     with transaction() as session:
         for _ in range(times):
-            watchlist.record_check(session, vendor, token, ok=False, job_count=None)
+            with _a_day_later():
+                watchlist.record_check(session, vendor, token, ok=False, job_count=None)
 
 
 def succeed(token: str, jobs: int = 1, vendor: str = "greenhouse") -> None:
-    with transaction() as session:
+    with transaction() as session, _a_day_later():
         watchlist.record_check(session, vendor, token, ok=True, job_count=jobs)
 
 
@@ -320,8 +335,12 @@ class TestAllNineVendors:
         assert set(hunt._TENANT_IN_HOST) == {
             "myworkdayjobs.com", "teamtailor.com", "recruitee.com", "personio.de", "personio.com", "bamboohr.com",
             "workable.com", "breezy.hr",
+            "pinpointhq.com",  # 8 Dec (M33)
         }  # fmt: skip
-        assert set(hunt._TENANT_IN_PATH) == {"smartrecruiters.com", "workable.com", "greenhouse.io", "lever.co", "ashbyhq.com"}
+        assert set(hunt._TENANT_IN_PATH) == {
+            "smartrecruiters.com", "workable.com", "greenhouse.io", "lever.co", "ashbyhq.com",
+            "gem.com", "polymer.co",  # 8 Dec (M33)
+        }  # fmt: skip
         assert hunt._NOT_A_TENANT is ats_tenants.NOT_A_TENANT
         assert ats_tenants.NOT_A_TENANT <= ats_tenants.RESERVED
 
@@ -339,7 +358,9 @@ class TestSearchingAllNineVendors:
         from wera_agent.sources import ats_feeds
 
         searched = {v for group in ats_discovery.VENDOR_GROUPS for v in group}
+        # 8 Dec (M33): every vendor WERA reads is searched for (14 Dec: the four removed ones have no reader).
         assert searched == set(ats_feeds.URLS) == set(ats_discovery.VENDOR_DOMAINS)
+        assert not {"workday", "rippling", "breezy", "manatal"} & searched
 
     def test_every_search_domain_reads_back_as_its_vendor(self):
         """A result on any searched domain parses to the vendor it was searched for."""
@@ -532,7 +553,7 @@ class TestTheSharedWatchlist:
         assert stored.name == "Monzo Bank"
         assert stored.discovered_on == date(2026, 1, 1)
 
-    def test_a_board_retires_only_after_three_failed_fetches_in_a_row(self, migrated):
+    def test_a_board_retires_only_after_failing_on_three_days_in_a_row(self, migrated):
         add_to_watchlist(company("closedco"))
         fail("closedco", times=2)
         with transaction() as session:

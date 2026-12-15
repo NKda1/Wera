@@ -32,10 +32,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import logfire
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from ..clock import iso
 from ..config import wera
+from ..db.light import light_field
 from ..db.models import JobRow, JobSignalRow
 from ..db.session import account_of, engine, transaction
 from ..domain.filters import NEAR_MISS
@@ -56,6 +57,9 @@ SAVED_WINDOW_DAYS = 60
 RANKED_CHARS = 500
 # The reasons a saved job was hidden for its title (`filters.hidden_reason`).
 TITLE_REASONS = ("Not one of your target titles", NEAR_MISS)
+# The most saved near misses a search ranks, newest first (9 Dec). A search reads
+# `near_miss_per_search` of them; ranking thousands to choose those few read every description.
+SAVED_LIMIT = 300
 
 
 @dataclass
@@ -128,10 +132,25 @@ def full_text(c: Candidate, redis: Any | None) -> str | None:
     return text if len(text) >= 200 else None
 
 
-def from_saved(session: Any, now: int, *, days: int = SAVED_WINDOW_DAYS) -> list[Candidate]:
-    """Saved jobs hidden for their title, first seen in the window, with something to read."""
+def from_saved(
+    session: Any, now: int, *, days: int = SAVED_WINDOW_DAYS, skip: set[str] | None = None, limit: int = SAVED_LIMIT
+) -> list[Candidate]:
+    """Saved jobs hidden for their title, first seen in the window, with something to read — the
+    newest `limit` of them not already read (`skip`, the keys in `job_signals`).
+
+    9 Dec: chosen first from the light fields (`db.light`), and only those rows read whole. This
+    read every hidden job in the window with its description, 19.8 s for ~11,000 rows on 10 Dec,
+    to choose a few a search."""
     since = iso(now - days * DAY_MS)
-    rows = session.scalars(select(JobRow).where(JobRow.status == "hidden", JobRow.first_seen >= since)).all()
+    reason = light_field(session, "hiddenReason")
+    light = session.execute(
+        select(JobRow.id, JobRow.dedupe_key, light_field(session, "applyUrl"))
+        .where(JobRow.status == "hidden", JobRow.first_seen >= since, or_(*(reason.like(f"{r}%") for r in TITLE_REASONS)))
+        .order_by(JobRow.first_seen.desc())
+    ).all()
+    done = skip or set()
+    wanted = [job_id for job_id, dedupe, url in light if key_for(url, dedupe) not in done][:limit]
+    rows = session.scalars(select(JobRow).where(JobRow.id.in_(wanted))).all() if wanted else []
     out: list[Candidate] = []
     for row in rows:
         reason = str((row.data or {}).get("hiddenReason") or "")
@@ -179,8 +198,8 @@ def capture(near: list["NearMiss"], *, cv: MasterCV, rank: "Ranker | None", now:
         return out
     started = time.monotonic()
     with transaction() as session:
-        candidates = [*from_leads(near), *from_saved(session, now)]
         stored = set(session.scalars(select(JobSignalRow.key)).all())
+        candidates = [*from_leads(near), *from_saved(session, now, skip=stored)]
     out.candidates = len(candidates)
     chosen, out.above_floor, out.already_read = choose(
         candidates, rank=rank, stored=stored, floor=cfg.near_miss_min_similarity, cap=cfg.near_miss_per_search

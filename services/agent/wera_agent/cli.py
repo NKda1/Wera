@@ -20,7 +20,8 @@ from .db.session import owned
 os.environ.setdefault("LOGFIRE_IGNORE_NO_CONFIG", "1")
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """Every `wera` command and its arguments. Also read by `wera docs generate` (CLI-reference.md)."""
     parser = argparse.ArgumentParser(prog="wera", description="WERA agent service")
     sub = parser.add_subparsers(dest="cmd", required=True)
     serve = sub.add_parser("serve", help="run the agent API (loopback only by default)")
@@ -58,6 +59,17 @@ def main(argv: list[str] | None = None) -> int:
         "--title", action="append", metavar="TITLE", help="search for this title; repeatable (default: your search profile's)"
     )
     disc.add_argument("--dry-run", action="store_true", help="show what would change without writing to the watchlist")
+    # 9 Dec (M36): discovery at scale, beside the title search above (which runs when no pass is named).
+    disc.add_argument(
+        "source",
+        nargs="?",
+        choices=("saved", "gaps", "commoncrawl"),
+        help="saved: boards named by every open job and corpus posting; gaps: Serper site: searches where demand "
+        "outruns the corpus; commoncrawl: boards Common Crawl's URL index names",
+    )
+    disc.add_argument("--vendor", action="append", metavar="VENDOR", help="commoncrawl: this vendor's patterns; repeatable")
+    disc.add_argument("--limit", type=int, default=None, metavar="N", help="saved, commoncrawl: confirm at most N boards")
+    disc.add_argument("--page", type=int, default=0, metavar="N", help="commoncrawl: start at this CDX page of each pattern")
     comp = sub.add_parser("companies", help="the shared company watchlist (ATS-05)")
     comp_sub = comp.add_subparsers(dest="companies_cmd", required=True)
     comp_imp = comp_sub.add_parser(
@@ -73,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
     comp_imp.add_argument("--no-git", action="store_true", help="don't read the git commit")
     comp_imp.add_argument("--scratch-url", metavar="URL", help="a scratch database a dump was restored into (never the live one)")
     comp_imp.add_argument("--sqlite", type=Path, metavar="PATH", help="an SQLite backup, copied before it is read")
+    comp_retag = comp_sub.add_parser("retag", help="set each board's role families and countries from its open postings (M36)")
+    comp_retag.add_argument("--dry-run", action="store_true", help="count what would change; write nothing")
     jobs = sub.add_parser("jobs", help="look after the saved jobs")
     jobs_sub = jobs.add_subparsers(dest="jobs_cmd", required=True)
     clear = jobs_sub.add_parser("clear", help="delete every job, application and pack (SRCH-27, testing only)")
@@ -101,6 +115,20 @@ def main(argv: list[str] | None = None) -> int:
     employers.add_argument("--apply", action="store_true", help="store them (default: only list what would change)")
     ats = jobs_sub.add_parser("ats", help="measure every drafted pack's ATS report again with today's matcher (no model calls)")
     ats.add_argument("--apply", action="store_true", help="store the new reports (default: only list the scores that move)")
+    # 13 Dec (M37): clean-up after the corpus.
+    prune = jobs_sub.add_parser(
+        "prune-hidden", help="delete old hidden rows nobody needs: not near misses, untouched, unscored (M37)"
+    )
+    prune.add_argument(
+        "--older-than", default="14d", metavar="Nd", help="saved and last seen before this many days ago (default 14d)"
+    )
+    prune_how = prune.add_mutually_exclusive_group()
+    prune_how.add_argument("--dry-run", action="store_true", help="only count them (the default)")
+    prune_how.add_argument("--apply", action="store_true", help="delete them")
+    prune.add_argument("--account", default=None, help="one account (default: every account)")
+    backfill = jobs_sub.add_parser("backfill-postings", help="set posting_id on saved jobs whose key is a corpus posting's (M37)")
+    backfill.add_argument("--dry-run", action="store_true", help="only count them")
+    backfill.add_argument("--account", default=None, help="one account (default: every account)")
     tg = sub.add_parser("targets", help="the Strategist's job discovery: Serper searches into the Redis queue (SRCH-20)")
     tg_sub = tg.add_subparsers(dest="targets_cmd", required=True)
     tg_disc = tg_sub.add_parser("discover", help="send the planned queries and queue the postings they find")
@@ -140,6 +168,43 @@ def main(argv: list[str] | None = None) -> int:
     gd_sub.add_parser("status", help="print them")
     gd_reset = gd_sub.add_parser("reset", help="close a provider's breaker before it closes itself")
     gd_reset.add_argument("provider")
+    # 8 Dec (M32): the shared postings crawler, shadow only.
+    crawler = sub.add_parser("crawler", help="run the shared postings crawler until stopped (M32; needs crawler.enabled)")
+    crawler.add_argument("--force", action="store_true", help="run even though crawler.enabled is false in config/wera.yaml")
+    crawl = sub.add_parser("crawl", help="the shared postings crawler, a step at a time (M32)")
+    crawl_sub = crawl.add_subparsers(dest="crawl_cmd", required=True)
+    crawl_once = crawl_sub.add_parser("once", help="one pass over the boards due now, then stop")
+    crawl_once.add_argument("--limit", type=int, default=None, metavar="N", help="at most N boards")
+    crawl_once.add_argument("--embed", action="store_true", help="then embed the postings still without vectors")
+    crawl_probe = crawl_sub.add_parser("probe", help="read one board once: status, size, ETag/Last-Modified, a 304")
+    crawl_probe.add_argument("board", metavar="VENDOR:TOKEN")
+    crawl_sub.add_parser("status", help="boards due and leased, postings open and closed, the last hour's requests per host")
+    # 9 Dec (M35): the job APIs harvested into the corpus, and the nightly pre-warm, now.
+    hv = sub.add_parser("harvest", help="harvest the job APIs into the postings corpus once, now (M35)")
+    hv.add_argument("--feed", choices=("himalayas", "arbeitnow", "reed", "usajobs"), help="this API only")
+    hv.add_argument("--dry-run", action="store_true", help="say what would be asked; ask nothing, write nothing")
+    pw = sub.add_parser("prewarm", help="ask the most-asked job-API questions across every profile once each, now (M35)")
+    pw.add_argument("--dry-run", action="store_true", help="list the asks it would make; send nothing")
+    # 9 Dec (M34): the watchlist matched against the corpus.
+    wk = sub.add_parser("worker", help="match the queued accounts against the postings corpus until stopped (M34)")
+    wk.add_argument("--once", action="store_true", help="the accounts due now, then stop")
+    wk.add_argument("--limit", type=int, default=None, metavar="N", help="with --once: at most N accounts")
+    mt = sub.add_parser("match", help="the watchlist matched against the postings corpus (M34)")
+    mt_sub = mt.add_subparsers(dest="match_cmd", required=True)
+    mt_cmp = mt_sub.add_parser("compare", help="the matcher's recall against the per-account watchlist, on today's data")
+    mt_cmp.add_argument("--account", default=None, help="the account (default: local)")
+    mt_mode = mt_sub.add_parser("mode", help="show an account's matcher mode, or set its own over matcher.mode")
+    mt_mode.add_argument("--account", default=None, help="the account (default: local)")
+    mt_mode.add_argument("mode", nargs="?", choices=("legacy", "shadow", "corpus", "default"), help="default: matcher.mode")
+    # 13 Dec (M35): an account's own corpus-first switch, over search.corpus_first.
+    mt_cf = mt_sub.add_parser(
+        "corpus-first", help="show whether an account's searches read the corpus first, or set its own switch"
+    )
+    mt_cf.add_argument("--account", default=None, help="the account (default: local)")
+    mt_cf.add_argument("switch", nargs="?", choices=("on", "off", "default"), help="default: search.corpus_first")
+    mt_q = mt_sub.add_parser("queue", help="queue an account's watchlist pass for `wera worker` now")
+    mt_q.add_argument("--account", default=None, help="the account (default: local)")
+    mt_sub.add_parser("status", help="accounts queued, due, leased and failing, and the last shadow comparison")
     ev = sub.add_parser("eval", help="score the golden set and report agreement with the hand scores")
     ev.add_argument("--model", help="model id to score with (default: the configured scoring tier)")
     ev.add_argument("--cv", type=Path, help="CV to score against, as YAML or JSON (default: the seeded demo CV)")
@@ -165,7 +230,18 @@ def main(argv: list[str] | None = None) -> int:
         # argparse runs help text through %-formatting, so a literal percent sign has to be doubled.
         help="exit non-zero unless every ad scored and agreement is at least 80%% (SPEC §12.2)",
     )
-    args = parser.parse_args(argv)
+    # 13 Dec (M39): the wiki's generated pages.
+    docs = sub.add_parser("docs", help="the wiki's generated pages: the CLI and config references (M39)")
+    docs_sub = docs.add_subparsers(dest="docs_cmd", required=True)
+    docs_gen = docs_sub.add_parser(
+        "generate", help="write docs/wiki/CLI-reference.md and Config-reference.md from the parser and WeraConfig"
+    )
+    docs_gen.add_argument("--check", action="store_true", help="fail if the committed pages are stale")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
 
     if args.cmd == "serve":
         return _serve(args.reload, args.workers)  # uvicorn builds the app, and `create_app` configures both
@@ -237,6 +313,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         for p in write():
             print(f"wrote {p}")
         return 0
+    if args.cmd == "docs":
+        from .docs_gen import generate
+
+        return generate(check=args.check)
     if args.cmd == "supabase":
         from .supabase_export import stale, write
 
@@ -249,8 +329,12 @@ def _dispatch(args: argparse.Namespace) -> int:
         print(f"wrote {write()}")
         return 0
     if args.cmd == "discover":
+        if args.source:
+            return _discover_at_scale(args)
         return _discover(args.title, args.dry_run)
     if args.cmd == "companies":
+        if args.companies_cmd == "retag":
+            return _companies_retag(args.dry_run)
         return _companies_import(args)
     if args.cmd == "targets":
         return _targets(
@@ -270,6 +354,18 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _packs_from_summary(find=args.find)
     if args.cmd == "providers":
         return _providers(args.providers_cmd, provider=getattr(args, "provider", None))
+    if args.cmd == "worker":
+        return _worker(once=args.once, limit=args.limit)
+    if args.cmd == "match":
+        return _match(args)
+    if args.cmd == "crawler":
+        return _crawler(force=args.force)
+    if args.cmd == "crawl":
+        return _crawl(args)
+    if args.cmd == "harvest":
+        return _harvest(args.feed, dry_run=args.dry_run)
+    if args.cmd == "prewarm":
+        return _prewarm(dry_run=args.dry_run)
     if args.cmd == "jobs":
         if args.jobs_cmd == "clear":
             return _clear_jobs(args.yes)
@@ -291,6 +387,10 @@ def _dispatch(args: argparse.Namespace) -> int:
             return _remeasure_ats(args.apply)
         if args.jobs_cmd == "fit-bar":
             return _fit_bar(args.apply)
+        if args.jobs_cmd == "prune-hidden":
+            return _prune_hidden(args.older_than, apply=args.apply, account=args.account)
+        if args.jobs_cmd == "backfill-postings":
+            return _backfill_postings(apply=not args.dry_run, account=args.account)
         return _refilter(args.apply) if args.jobs_cmd == "refilter" else _audit_listings(args.apply)
     if args.cmd == "eval":
         try:
@@ -545,6 +645,251 @@ def _providers(cmd: str, *, provider: str | None) -> int:
     return 0
 
 
+DEMO_CRAWL = "Demo mode makes no outbound requests, so the crawler doesn't run in it."
+
+
+def _crawler(*, force: bool) -> int:
+    """`wera crawler` (8 Dec, M32): the shared postings crawler until SIGINT or SIGTERM. Shadow only —
+    nothing user-facing reads the corpus until M34 — so it runs only when `crawler.enabled` says so, or
+    with `--force` (the container's `WERA_CRAWLER=1` passes it)."""
+    from .config import wera
+    from .settings import get_settings
+
+    if get_settings().wera_demo_mode:
+        print(DEMO_CRAWL, file=sys.stderr)
+        return 1
+    if not (wera().crawler.enabled or force):
+        print("The crawler is off: set crawler.enabled in config/wera.yaml, or pass --force.", file=sys.stderr)
+        return 1
+    from .crawler.run import Crawler
+
+    tally = Crawler().run_forever()
+    print(f"Crawler stopped. {tally.summary()}")
+    return 0
+
+
+def _harvest(feed: str | None, *, dry_run: bool) -> int:
+    """`wera harvest` (9 Dec, M35): the job APIs' daily harvest into the corpus, now, whatever
+    `harvest.enabled` says — it is asked for by hand. Each API's own gates still apply."""
+    from .settings import get_settings
+
+    if get_settings().wera_demo_mode and not dry_run:
+        print("Demo mode makes no outbound requests, so the harvest doesn't run in it.", file=sys.stderr)
+        return 1
+    from .crawler import harvest
+
+    for got in harvest.run(only=feed, dry_run=dry_run):
+        print(got.summary())
+    return 0
+
+
+def _prewarm(*, dry_run: bool) -> int:
+    """`wera prewarm` (9 Dec, M35): the nightly pre-warm, now, whatever `harvest.enabled` says."""
+    from .settings import get_settings
+
+    if get_settings().wera_demo_mode and not dry_run:
+        print("Demo mode makes no outbound requests, so the pre-warm doesn't run in it.", file=sys.stderr)
+        return 1
+    from .crawler import prewarm
+
+    warmed = prewarm.run(dry_run=dry_run)
+    if not warmed:
+        print("Nothing to pre-warm: no account's profile asks a job API WERA may call.")
+    for feed_id, one in warmed.items():
+        if dry_run:
+            print(f"{feed_id}: {len(one.chosen)} ask(s)")
+            for ask in one.chosen:
+                print(f"  {len(ask.accounts):>4} account(s)  {ask.label}")
+        else:
+            print(one.summary())
+    return 0
+
+
+def _crawl(args: argparse.Namespace) -> int:
+    """`wera crawl once|probe|status` (8 Dec, M32): the crawler a step at a time, whatever `crawler.enabled`
+    says — each is asked for by hand."""
+    from .settings import get_settings
+
+    if args.crawl_cmd == "status":
+        return _crawl_status()
+    if get_settings().wera_demo_mode:
+        print(DEMO_CRAWL, file=sys.stderr)
+        return 1
+    if args.crawl_cmd == "probe":
+        return _crawl_probe(args.board)
+    if args.limit is not None and args.limit <= 0:
+        print("--limit must be at least 1.", file=sys.stderr)
+        return 2
+    from .crawler.run import Crawler
+
+    tally = Crawler().run_once(limit=args.limit, embed_after=args.embed)
+    print(tally.summary())
+    for error in tally.errors[:10]:
+        print(f"  {error}")
+    return 0
+
+
+def _crawl_probe(board: str) -> int:
+    """One board read once, paced as the crawler paces it, writing nothing: its status, size and postings,
+    whether it sends an ETag or Last-Modified, and whether a conditional GET then gets a 304 — the
+    evidence a conditional GET would be worth turning on for it."""
+    from .crawler.net import Net, Seen
+    from .crawler.ratelimit import RateLimiter
+    from .sources import ats_feeds
+    from .sources.provider_guard import Guard
+
+    company = ats_feeds.board_company(board)
+    if company is None:
+        vendors = ", ".join(sorted(ats_feeds.URLS))
+        print(f"{board!r} isn't a board WERA reads: use vendor:token, one of {vendors}.", file=sys.stderr)
+        return 1
+    if refusal := ats_feeds.vendor_refusal(company.vendor):
+        print(refusal, file=sys.stderr)
+        return 1
+    redis = ats_feeds.shared_redis()
+    net = Net(RateLimiter(redis))
+    seen = Seen()
+    got = ats_feeds.fetch_body(company, Guard(redis, f"ats-{company.vendor}"), get=net.getter(company.vendor, seen), cache=False)
+    print(f"{board}: HTTP {seen.status or '-'} · {seen.bytes:,} bytes in {seen.requests} request(s)")
+    if got.error:
+        print(f"  {got.error}", file=sys.stderr)
+        return 1
+    try:
+        count = len(ats_feeds.parse(company, got.body))
+    except Exception:  # noqa: BLE001 — reported, not raised
+        print("  It answered with something WERA couldn't read.", file=sys.stderr)
+        return 1
+    print(f"  {count} posting(s){'' if ats_feeds.complete(got.body) else ' (a partial list: its page cap cut it short)'}")
+    print(f"  ETag: {seen.etag or 'none'} · Last-Modified: {seen.last_modified or 'none'}")
+    if not (seen.etag or seen.last_modified):
+        print("  No validators, so a conditional GET can't help: the crawler's body hash is what skips it.")
+        return 0
+    if company.vendor in ats_feeds.FETCHERS:
+        print("  Read in pages or by POST, so a conditional GET of one list isn't tried.")
+        return 0
+    headers = {"if-none-match": seen.etag} if seen.etag else {}
+    if seen.last_modified:
+        headers["if-modified-since"] = seen.last_modified
+    again = net.send("GET", ats_feeds.list_url(company), vendor=company.vendor, headers=headers)
+    print(f"  Conditional GET: HTTP {again.status_code} — {'304 supported' if again.status_code == 304 else 'no 304'}")
+    return 0
+
+
+def _worker(*, once: bool, limit: int | None) -> int:
+    """`wera worker` (9 Dec, M34): the matcher's threads, claiming the queued accounts (`match_queue`) and
+    matching each against the corpus, until SIGINT or SIGTERM — or, with `--once`, the accounts due now.
+    It works only for accounts in corpus mode; with every account in `legacy` it has nothing to do."""
+    from .match.worker import Worker
+
+    worker = Worker()
+    if once:
+        tally = worker.run_once(limit=limit)
+        print(tally.summary())
+        for error in tally.errors[:10]:
+            print(f"  {error}")
+        return 1 if tally.errors else 0
+    tally = worker.run_forever()
+    print(f"Matcher worker stopped. {tally.summary()}")
+    return 0
+
+
+def _match(args: argparse.Namespace) -> int:
+    """`wera match compare|mode|queue|status` (9 Dec, M34): the matcher, a step at a time."""
+    from .clock import now_ms
+    from .config import wera
+    from .db.session import transaction
+    from .match import compare, queue
+    from .match import run as matching
+    from .services.store import get_kv
+    from .tenancy import LOCAL, acting_for
+
+    if args.match_cmd == "status":
+        cfg = wera().matcher
+        with transaction() as session:
+            got = queue.counts(session, now_ms=now_ms(), config=cfg)
+        print(f"Matcher mode: {cfg.mode} (an account's own mode wins: `wera match mode`)")
+        print(
+            f"Accounts: {got['queued']:,} queued · {got['due']:,} due now · {got['leased']:,} leased · "
+            f"{got['failing']:,} failing · {got['never']:,} never matched"
+        )
+        with transaction(LOCAL) as session:
+            last = get_kv(session, compare.SHADOW_KEY)
+        if last:
+            print(
+                f"Last shadow comparison (local, {last['at']}): {last['found']} of {last['legacy']} found "
+                f"({last['recall']:.1%}); {last['passedOver']} passed over, {last['notInCorpus']} not in the corpus"
+            )
+        return 0
+    account = args.account or LOCAL
+    if args.match_cmd == "mode":
+        with transaction(account) as session:
+            if args.mode is not None:
+                matching.set_mode(session, None if args.mode == "default" else args.mode)
+            mode, platform = matching.mode_for(session), wera().matcher.mode
+        same = mode == platform and args.mode in (None, "default")
+        print(f"{account}: {mode}" + ("" if same else f" (matcher.mode is {platform})"))
+        return 0
+    if args.match_cmd == "corpus-first":
+        from .match import corpus_first
+
+        with transaction(account) as session:
+            if args.switch is not None:
+                corpus_first.set_enabled(session, None if args.switch == "default" else args.switch == "on")
+            on, platform = corpus_first.enabled(session), wera().search.corpus_first
+        print(
+            f"{account}: corpus-first {'on' if on else 'off'}"
+            + ("" if on == platform else f" (search.corpus_first is {platform})")
+        )
+        return 0
+    if args.match_cmd == "queue":
+        with transaction(account) as session:
+            queue.enqueue(session, [account], now_ms=now_ms(), scheduled=True)
+        print(f"{account}: queued; `wera worker` runs its watchlist pass when it is in corpus mode.")
+        return 0
+    with acting_for(account):
+        got = compare.compare()
+    print(f"{account}, on the corpus as it is now:")
+    print(
+        f"  The per-account watchlist: {got.watched_postings:,} open posting(s) on the watched boards, "
+        f"{got.legacy:,} kept or near misses, in {got.legacy_ms / 1000:.1f} s"
+    )
+    print(
+        f"  The matcher: {got.candidates:,} candidate(s) over the whole corpus, {got.matcher:,} kept or near misses "
+        f"({got.extra:,} from boards not watched), in {got.matcher_ms / 1000:.1f} s"
+    )
+    print(f"  Recall: {got.found:,} of {got.legacy:,} ({got.recall:.1%})")
+    for title in got.missed:
+        print(f"    missed: {title}")
+    print(
+        f"  Saved watchlist jobs: {got.saved:,}, {got.saved_in_corpus:,} with an open posting in the corpus, "
+        f"{got.saved_found:,} of those found ({got.saved_recall:.1%})"
+    )
+    for title in got.saved_missed:
+        print(f"    not found: {title}")
+    gate = 0.98
+    print(f"  {'Passes' if got.recall >= gate else 'Fails'} the {gate:.0%} gate for corpus mode.")
+    return 0 if got.recall >= gate else 1
+
+
+def _crawl_status() -> int:
+    from .crawler.run import status
+    from .sources import ats_feeds
+
+    found = status(redis=ats_feeds.shared_redis())
+    b, p = found["boards"], found["postings"]
+    print(f"Boards: {b['enabled']:,} enabled · {b['due']:,} due now · {b['leased']:,} leased · {b['never']:,} never crawled")
+    print(f"Postings: {p['open']:,} open · {p['closed']:,} closed · {p['unembedded']:,} waiting for vectors")
+    if found["requests"] is None:
+        print("Requests per host are counted in Redis, and none is reachable.")
+    elif not found["requests"]:
+        print("No requests in the last hour.")
+    else:
+        print("Requests in the last hour, by host:")
+        for host, n in found["requests"].most_common():
+            print(f"  {host:40} {n:7,}")
+    return 0
+
+
 def _targets(cmd: str, *, tiers: list[int] | None, plan: bool) -> int:
     """SRCH-20's first two stages on demand: what the Strategist would search for, sending it, and
     what is waiting for the Harvester. `queries` spends nothing; `discover` spends Serper queries
@@ -685,6 +1030,39 @@ def _rescore() -> int:
     print(f"Re-scored {summary['scored']} of {waiting} job(s).")
     for code, message in summary["errors"]:
         print(f"  {code}: {message}")
+    return 0
+
+
+def _prune_hidden(older_than: str, *, apply: bool, account: str | None) -> int:
+    """`wera jobs prune-hidden` (13 Dec, M37): counts by default; `--apply` deletes."""
+    from .services.cleanup import prune_hidden
+
+    days = older_than.strip().lower().removesuffix("d")
+    if not days.isdigit():
+        print(f"--older-than takes a number of days, like 14d (not {older_than!r}).")
+        return 2
+    got = prune_hidden(older_than_days=int(days), apply=apply, account=account)
+    verb = "Deleted" if apply else "Would delete"
+    print(f"{got.accounts} account(s), {got.considered:,} hidden row(s) saved and last seen over {days} days ago.")
+    print(f"{verb} {sum(got.deleted.values()):,}, by what hid them:")
+    for why, n in got.deleted.most_common():
+        print(f"  {n:7,}  {why}")
+    print(f"Kept {sum(got.kept.values()):,}, by why:")
+    for why, n in got.kept.most_common():
+        print(f"  {n:7,}  {why}")
+    if not apply and got.deleted:
+        print("Run again with --apply to delete them.")
+    return 0
+
+
+def _backfill_postings(*, apply: bool, account: str | None) -> int:
+    """`wera jobs backfill-postings` (13 Dec, M37): sets by default; `--dry-run` counts."""
+    from .services.cleanup import backfill_postings
+
+    got = backfill_postings(apply=apply, account=account)
+    for owner, n in sorted(got.by_account.items()):
+        print(f"  {n:7,}  {owner}")
+    print(f"{'Set' if apply else 'Would set'} posting_id on {got.total:,} job(s) in {len(got.by_account)} account(s).")
     return 0
 
 
@@ -893,6 +1271,99 @@ def _companies_import(args: argparse.Namespace) -> int:
         print(f"\nDry run: nothing was written. A real run would enable {states['answered']} board(s).")
     else:
         print(f"\nEnabled {report.written} board(s). Boards already in service were not touched.")
+    return 0
+
+
+def _discover_at_scale(args: argparse.Namespace) -> int:
+    """`wera discover saved|gaps|commoncrawl` (9 Dec, M36): one discovery pass now, whatever its schedule
+    switch says. Each confirms a board with one fetch and writes only the shared `companies` table."""
+    from .clock import now_ms
+    from .services import board_discovery
+    from .services import companies as watchlist
+    from .settings import get_settings
+    from .sources import ats_feeds, commoncrawl
+
+    if get_settings().wera_demo_mode:
+        print("Demo mode makes no outbound requests (DEMO-02). Set WERA_DEMO_MODE=false to discover.", file=sys.stderr)
+        return 1
+    today = watchlist.today_of(now_ms())
+    redis = None if args.dry_run else ats_feeds.shared_redis()
+    if args.source == "saved":
+        done = board_discovery.adopt_nightly(today=today, redis=redis, limit=args.limit, dry_run=args.dry_run)
+        print(f"Read {done.jobs:,} open job(s) and {done.postings:,} open corpus posting(s)")
+        _print_confirmed(done.report, tried=done.tried_added)
+        return 0
+    if args.source == "gaps":
+        return _discover_gaps(board_discovery, today=today, redis=redis, dry_run=args.dry_run)
+    unknown = sorted(set(args.vendor or []) - set(commoncrawl.known_vendors()))
+    if unknown:
+        known = ", ".join(commoncrawl.known_vendors())
+        print(f"No Common Crawl patterns for {', '.join(unknown)}; try {known}.", file=sys.stderr)
+        return 1
+    done = board_discovery.from_commoncrawl(
+        today=today, vendors=args.vendor, limit=args.limit, dry_run=args.dry_run, start_page=args.page, redis=redis
+    )
+    scan = done.scan
+    print(f"Common Crawl collection: {scan.collection or 'unreadable'} · {scan.requests} index request(s)")
+    for p in scan.patterns:
+        read = f"pages {p.read[0]}–{p.read[-1]}" if p.read else "no pages"
+        print(f"  {p.vendor:16} {p.pattern:34} {read} of {p.pages:,} · {p.urls:,} URL(s) · {p.boards:,} board(s)")
+    for message in scan.errors:
+        print(f"  ! {message}", file=sys.stderr)
+    _print_confirmed(done.report, tried=done.tried_added)
+    pages = max((len(p.read) for p in scan.patterns), default=0)
+    if pages and any(p.pages > args.page + pages for p in scan.patterns):
+        print(f"More pages wait: run again with --page {args.page + pages}.")
+    return 0
+
+
+def _discover_gaps(board_discovery, *, today, redis, dry_run: bool) -> int:  # noqa: ANN001 — the module, passed in
+    done = board_discovery.discover_gaps(today=today, redis=redis, dry_run=dry_run)
+    if not done.gaps:
+        print("No gaps: every (role family × country) the accounts want has its postings, or no profile names a country.")
+        return 0
+    print(f"{len(done.gaps)} gap(s), biggest first (accounts wanting · open postings):")
+    for gap in done.gaps[:20]:
+        print(f"  {gap.family:28} {gap.country}  {gap.need:4} · {gap.have:6,}  e.g. {gap.titles[0]!r}")
+    print(f"\n{len(done.planned)} query/queries within the cap of {done.cap} (the Serper day × discovery.gaps.serper_share):")
+    for planned in done.planned[:40]:
+        print(f"  gl={planned.gl} page {planned.page}  {planned.q}")
+    if dry_run:
+        print("\nDry run: no query was sent and nothing was written.")
+        return 0
+    print(f"\nSent {done.asked} · {done.results} result(s){f' · stopped: {done.stopped}' if done.stopped else ''}")
+    for message in done.errors:
+        print(f"  ! {message}", file=sys.stderr)
+    if done.report is not None:
+        _print_confirmed(done.report, tried=done.tried_added)
+    return 0
+
+
+def _print_confirmed(report, *, tried: int) -> None:  # noqa: ANN001 — `company_import.Report`
+    states = Counter(o.state for o in report.outcomes)
+    print(
+        f"Boards named: {report.distinct:,} · left alone as known or tried recently: {report.tried_recently:,} · "
+        f"held for a later pass: {report.held_back:,}"
+    )
+    if report.dry_run:
+        print(f"Dry run: would confirm {len(report.candidates):,} board(s) with one fetch each; nothing was fetched or written.")
+        return
+    print(
+        f"  confirmed with open jobs: {states['answered']} · no jobs: {states['no jobs']} · didn't answer: "
+        f"{states[DIDNT_ANSWER]} · paused: {states['paused']} · vendor switched off (recorded): "
+        f"{states['switched off']} · in service already: {states['in service']}"
+    )
+    print(f"Wrote {report.written} board(s); {tried} recorded as tried, left alone for discovery.retry_days.")
+
+
+def _companies_retag(dry_run: bool) -> int:
+    """`wera companies retag` (9 Dec, M36): each board's role families and countries from its open postings."""
+    from .services import board_discovery
+
+    done = board_discovery.retag(dry_run=dry_run)
+    print(f"{done.postings:,} open posting(s) across {done.boards:,} board(s); {done.changed:,} board(s) retagged")
+    if dry_run:
+        print("Dry run: nothing was written.")
     return 0
 
 

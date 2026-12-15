@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     TypeDecorator,
@@ -129,6 +130,9 @@ class SettingsRow(Base):
 # holds them equal), as SQL. Written out, not built with bound values, so Postgres can match it to
 # the partial index below: the Jobs screen's near-miss sample read every hidden job's JSON (~3,400
 # rows, 3.4 s) to find a handful.
+# Columns a migration adds on Postgres alone and the models leave out on purpose, so SQLite and
+# every copy through the models never see them (9 Dec): `jobs.brief`, migration 0028.
+MIGRATION_ONLY_COLUMNS = frozenset({("jobs", "brief")})
 NEAR_MISS_SQL = "coalesce(data ->> 'hiddenReason', '') LIKE '%Close to your titles, but not one of them%'"
 
 
@@ -158,6 +162,9 @@ class JobRow(Base):
     snoozed_until: Mapped[str | None] = mapped_column(Iso)
     data: Mapped[dict[str, Any]]  # the full Job contract
     questions: Mapped[list[Any]]  # application-form questions (ANS-01)
+    # 9 Dec (M34, migration 0030): the corpus posting this job was matched from (`postings.id`), when it
+    # was. No foreign key: closed postings are pruned, and the account's job outlives them.
+    posting_id: Mapped[int | None] = mapped_column(Integer, index=True)
 
 
 class FitReportRow(Base):
@@ -460,6 +467,114 @@ class CompanyRow(Base):
     last_status: Mapped[str | None] = mapped_column(String(32))
     last_job_count: Mapped[int | None] = mapped_column(Integer)
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    # 8 Dec (M32, migration 0029): the crawler's schedule for this board (`crawler.schedule`). Due when
+    # `next_due_at` has passed, or is null (no crawl has seen it); held by one worker until `lease_until`.
+    # `body_hash` is the last answer's digest, so an unchanged board writes no postings; `change_rate` is
+    # how often a fetch finds it changed (an EWMA, 0–1), which sets the interval to the next fetch.
+    # `etag` and `last_modified` are only stored, for a conditional GET where a probe saw a 304.
+    next_due_at: Mapped[str | None] = mapped_column(Iso, index=True)
+    lease_until: Mapped[str | None] = mapped_column(Iso)
+    etag: Mapped[str | None] = mapped_column(String(256))
+    last_modified: Mapped[str | None] = mapped_column(String(64))
+    body_hash: Mapped[str | None] = mapped_column(String(32))
+    change_rate: Mapped[float | None] = mapped_column(Float)
+    last_changed_at: Mapped[str | None] = mapped_column(Iso)
+
+
+# 8 Dec (0029): an open posting, as SQL, for the partial indexes below and the reads they serve; and an
+# open posting the embed pass hasn't reached, which `crawler.embed.pending` writes out the same way.
+OPEN_POSTING_SQL = "closed_at IS NULL"
+UNEMBEDDED_SQL = "text_vec IS NULL AND closed_at IS NULL"
+
+
+class PostingRow(Base):
+    """M32 (8 Dec): one posting in the shared corpus, however many accounts it suits. Migration 0029.
+
+    Global, like `companies`: the crawler reads each board once and keeps each of its postings once,
+    keyed by `dedupe.key_for` (an ATS posting's own identity). A row is written only when the posting
+    is new, when its content changes (`content_hash`), or when it closes (`closed_at`; open is null) —
+    never just because a refresh saw it again; when a board was last read is `companies.last_checked_at`.
+    `changed_at` moves on each of those writes, so `(changed_at, id)` is a reader's watermark.
+
+    `data` is the normalised `Job` (`normalise.from_feed`) without its description, which is the
+    `description` column, so the text is stored once (`crawler.snapshot.job_of` puts them together).
+    `source_kind` is "ats" (an employer's board) or "feed" (a job API's harvest, M35). `title_vec`
+    and `text_vec` are unit-length float16 embeddings, 384 dimensions in 768 bytes, filled by the
+    crawler's embed pass (`crawler.embed`); `embed_model` says which model made them.
+    """
+
+    __tablename__ = "postings"
+    __table_args__ = (
+        UniqueConstraint("key", name="uq_postings_key"),
+        # The matcher's first cut: open postings in a country, newest first.
+        Index(
+            "ix_postings_open_country",
+            "country",
+            "changed_at",
+            postgresql_where=text(OPEN_POSTING_SQL),
+            sqlite_where=text(OPEN_POSTING_SQL),
+        ),
+        # One board's postings, which a snapshot compares itself against.
+        Index("ix_postings_board", "vendor", "board_token"),
+        Index("ix_postings_changed", "changed_at", "id"),
+        # The embed pass's queue: only the postings still without vectors, so finding them never scans
+        # the corpus.
+        Index(
+            "ix_postings_unembedded",
+            "id",
+            postgresql_where=text(UNEMBEDDED_SQL),
+            sqlite_where=text(UNEMBEDDED_SQL),
+        ),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key: Mapped[str] = mapped_column(String(512))
+    source_kind: Mapped[str] = mapped_column(String(8))
+    vendor: Mapped[str] = mapped_column(String(32))
+    board_token: Mapped[str | None] = mapped_column(String(128))
+    external_id: Mapped[str | None] = mapped_column(String(256))
+    title: Mapped[str] = mapped_column(_Text)
+    title_norm: Mapped[str] = mapped_column(_Text)
+    company: Mapped[str] = mapped_column(_Text)
+    country: Mapped[str | None] = mapped_column(String(2))  # ISO 3166-1 alpha-2, as `Location.country`
+    city: Mapped[str | None] = mapped_column(_Text)
+    remote: Mapped[str | None] = mapped_column(String(8))
+    posted_at: Mapped[str | None] = mapped_column(Iso)
+    closes_at: Mapped[str | None] = mapped_column(Iso)
+    first_seen: Mapped[str] = mapped_column(Iso)
+    changed_at: Mapped[str] = mapped_column(Iso)
+    closed_at: Mapped[str | None] = mapped_column(Iso)
+    content_hash: Mapped[str] = mapped_column(String(32))
+    description: Mapped[str | None] = mapped_column(_Text)
+    data: Mapped[dict[str, Any]]
+    title_vec: Mapped[bytes | None] = mapped_column(LargeBinary)
+    text_vec: Mapped[bytes | None] = mapped_column(LargeBinary)
+    embed_model: Mapped[str | None] = mapped_column(String(128))
+
+
+class MatchQueueRow(Base):
+    """M34 (9 Dec): one account's place in the matcher's work queue (`match.queue`). Migration 0030.
+
+    Global, like `companies`: `wera worker` claims accounts across every account, with `SELECT … FOR
+    UPDATE SKIP LOCKED`, and the lease (`lease_until`) keeps one to its worker. `due_at` is when it is
+    next matched; `scheduled` says the morning's watchlist pass asked for it, which runs as a watchlist
+    run (an `intake_runs` row, the organisations, discovery) rather than a quiet pass between.
+
+    `watermark_at`/`watermark_id` are the account's place in the corpus: the last `(changed_at, id)` its
+    matches were stored up to. A pass reads only the postings past it and moves it on only after what it
+    found is saved. A change to the profile's titles or places re-matches from the start. `matched_at` is
+    when a worker last had it, whatever came of it.
+    """
+
+    __tablename__ = "match_queue"
+    account: Mapped[str] = mapped_column(String(64), primary_key=True)
+    due_at: Mapped[str] = mapped_column(Iso, index=True)
+    lease_until: Mapped[str | None] = mapped_column(Iso)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(String(300))
+    scheduled: Mapped[bool] = mapped_column(Boolean, default=False)
+    watermark_at: Mapped[str | None] = mapped_column(Iso)
+    watermark_id: Mapped[int | None] = mapped_column(Integer)
+    matched_at: Mapped[str | None] = mapped_column(Iso)
 
 
 class AccountWatchRow(Base):

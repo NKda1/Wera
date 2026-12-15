@@ -13,10 +13,19 @@ Each vendor's shape was read from a live board rather than from documentation:
 A feed that won't answer costs that company's jobs for this run and nothing else: the others
 still go through, and `closed_tokens` only reports a company whose feed *did* answer, so an
 outage can never mark someone's jobs closed by mistake.
+
+8 Dec (M33): every posting of every board, and three more vendors. SmartRecruiters is read page by
+page to its `totalFound` (it was its first 100); a caller that already holds some postings' text
+(`known`) has details fetched only for the rest. Pinpoint, Gem and Polymer publish documented public
+APIs and are read like the nine; any vendor can be switched off in `config/wera.yaml` `ats_vendors`
+(`vendor_allowed`). A list cut short by a page cap is marked `truncated`, and nothing is closed for
+it (`FeedResult.partial`). 14 Dec: Workday, Rippling, Breezy and Manatal employer boards were removed
+(their terms don't allow commercial use); the organisations' own Workday sites (SRCH-34) stay.
 """
 
 import html
 import re
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -43,12 +52,26 @@ SMARTRECRUITERS_DETAIL = "https://api.smartrecruiters.com/v1/companies/{token}/p
 TEAMTAILOR = "https://{token}.teamtailor.com/jobs.rss"
 BAMBOOHR = "https://{token}.bamboohr.com/careers/list"
 BAMBOOHR_DETAIL = "https://{token}.bamboohr.com/careers/{id}/detail"
+# 8 Dec (M33): documented, keyless board APIs.
+PINPOINT = "https://{token}.pinpointhq.com/postings.json"
+GEM = "https://api.gem.com/job_board/v0/{token}/job_posts/"
+POLYMER = "https://api.polymer.co/v1/hire/organizations/{token}/jobs"
+POLYMER_DETAIL = "https://api.polymer.co/v1/hire/organizations/{token}/jobs/{id}"
 # Feeds that are XML rather than JSON: the parser reads the text.
 XML_VENDORS = frozenset({"personio", "teamtailor"})
 # Vendors whose list has no descriptions: each posting's detail is fetched, up to this many per run, so
 # one large company can't cost hundreds of requests in a single run.
-DETAIL_VENDORS = frozenset({"smartrecruiters", "bamboohr"})
+DETAIL_VENDORS = frozenset({"smartrecruiters", "bamboohr", "polymer"})
 DETAIL_LIMIT = 25
+# 8 Dec (M33): when the caller says which postings it already holds (`known`, the crawler), details are
+# fetched for the others only, so the 25 goes; this bounds one read of a board seen for the first time.
+NEW_DETAIL_LIMIT = 500
+# Pages read per board at most, by vendor. A list cut at its cap is `truncated`, and closes nothing.
+SMARTRECRUITERS_PAGE = 100
+WORKDAY_PAGE = 20  # Workday refuses a bigger page (the organisations on Workday, SRCH-34)
+MAX_PAGES = {"smartrecruiters": 20, "workday": 50, "polymer": 20}
+# The longest a 429's `Retry-After` is waited out before the one retry (`_patient`).
+RETRY_AFTER_MAX_SECONDS = 10.0
 
 TAGS = re.compile(r"<[^>]+>")
 BLANKS = re.compile(r"\n{3,}")
@@ -83,6 +106,9 @@ class FeedResult:
     # Boards a vendor's breaker held back this run (A5). They are not failures: nothing is counted against
     # them, and nothing is closed for them.
     skipped: set[str] = field(default_factory=set)
+    # 8 Dec (M33): boards that answered, but whose list a page cap cut short. Their jobs count; nothing is
+    # closed for them, since a posting past the cap was not read rather than gone.
+    partial: set[str] = field(default_factory=set)
 
 
 def html_to_text(raw: str | None) -> str:
@@ -156,12 +182,13 @@ def _location(raw: str | None) -> Location:
 
 
 def remote_mode(*hints: Any) -> str | None:
-    blob = " ".join(str(h) for h in hints if h).lower()
+    # 8 Dec (M33): `on_site` (Pinpoint) and Gem's `in_office` read as on-site too.
+    blob = " ".join(str(h) for h in hints if h).lower().replace("_", "-")
     if "remote" in blob:
         return "remote"
     if "hybrid" in blob:
         return "hybrid"
-    return "onsite" if "onsite" in blob or "on-site" in blob else None
+    return "onsite" if "onsite" in blob or "on-site" in blob or "in-office" in blob else None
 
 
 def _greenhouse(company: Company, body: dict[str, Any]) -> list[FeedJob]:
@@ -434,6 +461,182 @@ def _bamboohr(company: Company, body: dict[str, Any]) -> list[FeedJob]:
     return out
 
 
+# ---------------------------------------------------------------------------------------------------
+# 8 Dec (M33): seven more vendors. Each reads defensively — a field a board leaves out is simply
+# missing — since four of them document nothing and a shape can move under us.
+
+
+def _rows(body: Any, *keys: str) -> list[dict[str, Any]]:
+    """The postings in a list answer: a bare list, or the first of `keys` that holds one."""
+    if isinstance(body, list):
+        rows = body
+    elif isinstance(body, dict):
+        rows = next((body[k] for k in keys if isinstance(body.get(k), list)), [])
+    else:
+        rows = []
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def _label(value: Any, *keys: str) -> str:
+    """A field that is text, or an object naming itself under one of `keys` (`{"label": "Engineering"}`)."""
+    if isinstance(value, dict):
+        return next((str(value[k]).strip() for k in keys if value.get(k)), "")
+    return str(value or "").strip()
+
+
+def _joined(*parts: Any) -> str:
+    return ", ".join(p for p in (_label(x, "name", "label") for x in parts) if p)
+
+
+def _sections(*pairs: tuple[str, Any]) -> str:
+    """Headed HTML sections as one text: `("Benefits", "<ul>…</ul>")`, the heading left off when empty."""
+    out = []
+    for heading, raw in pairs:
+        text = html_to_text(raw)
+        if text:
+            out.append(f"{heading}\n{text}" if heading else text)
+    return "\n\n".join(out)
+
+
+def _day(raw: Any) -> str | None:
+    text = str(raw or "").strip()
+    return text[:10] if re.match(r"\d{4}-\d{2}-\d{2}", text) else None
+
+
+def _pinpoint_pay(job: dict[str, Any]) -> str:
+    """The salary a Pinpoint posting shows, as its own line, or "" when it hides it or has none."""
+    if job.get("compensation_visible") is False:
+        return ""
+    if text := _label(job.get("compensation")):
+        return text
+    low, high = job.get("compensation_minimum"), job.get("compensation_maximum")
+    if not isinstance(low, int | float) and not isinstance(high, int | float):
+        return ""
+    span = "–".join(f"{v:,.0f}" for v in (low, high) if isinstance(v, int | float))
+    per = _label(job.get("compensation_frequency"))
+    return " ".join(p for p in (_label(job.get("compensation_currency")), span, f"a {per}" if per else "") if p)
+
+
+def _pinpoint(company: Company, body: Any) -> list[FeedJob]:
+    """Pinpoint's `postings.json`: `{"data": [...]}`, the description in HTML parts, pay in its own fields,
+    and no posted date (it gives a closing date, `deadline_at`, when there is one)."""
+    out = []
+    for job in _rows(body, "data", "postings"):
+        job_id = str(job.get("id") or "")
+        title = (job.get("title") or "").strip()
+        if not job_id or not title:
+            continue
+        where = job.get("location") or {}
+        place = (
+            _joined(where.get("city"), where.get("province"), where.get("country")) or _label(where.get("name"))
+            if isinstance(where, dict)
+            else _label(where)
+        )
+        text = _sections(
+            ("", job.get("description")),
+            ("Key responsibilities", job.get("key_responsibilities")),
+            ("Skills, knowledge and expertise", job.get("skills_knowledge_expertise")),
+            ("Benefits", job.get("benefits")),
+        )
+        if pay := _pinpoint_pay(job):
+            text = f"{text}\n\nSalary: {pay}".strip()
+        path = job.get("path") or f"/en/postings/{job_id}"
+        out.append(
+            FeedJob(
+                ats=Ats(vendor="pinpoint", board_token=company.token, job_id=job_id),
+                title=title,
+                company=company.name,
+                location=_location(place or None),
+                apply_url=job.get("url") or f"https://{company.token}.pinpointhq.com{path}",
+                description=text,
+                posted_at=None,
+                remote=remote_mode(job.get("workplace_type"), job.get("workplace_type_text"), place),
+                closes_at=_day(job.get("deadline_at")),
+            )
+        )
+    return out
+
+
+def _gem(company: Company, body: Any) -> list[FeedJob]:
+    """Gem's job board API: a list of posts shaped much like Greenhouse's, with `content_plain` beside the
+    HTML `content`, and `location_type` (remote, hybrid, in_office)."""
+    out = []
+    for job in _rows(body, "job_posts", "jobs", "data"):
+        job_id = str(job.get("id") or "")
+        title = (job.get("title") or "").strip()
+        if not job_id or not title:
+            continue
+        place = _label(job.get("location"), "name")
+        if not place:
+            office = next((o for o in job.get("offices") or [] if isinstance(o, dict)), {})
+            place = _label(office.get("location"), "name") or _label(office.get("name"))
+        out.append(
+            FeedJob(
+                ats=Ats(vendor="gem", board_token=company.token, job_id=job_id),
+                title=title,
+                company=company.name,
+                location=_location(place or None),
+                apply_url=job.get("absolute_url") or f"https://jobs.gem.com/{company.token}/{job_id}",
+                description=html_to_text(job.get("content_plain") or job.get("content")),
+                posted_at=job.get("first_published_at") or job.get("updated_at"),
+                remote=remote_mode(job.get("location_type"), place),
+            )
+        )
+    return out
+
+
+def _unwrapped(detail: Any) -> dict[str, Any]:
+    """A detail answer's posting, whether it comes bare or wrapped (`{"job": {...}}`)."""
+    if not isinstance(detail, dict):
+        return {}
+    inner = next((detail[k] for k in ("job", "data", "item") if isinstance(detail.get(k), dict)), None)
+    return inner if inner is not None else detail
+
+
+def _polymer(company: Company, body: Any) -> list[FeedJob]:
+    """Polymer's list (`items`, read page by page) with each posting's detail in `body["details"]`, which
+    is where its description is. A posting whose detail didn't answer keeps its place with no description."""
+    details = body.get("details") or {} if isinstance(body, dict) else {}
+    out = []
+    for item in _rows(body, "items", "jobs", "data", "results"):
+        job_id = str(item.get("id") or "")
+        full = {**item, **_unwrapped(details.get(job_id))}
+        title = (full.get("title") or "").strip()
+        if not job_id or not title:
+            continue
+        place = _label(full.get("display_location") or full.get("location"), "name", "label") or _joined(
+            full.get("city"), full.get("state"), full.get("country")
+        )
+        out.append(
+            FeedJob(
+                ats=Ats(vendor="polymer", board_token=company.token, job_id=job_id),
+                title=title,
+                company=_label(full.get("organization_name")) or company.name,
+                location=_location(place or None),
+                apply_url=full.get("job_post_url") or full.get("url") or f"https://jobs.polymer.co/{company.token}/{job_id}",
+                description=html_to_text(full.get("description") or full.get("description_html")),
+                posted_at=full.get("published_at") or full.get("created_at"),
+                remote=remote_mode(full.get("remoteness_pretty") or full.get("remoteness"), full.get("location_type"), place),
+            )
+        )
+    return out
+
+
+def workday_posted(raw: object) -> str | None:
+    """'Posted Today', 'Posted 3 Days Ago' → a date; 'Posted 30+ Days Ago' → unknown until the
+    posting itself is read (its `startDate`). For the organisations on Workday (SRCH-34)."""
+    from datetime import UTC, datetime, timedelta
+
+    text = str(raw or "").lower()
+    today = datetime.now(UTC).date()
+    if "today" in text:
+        return today.isoformat()
+    if "yesterday" in text:
+        return (today - timedelta(days=1)).isoformat()
+    found = re.search(r"(\d+)\s+days? ago", text)
+    return (today - timedelta(days=int(found.group(1)))).isoformat() if found and "+" not in text else None
+
+
 URLS = {
     "greenhouse": GREENHOUSE,
     "lever": LEVER,
@@ -444,6 +647,9 @@ URLS = {
     "smartrecruiters": SMARTRECRUITERS,
     "teamtailor": TEAMTAILOR,
     "bamboohr": BAMBOOHR,
+    "pinpoint": PINPOINT,
+    "gem": GEM,
+    "polymer": POLYMER,
 }
 
 # Each system's public careers page for one employer: the page a person browses, not the API.
@@ -457,13 +663,17 @@ CAREERS = {
     "smartrecruiters": "https://jobs.smartrecruiters.com/{token}",
     "teamtailor": "https://{token}.teamtailor.com/jobs",
     "bamboohr": "https://{token}.bamboohr.com/careers",
+    "pinpoint": "https://{token}.pinpointhq.com/",
+    "gem": "https://jobs.gem.com/{token}",
+    "polymer": "https://jobs.polymer.co/{token}",
 }
 
 
 def careers_url(ats: Any) -> str | None:
     """The employer's careers site for a job's `Ats`, or None when WERA doesn't know one.
 
-    An international organisation's is its own host from config/organisations.yaml."""
+    An international organisation's is its own host from config/organisations.yaml (its posts carry
+    `workday`, or its platform, with the organisation's id)."""
     if ats is None:
         return None
     if ats.vendor in CAREERS:
@@ -484,39 +694,252 @@ PARSERS = {
     "smartrecruiters": _smartrecruiters,
     "teamtailor": _teamtailor,
     "bamboohr": _bamboohr,
+    "pinpoint": _pinpoint,
+    "gem": _gem,
+    "polymer": _polymer,
 }
 
 
-def _with_details(company: Company, body: Any, guard: Guard | None = None) -> Any:
-    """For a vendor whose list lacks descriptions, fetch each posting's detail (up to DETAIL_LIMIT) into
-    `body["details"]`. A posting whose detail doesn't answer keeps its place with an empty description."""
-    if company.vendor not in DETAIL_VENDORS or not isinstance(body, dict):
-        return body
-    if company.vendor == "smartrecruiters":
-        ids = [str(item.get("id")) for item in body.get("content") or []][:DETAIL_LIMIT]
-        url = SMARTRECRUITERS_DETAIL
-    else:
-        ids = [str(item.get("id")) for item in body.get("result") or []][:DETAIL_LIMIT]
-        url = BAMBOOHR_DETAIL
+def _switches() -> dict[str, Any]:
+    """config/wera.yaml `ats_vendors` (8 Dec, M33). Read at each check, so a change needs no restart."""
+    from ..config import wera
+
+    return wera().ats_vendors
+
+
+def vendor_refusal(vendor: str) -> str | None:
+    """Why WERA may not read this vendor's boards, or None when it may (8 Dec, M33; the SRCH-34 rule).
+
+    A vendor WERA has a reader for is read unless switched off. 14 Dec: one it has none for — a board
+    stored before Workday, Rippling, Breezy and Manatal were removed — is never read."""
+    if vendor not in URLS:
+        return f"WERA has no reader for {vendor} boards"
+    switch = _switches().get(vendor)
+    if switch is not None and not switch.enabled:
+        return f"{vendor} boards are switched off in config/wera.yaml ats_vendors"
+    return None
+
+
+def vendor_allowed(vendor: str) -> bool:
+    """Whether a board of this vendor may be fetched, watched or adopted (`vendor_refusal`)."""
+    return vendor_refusal(vendor) is None
+
+
+def is_board(vendor: Any, token: Any) -> bool:
+    """A board WERA has a feed for, with a token its feed takes. An international organisation's posts
+    carry `workday` with the organisation's id (SRCH-34), which no employer feed reads."""
+    return vendor in URLS and isinstance(token, str) and bool(token.strip())
+
+
+def list_url(company: Company) -> str:
+    """The address a board's list is read from — and the host it is paced on."""
+    return URLS[company.vendor].format(token=company.token)
+
+
+# 8 Dec (M32/M33): how a board's request is sent — paced for its host, then the request itself.
+# One argument shape for every vendor's fetcher, so the watchlist (paced by `Guard.pace`) and the
+# crawler (paced by its own rate limiter) share every fetcher and parser.
+Get = Callable[..., httpx.Response]
+# Whether the caller would keep a posting, read from its list entry alone (14 Dec): the watchlist's filters.
+# Falsy is "no"; among the rest, a higher answer is read first (a kept job before a near miss).
+Wanted = Callable[[FeedJob], int]
+
+
+def paced(guard: Guard | None) -> Get:
+    """`request`, waiting first for the host's turn when there is a guard to ask."""
+
+    def get(method: str, url: str, **kwargs: Any) -> httpx.Response:
+        if guard is not None:
+            guard.pace(host_of(url))
+        return request(method, url, **kwargs)
+
+    return get
+
+
+_pause = time.sleep  # between list pages, and before a 429's one retry; the tests replace it
+
+
+def _retry_after(response: Any) -> float:
+    try:
+        seconds = float(getattr(response, "headers", {}).get("retry-after") or 2)
+    except (TypeError, ValueError):
+        seconds = 2.0
+    return min(max(seconds, 0.0), RETRY_AFTER_MAX_SECONDS)
+
+
+def _patient(get: Get, method: str, url: str, **kwargs: Any) -> httpx.Response:
+    """One request, asked once more after a 429 when its `Retry-After` has passed (waiting at most
+    `RETRY_AFTER_MAX_SECONDS`). A second refusal raises, which trips the vendor's breaker (`fetch_body`).
+    For the paged and per-posting reads (8 Dec, M33), where one 429 would otherwise cost the whole board."""
+    response = get(method, url, **kwargs)
+    if response.status_code == 429:
+        _pause(_retry_after(response))
+        response = get(method, url, **kwargs)
+    response.raise_for_status()
+    return response
+
+
+def _detail_url(company: Company) -> Callable[[str], str]:
+    template = {"smartrecruiters": SMARTRECRUITERS_DETAIL, "bamboohr": BAMBOOHR_DETAIL, "polymer": POLYMER_DETAIL}[company.vendor]
+    return lambda job_id: template.format(token=company.token, id=job_id)
+
+
+def details_for(company: Company, ids: Iterable[str], get: Get) -> dict[str, Any]:
+    """8 Dec (M33): each posting's detail, by its posting id, for a vendor whose list lacks descriptions
+    (`DETAIL_VENDORS`).
+
+    A detail that doesn't answer is left out, so its posting keeps its place with no description. A 429
+    that outlasts one wait stops the asking: the rest are still new on the next read."""
+    url = _detail_url(company)
     details: dict[str, Any] = {}
-    for job_id in ids:
+    for key in ids:
         try:
-            if guard is not None:
-                guard.pace(host_of(url))
-            response = request("GET", url.format(token=company.token, id=job_id))
-            response.raise_for_status()
-            details[job_id] = response.json()
+            details[key] = _patient(get, "GET", url(key)).json()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                break
+            continue
         except Exception:  # noqa: BLE001 — one detail missing leaves that posting without a description
             continue
-    return {**body, "details": details}
+    return details
+
+
+def _detail_keys(vendor: str, body: dict[str, Any]) -> list[tuple[str, str]]:
+    """`(posting id, what its detail is fetched by)` for each posting a list answer holds."""
+    key = {"smartrecruiters": "content", "bamboohr": "result", "polymer": "items"}[vendor]
+    return [(i, i) for row in _rows(body, key) if (i := str(row.get("id") or ""))]
+
+
+def _with_details(company: Company, body: Any, get: Get, known: set[str] | None = None, wanted: Wanted | None = None) -> Any:
+    """For a vendor whose list lacks descriptions, fetch postings' details into `body["details"]`: the
+    first DETAIL_LIMIT — or, when the caller says which postings' text it already holds (`known`, posting
+    ids), every other one, up to NEW_DETAIL_LIMIT (8 Dec). A posting whose detail doesn't answer, or that
+    is in `known`, keeps its place with no description; the caller keeps the text it has.
+
+    14 Dec: with `wanted` (the watchlist's own filters), only the postings it would keep, up to
+    DETAIL_LIMIT, and none whose detail `body` already carries — so a board from the shared cache is
+    topped up with what this account wants rather than read again. A board of 700 postings had its first
+    25 details fetched whatever they were, at one request a second, while the filters hid all but one."""
+    if company.vendor not in DETAIL_VENDORS or not isinstance(body, dict):
+        return body
+    have: dict[str, Any] = dict(body.get("details") or {})
+    if wanted is not None:
+        rank = {job.ats.job_id: wanted(job) for job in parse(company, {**body, "details": {}})}
+        held = have.keys() | (known or set())
+        pairs = [(job_id, key) for job_id, key in _detail_keys(company.vendor, body) if rank.get(job_id) and job_id not in held]
+        keys = [key for _job_id, key in sorted(pairs, key=lambda pair: -rank[pair[0]])][:DETAIL_LIMIT]
+        return {**body, "details": {**have, **details_for(company, keys, get)}} if keys else body
+    keys = [key for job_id, key in _detail_keys(company.vendor, body) if known is None or job_id not in known]
+    keys = keys[: DETAIL_LIMIT if known is None else NEW_DETAIL_LIMIT]
+    return {**body, "details": details_for(company, keys, get)}
+
+
+def _one_list(company: Company, get: Get, known: set[str] | None = None, wanted: Wanted | None = None) -> Any:
+    """The usual board: one GET of its list (`URLS`), then any per-posting details."""
+    response = get("GET", URLS[company.vendor].format(token=company.token))
+    response.raise_for_status()
+    body = response.text if company.vendor in XML_VENDORS else response.json()
+    return _with_details(company, body, get, known, wanted)
+
+
+def _marked(body: dict[str, Any], whole: bool) -> dict[str, Any]:
+    """A paged list's answer, marked `truncated` when a page cap stopped it before its end."""
+    return body if whole else {**body, "truncated": True}
+
+
+def complete(body: Any) -> bool:
+    """Whether a board's answer is its whole list, so a posting missing from it has closed (ATS-03)."""
+    return not (isinstance(body, dict) and body.get("truncated"))
+
+
+def _next_page(first: str, following: Any, host: str) -> str | None:
+    """The next page a list names: a page number, a path, or a full URL on the vendor's own host.
+    Anything else is None, and the list is read no further."""
+    if isinstance(following, int) or (isinstance(following, str) and following.isdigit()):
+        return f"{first}?page={int(following)}"
+    if isinstance(following, str) and following.startswith("/"):
+        return f"https://{host}{following}"
+    if isinstance(following, str) and host_of(following) == host and following.startswith("https://"):
+        return following
+    return None
+
+
+def _smartrecruiters_pages(company: Company, get: Get, known: set[str] | None = None, wanted: Wanted | None = None) -> Any:
+    """Every SmartRecruiters posting, `SMARTRECRUITERS_PAGE` at a time by `offset` until `totalFound` (it
+    read only the first 100 until 8 Dec), then the details (`_with_details`)."""
+    first = SMARTRECRUITERS.format(token=company.token)
+    rows: dict[str, dict[str, Any]] = {}
+    total, whole = 0, False
+    for page in range(MAX_PAGES["smartrecruiters"]):
+        body = _patient(get, "GET", f"{first}&offset={page * SMARTRECRUITERS_PAGE}").json()
+        batch = _rows(body, "content")
+        total = max(total, int(body.get("totalFound") or 0))
+        for row in batch:
+            rows.setdefault(str(row.get("id")), row)
+        if len(batch) < SMARTRECRUITERS_PAGE or (page + 1) * SMARTRECRUITERS_PAGE >= total:
+            whole = True
+            break
+    body = _marked({"content": list(rows.values()), "totalFound": total}, whole)
+    return _with_details(company, body, get, known, wanted)
+
+
+def workday_postings(base: str, get: Get, *, max_pages: int | None = None) -> tuple[list[dict[str, Any]], bool]:
+    """Every row a Workday site lists, `WORKDAY_PAGE` a POST until its `total`, and whether that was all.
+
+    Workday gives `total` on the first page and can give 0 after, so the largest seen is kept. Used by
+    the organisations on Workday (SRCH-34), which read `/wday/cxs/{tenant}/{site}/jobs`."""
+    rows: list[dict[str, Any]] = []
+    total = 0
+    for page in range(max_pages or MAX_PAGES["workday"]):
+        offset = page * WORKDAY_PAGE
+        asked = {"appliedFacets": {}, "limit": WORKDAY_PAGE, "offset": offset, "searchText": ""}
+        body = _patient(get, "POST", f"{base}/jobs", json=asked).json()
+        batch = _rows(body, "jobPostings")
+        total = max(total, int(body.get("total") or 0))
+        rows += batch
+        if not batch or offset + WORKDAY_PAGE >= total:
+            return rows, True
+    return rows, False
+
+
+def _polymer_pages(company: Company, get: Get, known: set[str] | None = None, wanted: Wanted | None = None) -> Any:
+    """Polymer's list, page by page while `meta.next_page` names another, then each posting's detail,
+    where its description is. A 429 is waited out once (`_patient`)."""
+    first = POLYMER.format(token=company.token)
+    url: str | None = first
+    rows: dict[str, dict[str, Any]] = {}
+    whole = False
+    for _ in range(MAX_PAGES["polymer"]):
+        body = _patient(get, "GET", url).json()
+        for row in _rows(body, "items", "jobs", "data", "results"):
+            rows.setdefault(str(row.get("id")), row)
+        following = (body.get("meta") or {}).get("next_page") if isinstance(body, dict) else None
+        if not following:
+            whole = True
+            break
+        if (url := _next_page(first, following, "api.polymer.co")) is None:
+            break
+    return _with_details(company, _marked({"items": list(rows.values())}, whole), get, known, wanted)
+
+
+# 8 Dec (M33): a vendor whose board takes more than one GET of one URL — pages, a POST, a detail per
+# posting — registers its own fetcher here: `(company, get, known=None) -> body`, raising
+# `httpx.HTTPError` (a `HTTPStatusError` for a refusal) as `_one_list` does. Unlisted vendors use
+# `_one_list`. `known` is the posting ids whose text the caller already holds (`_with_details`).
+FETCHERS: dict[str, Callable[..., Any]] = {
+    "smartrecruiters": _smartrecruiters_pages,
+    "polymer": _polymer_pages,
+}
 
 
 class Fetched(NamedTuple):
-    """One board's read: its jobs, or why it gave none; `paused` when the vendor's breaker held it back."""
+    """One board's read: its jobs, or why it gave none; `paused` when the vendor's breaker held it back
+    (or `ats_vendors` holds the vendor back, 8 Dec); `complete` false when a page cap cut the list short."""
 
     jobs: list[FeedJob]
     error: str | None = None
     paused: bool = False
+    complete: bool = True
 
 
 def shared_redis() -> Any | None:
@@ -530,54 +953,89 @@ def shared_redis() -> Any | None:
         return None
 
 
-def _answer(company: Company, guard: Guard) -> tuple[Any | None, str | None, bool]:
-    """A board's raw answer: from the shared cache when an account fetched it within a day, else one request.
+class Body(NamedTuple):
+    """One board's raw answer, or why there is none; `paused` when the vendor's breaker held it back."""
+
+    body: Any | None
+    error: str | None = None
+    paused: bool = False
+
+
+def fetch_body(
+    company: Company,
+    guard: Guard,
+    *,
+    get: Get | None = None,
+    cache: bool = True,
+    known: set[str] | None = None,
+    wanted: Wanted | None = None,
+) -> Body:
+    """A board's raw answer: from the shared cache when an account fetched it within a day, else fetched.
 
     The vendor's breaker (`guard.open_for`) holds the board back while it is open, and a 429 or a
     5xx counts against the vendor; a board that is simply gone (a 404) is that board's own failure and
-    counts against nothing else. Only an answer is cached (A5)."""
-    cached = guard.board_answer(company.vendor, company.token)
-    if cached is not None:
-        return cached, None, False
+    counts against nothing else. Only an answer is cached (A5). `get` sends the requests — paced by
+    the guard unless the caller paces them itself (the crawler, 8 Dec) — and `cache=False` neither
+    reads nor writes the shared cache.
+
+    8 Dec (M33): a vendor `ats_vendors` holds back is refused before anything is asked, as `paused` so
+    it is no board's failure. `known` (posting ids whose text the caller holds) fetches details for the
+    other postings only; an answer read that way lacks the known ones' text, so it is never cached.
+
+    14 Dec: `wanted` fetches details only for the postings the caller would keep (`_with_details`). A
+    cached answer is topped up with the ones it lacks and cached again, so the details every account
+    wanted build up in the one answer instead of each account reading the board afresh."""
+    if refusal := vendor_refusal(company.vendor):
+        return Body(None, f"{company.name}: its {company.vendor} board isn't read: {refusal}", True)
+    if cache and (cached := guard.board_answer(company.vendor, company.token)) is not None:
+        if wanted is None or guard.open_for():
+            return Body(cached)
+        topped = _with_details(company, cached, get or paced(guard), known, wanted)
+        if topped is not cached and known is None:
+            guard.remember_board(company.vendor, company.token, topped)
+        return Body(topped)
     if seconds := guard.open_for():
-        return None, f"{company.name}: its {company.vendor} board is paused for {seconds}s after repeated failures", True
-    url = URLS[company.vendor].format(token=company.token)
+        return Body(None, f"{company.name}: its {company.vendor} board is paused for {seconds}s after repeated failures", True)
     didnt = f"{company.name}: its {company.vendor} board didn't answer"
+    fetch = FETCHERS.get(company.vendor, _one_list)
     try:
-        guard.pace(host_of(url))
-        response = request("GET", url)
+        body = fetch(company, get or paced(guard), known=known, wanted=wanted)
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code == 429:
+            guard.trip("HTTP 429")
+        elif code >= 500:
+            guard.failed(f"HTTP {code}")
+        logfire.warn("{vendor} feed for {company} didn't answer", vendor=company.vendor, company=company.name)
+        return Body(None, f"{didnt} (HTTP {code})")
     except httpx.HTTPError as exc:
         guard.failed(type(exc).__name__)
         logfire.warn("{vendor} feed for {company} didn't answer", vendor=company.vendor, company=company.name)
-        return None, f"{didnt} ({type(exc).__name__})", False
-    if response.status_code == 429:
-        guard.trip("HTTP 429")
-        return None, f"{didnt} (HTTP 429)", False
-    if response.status_code >= 500:
-        guard.failed(f"HTTP {response.status_code}")
-        return None, f"{didnt} (HTTP {response.status_code})", False
-    try:
-        response.raise_for_status()
-        body = response.text if company.vendor in XML_VENDORS else response.json()
-        body = _with_details(company, body, guard)
+        return Body(None, f"{didnt} ({type(exc).__name__})")
     except Exception as exc:  # noqa: BLE001 — one board being down is not the run failing
         logfire.warn("{vendor} feed for {company} didn't answer", vendor=company.vendor, company=company.name)
-        return None, f"{didnt} ({type(exc).__name__})", False
-    guard.remember_board(company.vendor, company.token, body)
-    return body, None, False
+        return Body(None, f"{didnt} ({type(exc).__name__})")
+    if cache and known is None:
+        guard.remember_board(company.vendor, company.token, body)
+    return Body(body)
 
 
-def fetch_one(company: Company, *, redis: Any | None = None) -> Fetched:
+def parse(company: Company, body: Any) -> list[FeedJob]:
+    """A board's raw answer as postings, by its vendor's parser."""
+    return PARSERS[company.vendor](company, body)
+
+
+def fetch_one(company: Company, *, redis: Any | None = None, wanted: Wanted | None = None) -> Fetched:
     """One company's open jobs, through the shared board cache, the host's pace and the vendor's breaker.
 
     `redis=None` means no shared state: the board is fetched as it always was. Callers that want the
-    sharing pass the shared client (`shared_redis()`)."""
+    sharing pass the shared client (`shared_redis()`). `wanted` is `fetch_body`'s."""
     guard = Guard(redis, f"ats-{company.vendor}")
-    body, error, paused = _answer(company, guard)
+    body, error, paused = fetch_body(company, guard, wanted=wanted)
     if error:
         return Fetched([], error, paused)
     try:
-        return Fetched(PARSERS[company.vendor](company, body))
+        return Fetched(parse(company, body), complete=complete(body))
     except Exception:  # noqa: BLE001 — a shape WERA doesn't recognise is the same as no jobs
         logfire.warn("{vendor} feed for {company} had an unexpected shape", vendor=company.vendor, company=company.name)
         return Fetched([], f"{company.name}: its {company.vendor} board returned something WERA couldn't read")
@@ -590,17 +1048,29 @@ def fetch_company(company: Company) -> tuple[list[FeedJob], str | None]:
 
 
 def fetch_all(
-    companies: list[Company], *, on_read: Callable[[int, int, str], None] | None = None, redis: Any | None = None
+    companies: list[Company],
+    *,
+    on_read: Callable[[int, int, str], None] | None = None,
+    redis: Any | None = None,
+    wanted: Wanted | None = None,
 ) -> FeedResult:
     """Every watched company, one at a time. Public boards are small and this runs daily.
-    `on_read(done, total, sentence)` is told each one as it answers, for the run's progress.
+    `on_read(done, total, sentence)` is told each one as it answers, for the run's progress, and before
+    a board that takes more than one request (`FETCHERS`, `DETAIL_VENDORS`) starts, so a bar doesn't sit
+    on the last board read while a 700-posting one is paged through (14 Dec). An `on_read` that raises
+    stops the fetch: that is how a cancelled run stops reading boards.
 
     A board another account already fetched today is read from the shared cache (A5), so two accounts
-    watching one employer are one request, not two."""
+    watching one employer are one request, not two. `wanted` is `fetch_body`'s: details only for the
+    postings the caller would keep."""
     redis = shared_redis() if redis is None else redis
     result = FeedResult()
     for number, company in enumerate(companies, 1):
-        got = fetch_one(company, redis=redis)
+        if on_read is not None and (company.vendor in FETCHERS or company.vendor in DETAIL_VENDORS):
+            on_read(
+                number - 1, len(companies), f"{company.name} · reading its {company.vendor} board ({number} of {len(companies)})"
+            )
+        got = fetch_one(company, redis=redis, wanted=wanted)
         if on_read is not None:
             said = "didn't answer" if got.error else f"{len(got.jobs)} open {'job' if len(got.jobs) == 1 else 'jobs'}"
             on_read(number, len(companies), f"{company.name} · {said} ({number} of {len(companies)})")
@@ -611,6 +1081,8 @@ def fetch_all(
                 result.skipped.add(key)
             continue
         result.answered.add(key)
+        if not got.complete:
+            result.partial.add(key)
         result.jobs.extend(got.jobs)
     return result
 
@@ -622,7 +1094,7 @@ def board_company(board: str) -> Company | None:
     and the employer's real name is irrelevant to asking whether a job id is still listed.
     """
     vendor, _, token = board.partition(":")
-    if vendor not in URLS or not token:
+    if not is_board(vendor, token):
         return None
     return Company(name=token, vendor=vendor, token=token)  # type: ignore[arg-type]
 
@@ -663,6 +1135,8 @@ def fetch_boards(boards: Iterable[str], *, limit: int, redis: Any | None = None)
                 result.skipped.add(board)
             continue
         result.answered.add(board)
+        if not got.complete:
+            result.partial.add(board)
         result.jobs.extend(got.jobs)
     return result
 
@@ -671,12 +1145,13 @@ def closed_tokens(result: FeedResult, known: dict[str, Ats]) -> list[str]:
     """ATS-03: job ids that have gone from a feed that answered.
 
     `known` maps a job id to the ATS identity WERA stored for it. A company whose board failed
-    this run is skipped entirely — absence of evidence isn't evidence the job closed.
+    this run is skipped entirely — absence of evidence isn't evidence the job closed. So is one whose
+    list a page cap cut short (`partial`, 8 Dec): a job past the cap was simply not read.
     """
     seen = {f"{j.ats.vendor}:{j.ats.board_token}:{j.ats.job_id}" for j in result.jobs} | result.listed
     gone = []
     for job_id, ats in known.items():
         board = f"{ats.vendor}:{ats.board_token}"
-        if board in result.answered and f"{board}:{ats.job_id}" not in seen:
+        if board in result.answered and board not in result.partial and f"{board}:{ats.job_id}" not in seen:
             gone.append(job_id)
     return gone

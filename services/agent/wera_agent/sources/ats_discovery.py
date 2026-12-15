@@ -58,14 +58,20 @@ VENDOR_DOMAINS: dict[str, tuple[str, ...]] = {
     "smartrecruiters": PATH_TENANT_HOSTS["smartrecruiters"],
     "teamtailor": HOST_TENANT_PARENTS["teamtailor"],
     "bamboohr": HOST_TENANT_PARENTS["bamboohr"],
+    # 8 Dec (M33): the documented newcomers.
+    "pinpoint": HOST_TENANT_PARENTS["pinpoint"],
+    "gem": PATH_TENANT_HOSTS["gem"],
+    "polymer": PATH_TENANT_HOSTS["polymer"],
 }
 
 # One search per group per title. The original three stay a group of their own, so their results
 # are exactly what they were before the newer six were added (a search returns `LIMIT_PER_QUERY`
 # results however many domains it covers, and the old vendors' boards would crowd the new ones out).
+# 8 Dec (M33): Pinpoint, Gem and Polymer join the second search rather than making a third, so a title
+# still costs two searches and `discovery_max_queries` still covers as many titles.
 VENDOR_GROUPS: tuple[tuple[str, ...], ...] = (
     ("greenhouse", "lever", "ashby"),
-    ("recruitee", "personio", "workable", "smartrecruiters", "teamtailor", "bamboohr"),
+    ("recruitee", "personio", "workable", "smartrecruiters", "teamtailor", "bamboohr", "pinpoint", "gem", "polymer"),
 )
 SEARCH_GROUPS: list[list[str]] = [[d for v in group for d in VENDOR_DOMAINS[v]] for group in VENDOR_GROUPS]
 SEARCH_DOMAINS = [d for domains in SEARCH_GROUPS for d in domains]
@@ -79,6 +85,8 @@ HOST_VENDOR = {host: vendor for vendor, hosts in PATH_TENANT_HOSTS.items() for h
 PARENT_VENDOR = {parent: vendor for vendor, parents in HOST_TENANT_PARENTS.items() for parent in parents}
 
 _TOKEN = re.compile(r"^/([A-Za-z0-9][A-Za-z0-9._-]{1,62})(?:/|$)")
+# A locale in front of the path's first part (`jobs.smartrecruiters.com/en-GB/acme/…`).
+_LOCALE = re.compile(r"^/[a-z]{2}-[A-Za-z]{2}(?=/)")
 # A host label: no dots, no underscores, and at least two characters, like a path token.
 _LABEL = re.compile(r"^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$")
 
@@ -107,12 +115,14 @@ def board_from_url(url: str) -> tuple[str, str] | None:
 
     The token is read where the vendor puts it — the path on a path-tenant host, the one label in
     front of the parent on a host-tenant domain — in the form its feed takes (`ats_feeds.URLS`).
-    A host two labels deep (`a.b.teamtailor.com`) is refused rather than guessed at.
+    A host two labels deep (`a.b.teamtailor.com`) is refused rather than guessed at. A locale in front
+    of a path token is passed over (8 Dec).
     """
     host = host_of(url).removesuffix(".")
+    path = _LOCALE.sub("", re.sub(r"^https?://[^/]+", "", url.split("?")[0].split("#")[0]) or "/")
     vendor = HOST_VENDOR.get(host)
     if vendor is not None:
-        match = _TOKEN.match(re.sub(r"^https?://[^/]+", "", url.split("?")[0].split("#")[0]) or "/")
+        match = _TOKEN.match(path)
         if match is None:
             return None
         token = match.group(1)
@@ -190,11 +200,16 @@ def search_boards(
     if not plan:
         return [], outcome
 
+    from .firecrawl_search import platform_allows
+
     client = _client()
     seen: set[tuple[str, str]] = set()
     candidates: list[Candidate] = []
 
     for title, query, domains in plan:
+        if not platform_allows(credits_per_search):
+            outcome.errors.append("discovery stopped: the platform's Firecrawl day is used up")
+            break
         try:
             result = client.search(query, sources=["web"], include_domains=domains, limit=LIMIT_PER_QUERY)
         except Exception as exc:  # noqa: BLE001 — one title failing is not the run failing
@@ -228,7 +243,8 @@ def search_boards(
 # with or without a separator ("teamtailor-demo", "recruiteedemo2"), and a leading "demo-".
 DEMO_TOKEN = re.compile(
     r"(^|[-_])(demo|sandbox|test|example|sample)([-_]?\d+)?$"
-    r"|^(lever|greenhouse|ashby|recruitee|personio|workable|smartrecruiters|teamtailor|bamboohr)[-_]?(demo|sandbox|test)"
+    r"|^(lever|greenhouse|ashby|recruitee|personio|workable|smartrecruiters|teamtailor|bamboohr"
+    r"|pinpoint|gem|polymer)[-_]?(demo|sandbox|test)"
     r"|^(demo|sandbox)[-_]",
     re.I,
 )
@@ -281,9 +297,14 @@ def discover(
     """
     candidates, outcome = search_boards(titles, locations, max_queries=max_queries, credits_per_search=credits_per_search)
 
+    from .ats_feeds import vendor_allowed
+
     confirmed: list[Company] = []
     for candidate in candidates:
         if f"{candidate.vendor}:{candidate.token}" in known:
+            continue
+        # 8 Dec (M33): a vendor `ats_vendors` hasn't switched on is never fetched, not even to confirm.
+        if not vendor_allowed(candidate.vendor):
             continue
         outcome.checked += 1
         company = confirm(candidate, today)

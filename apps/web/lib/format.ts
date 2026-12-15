@@ -90,9 +90,8 @@ export const VIA: Record<string, string> = {
   careerjet: "Careerjet",
   reliefweb: "ReliefWeb",
   himalayas: "Himalayas",
-  // 22 Nov: Arbeitnow and The Muse (full text), Jooble (snippets behind a link never fetched).
+  // 22 Nov: Arbeitnow (full text), Jooble (snippets behind a link never fetched).
   arbeitnow: "Arbeitnow",
-  themuse: "The Muse",
   jooble: "Jooble",
 };
 
@@ -413,6 +412,10 @@ export const VENDOR_NAMES: Record<Ats["vendor"], string> = {
   smartrecruiters: "SmartRecruiters",
   teamtailor: "Teamtailor",
   bamboohr: "BambooHR",
+  // 8 Dec (M33): employers' own boards on three more systems.
+  pinpoint: "Pinpoint",
+  gem: "Gem",
+  polymer: "Polymer",
   un_careers: "UN Careers",
   taleo: "Taleo",
   workday: "Workday",

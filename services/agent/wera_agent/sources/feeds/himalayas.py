@@ -34,6 +34,9 @@ from ..provider_guard import Guard
 from . import TIMEOUT, FeedQuery, Lead, call
 
 SEARCH = "https://himalayas.app/jobs/api/search"
+# 9 Dec (M35): every job, newest first, `limit` (at most 20) at `offset`, with `totalCount` — the bulk harvest's.
+BROWSE = "https://himalayas.app/jobs/api"
+BROWSE_PAGE = 20
 HOME = "https://himalayas.app"
 # The single-job endpoint is the guid's path with `/jobs/api` after the domain: 200 open, 410 closed.
 STATUS = "https://himalayas.app/jobs/api{path}"

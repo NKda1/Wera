@@ -28,7 +28,7 @@ from collections import Counter, deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 import logfire
@@ -826,8 +826,6 @@ def _asked_where(feed_id: str, query: feeds.FeedQuery) -> str:
         return "every country"
     if feed_id == "himalayas":
         return f"remote from {places.country_name(query.country)}"
-    if feed_id == "themuse" and not query.city:
-        return "the US, remote"
     return query.city or places.country_name(query.country)
 
 
@@ -1236,6 +1234,58 @@ class Preview:
     found_on: FoundOn | None = None
 
 
+def feed_asks(
+    titles: list[str],
+    countries: list[str],
+    profile: SearchProfile | None,
+    *,
+    person: feeds.Person | None,
+    snippets: bool,
+) -> tuple[dict[str, str | None], list[tuple[str, feeds.FeedQuery]]]:
+    """Which questions a search puts to which job API: `titles` in the profile's places
+    (`feeds.queries_for`), each API's own rule for which of them it is actually asked, and its
+    `max_searches`. Returns why each API is skipped (None when it is asked) and the `(API, query)`
+    asks, in the APIs' order. `snippets` is whether a snippet API's leads can be looked for (a Serper
+    client); without it they are skipped.
+
+    13 Dec (M35): one function for `discover_feeds` and the nightly pre-warm (`crawler.prewarm`), which
+    worked the same asks out with its own copy of these rules and has to ask under the same answers."""
+    levels = set(profile.seniority if profile else [])
+    wanted = places.searched(places.where(profile.countries, profile.locations)) if profile else places.Where([], {}, [])
+    scope = profile.city_scope if profile else "first"
+    queries = feeds.queries_for(titles, feeds.places_for(wanted, city_scope=scope, countries=countries))
+    graduate = bool(levels & {"graduate", "intern", "entry"})
+
+    whys: dict[str, str | None] = {}
+    asks: list[tuple[str, feeds.FeedQuery]] = []
+    for feed_id, feed in feeds.FEEDS.items():
+        why = feeds.skipped(feed_id, countries=set(countries), person=person, profile=profile)
+        if why is None and not feed.full_text and not snippets:
+            why = "no Serper to find the original postings with"
+        whys[feed_id] = why
+        if why is not None:
+            continue
+        # One search per question the API is actually asked: Reed and USAJOBS search the role,
+        # so "Graduate" and "Junior Software Engineer" are the same search there (13 Nov).
+        sent: set[tuple[object, ...]] = set()
+        mine = []
+        for q in queries:
+            asked_as = (q.role if feed_id == "usajobs" or (feed_id == "reed" and graduate and q.level) else q.title, q.level if feed_id == "adzuna" else None, q.city, q.country)  # fmt: skip
+            if feed_id == "reliefweb":
+                asked_as = (q.role,)  # one search a role: its search is the whole world (SRCH-35)
+            elif feed_id == "himalayas":
+                asked_as = (q.role, q.country)  # remote jobs: a country, never a city (22 Nov)
+            elif feed_id == "arbeitnow":
+                asked_as = ()  # no search: one read of the day's feed, matched to every title (22 Nov)
+            elif feed_id == "jooble":
+                asked_as = (q.title, q.city, q.country)
+            if q.country in feed.countries and asked_as not in sent:
+                sent.add(asked_as)
+                mine.append(q)
+        asks += [(feed_id, q) for q in mine[: feeds.config(feed_id).max_searches]]
+    return whys, asks
+
+
 def discover_feeds(
     planned: list[PlannedQuery],
     profile: SearchProfile | None,
@@ -1285,10 +1335,9 @@ def discover_feeds(
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    from ..domain import role_family
     from ..domain.filters import RECENCY_MS
     from ..http import is_denied
-    from ..sources.feeds import adzuna, arbeitnow, careerjet, himalayas, jooble, reed, reliefweb, themuse, usajobs
+    from ..sources.feeds import adzuna, arbeitnow, careerjet, himalayas, jooble, reed, reliefweb, usajobs
     from ..sources.feeds import resource as finding
     from ..sources.provider_guard import Guard
 
@@ -1298,46 +1347,13 @@ def discover_feeds(
     countries = list(dict.fromkeys(q.gl for q in planned if q.gl)) or [c.lower() for c in (profile.countries if profile else [])]
     titles = list(dict.fromkeys(q.title for q in sorted(planned, key=lambda q: q.tier)))
     levels = set(profile.seniority if profile else [])
-    wanted = places.searched(places.where(profile.countries, profile.locations)) if profile else places.Where([], {}, [])
-    scope = profile.city_scope if profile else "first"
-    queries = feeds.queries_for(titles, feeds.places_for(wanted, city_scope=scope, countries=countries))
     exclude = sorted(
         {t.removeprefix("-site:") for q in planned if q.source == "open" for t in q.q.split() if t.startswith("-site:")}
     )
 
-    asks: list[tuple[str, feeds.FeedQuery]] = []
-    for feed_id, feed in feeds.FEEDS.items():
-        why = feeds.skipped(feed_id, countries=set(countries), person=person, profile=profile)
-        if why is None and not feed.full_text and resource is None:
-            why = "no Serper to find the original postings with"
+    whys, asks = feed_asks(titles, countries, profile, person=person, snippets=resource is not None)
+    for feed_id, why in whys.items():
         out.by_feed[feed_id] = {"skipped": why} if why else {"searches": 0, "leads": 0, "queued": 0, "how": Counter()}
-        if why is None:
-            # One search per question the API is actually asked: Reed and USAJOBS search the role,
-            # so "Graduate" and "Junior Software Engineer" are the same search there (13 Nov).
-            graduate = bool(levels & {"graduate", "intern", "entry"})
-            sent: set[tuple[object, ...]] = set()
-            mine = []
-            for q in queries:
-                asked_as = (q.role if feed_id == "usajobs" or (feed_id == "reed" and graduate and q.level) else q.title, q.level if feed_id == "adzuna" else None, q.city, q.country)  # fmt: skip
-                if feed_id == "reliefweb":
-                    asked_as = (q.role,)  # one search a role: its search is the whole world (SRCH-35)
-                elif feed_id == "himalayas":
-                    asked_as = (q.role, q.country)  # remote jobs: a country, never a city (22 Nov)
-                elif feed_id == "arbeitnow":
-                    asked_as = ()  # no search: one read of the day's feed, matched to every title (22 Nov)
-                elif feed_id == "themuse":
-                    # No keyword search: asked by the role's family and the place (22 Nov). A role in
-                    # no family has nothing to be asked by.
-                    if not themuse.categories_for(q.role):
-                        continue
-                    remote = profile.remote if profile else "any"
-                    asked_as = (role_family.family_of(q.role), themuse.location_for(q.city, remote=remote))
-                elif feed_id == "jooble":
-                    asked_as = (q.title, q.city, q.country)
-                if q.country in feed.countries and asked_as not in sent:
-                    sent.add(asked_as)
-                    mine.append(q)
-            asks += [(feed_id, q) for q in mine[: feeds.config(feed_id).max_searches]]
 
     early = bool(levels) and levels <= {"intern", "graduate", "junior", "entry"}
     remote_wish = profile.remote if profile else "any"
@@ -1360,11 +1376,10 @@ def discover_feeds(
                 remote_ok=remote_wish != "no_remote",
                 max_pages=cfg.max_pages,
                 max_leads=cfg.max_leads,
+                now=datetime.fromtimestamp(now / 1000, tz=UTC),  # the search's clock, as Himalayas (9 Dec)
             )
             out.by_feed["arbeitnow"]["read"] = got.read
             return got.leads, got.how
-        if feed_id == "themuse":
-            return themuse.search(query, guard, interns="intern" in levels, remote=remote_wish)
         if feed_id == "jooble":
             return jooble.search(query, guard)
         if feed_id == "reed":
@@ -1374,7 +1389,9 @@ def discover_feeds(
         if feed_id == "adzuna":
             return adzuna.search(query, guard)
         if feed_id == "himalayas":
-            return himalayas.search(query, guard, early=early)
+            # With the search's own clock (9 Dec): without it, how old a posting is was judged by the
+            # wall clock while everything else in the search used `now`.
+            return himalayas.search(query, guard, early=early, now=datetime.fromtimestamp(now / 1000, tz=UTC))
         if feed_id == "reliefweb":
             # Always with international organisations' posts anywhere (SRCH-35, 17 Nov).
             return reliefweb.search(query, guard, countries=countries, international=True, early=early)
@@ -1575,10 +1592,10 @@ def discover_feeds(
 def _target_country(feed_id: str, query: feeds.FeedQuery, lead: feeds.Lead) -> str | None:
     """The country a queued posting belongs to. ReliefWeb's one search covers every country, so
     its postings belong to none; a Himalayas job to the country asked when it lists it, and to
-    none when it is open anywhere (22 Nov); an Arbeitnow or The Muse job to the one its card names."""
+    none when it is open anywhere (22 Nov); an Arbeitnow job to the one its card names."""
     if feed_id == "reliefweb":
         return None
-    if feed_id in ("himalayas", "arbeitnow", "themuse"):
+    if feed_id in ("himalayas", "arbeitnow"):
         # 22 Nov: the card says where the job is — Arbeitnow's one feed covers every ticked country.
         card = (lead.payload or {}).get("card") or {}
         return str(card["country"]).lower() if card.get("country") else None

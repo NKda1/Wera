@@ -42,10 +42,14 @@ SOURCE_MATCH = "match"  # an account adopting a board another account's search f
 SOURCE_JOBS = "jobs"  # a board a stored job names (its own ATS identity), restored by `wera companies import`
 # A hand-made row is never retired, whichever account it was made for.
 HAND_MADE = (SOURCE_MANUAL, SOURCE_IMPORT)
+# The boards `adopt` hands to accounts whose titles fit (8 Dec, M31).
+ADOPTABLE = (SOURCE_DISCOVERY, SOURCE_JOBS, SOURCE_IMPORT)
 
 # Classified in one call per discovery pass, so the pass costs one model call however many
 # companies it found. Anything left over is picked up by the next pass.
 CLASSIFY_BATCH = 40
+# 8 Dec (M33): a board of a vendor `ats_vendors` holds back, recorded but not in service (`record_held`).
+STATUS_HELD = "vendor switched off"
 
 
 def board_key(vendor: str, token: str) -> str:
@@ -77,10 +81,19 @@ def enabled_boards(session: Session) -> set[str]:
     return {board_key(vendor, token) for vendor, token in rows}
 
 
+def _readable_vendors() -> list[str]:
+    """The vendors whose boards WERA may read today: it has a reader for them, and `ats_vendors` doesn't
+    switch them off (8 Dec). 14 Dec: so a board stored for a vendor since removed is never loaded."""
+    from ..sources.ats_feeds import PARSERS, vendor_allowed
+
+    return sorted(v for v in PARSERS if vendor_allowed(v))
+
+
 def watched(session: Session) -> list[Company]:
     """The boards the session's account watches, enabled ones only (ATS-01).
 
-    The account is the one the session works for, so the watches read are that account's alone.
+    The account is the one the session works for, so the watches read are that account's alone. A board
+    of a vendor `ats_vendors` holds back is left out (8 Dec, M33): it is not fetched, so it is not read.
     """
     rows = session.execute(
         select(CompanyRow, AccountWatchRow.pinned, AccountWatchRow.source)
@@ -88,7 +101,7 @@ def watched(session: Session) -> list[Company]:
             AccountWatchRow,
             and_(AccountWatchRow.vendor == CompanyRow.vendor, AccountWatchRow.token == CompanyRow.token),
         )
-        .where(CompanyRow.enabled.is_(True))
+        .where(CompanyRow.enabled.is_(True), CompanyRow.vendor.in_(_readable_vendors()))
         .order_by(CompanyRow.vendor, CompanyRow.token)
     ).all()
     return [
@@ -158,6 +171,98 @@ def upsert_found(
     return out
 
 
+def record_held(session: Session, boards: list[Company], *, today: date, source: str = SOURCE_JOBS) -> int:
+    """8 Dec (M33): boards of a vendor `ats_vendors` holds back, kept so they are known when it may be read.
+
+    Each is a row that is not in service (`enabled` false, `last_status` STATUS_HELD): never fetched,
+    watched or adopted, and not confirmed, since confirming is a fetch. A board already in the table is left
+    as it is. Once the vendor is switched on, the next pass that names the board fetches it to confirm it
+    (`enabled_boards` doesn't hold it), and `upsert_found` puts it in service. Returns how many were added.
+    """
+    added = 0
+    for board in boards:
+        if session.get(CompanyRow, (board.vendor, board.token)) is not None:
+            continue
+        session.add(
+            CompanyRow(
+                vendor=board.vendor,
+                token=board.token,
+                name=board.name,
+                industry_code=None,
+                industry_label=None,
+                role_families=_families([board.matched] if board.matched else []),
+                countries=[],
+                matched_title=board.matched,
+                discovered_on=board.discovered_on or today,
+                source=source,
+                enabled=False,
+                terms_reviewed_on=None,
+                last_checked_at=None,
+                last_status=STATUS_HELD,
+                last_job_count=None,
+                consecutive_failures=0,
+            )
+        )
+        added += 1
+    session.flush()
+    return added
+
+
+def record_tried(session: Session, tried: list[tuple[Company, str]], *, today: date, source: str = SOURCE_JOBS) -> int:
+    """9 Dec (M36): boards a discovery pass fetched and couldn't confirm — `(board, state)`, the state
+    "didn't answer" or "no jobs" — kept as rows not in service, so the next bounded pass tries new boards
+    instead of the same dead links (`recently_tried`). Never fetched by the crawler, watched or adopted
+    (each needs `enabled`). A board already in the table is left as it is (its fetch went through
+    `record_check`). A later pass that names it after `discovery.retry_days` fetches it again, and if it
+    answers then, `upsert_found` puts it in service. Returns how many were added."""
+    now = iso(now_ms())
+    added = 0
+    for board, state in tried:
+        if session.get(CompanyRow, (board.vendor, board.token)) is not None:
+            continue
+        session.add(
+            CompanyRow(
+                vendor=board.vendor,
+                token=board.token,
+                name=board.name,
+                industry_code=None,
+                industry_label=None,
+                role_families=_families([board.matched] if board.matched else []),
+                countries=[],
+                matched_title=board.matched,
+                discovered_on=board.discovered_on or today,
+                source=source,
+                enabled=False,
+                terms_reviewed_on=None,
+                last_checked_at=now,
+                last_status=state[:32],
+                last_job_count=0 if state == "no jobs" else None,
+                consecutive_failures=0,
+            )
+        )
+        added += 1
+    session.flush()
+    return added
+
+
+def recently_tried(session: Session, *, days: int, now: int | None = None) -> set[str]:
+    """9 Dec (M36): the boards not in service whose last fetch was within `days` (a pass's failed
+    confirmation, or a retired board's last check): a discovery pass leaves them alone until then. A
+    held board (STATUS_HELD) is never fetched, so it is not among them."""
+    if days <= 0:
+        return set()
+    since = iso((now if now is not None else now_ms()) - days * 86_400_000)
+    rows = session.execute(
+        select(CompanyRow.vendor, CompanyRow.token).where(
+            CompanyRow.enabled.is_(False),
+            CompanyRow.last_checked_at.is_not(None),
+            CompanyRow.last_checked_at >= since,
+            or_(CompanyRow.last_status.is_(None), CompanyRow.last_status != STATUS_HELD),
+        )
+    ).all()
+    return {board_key(vendor, token) for vendor, token in rows}
+
+
 def add_watches(session: Session, boards: list[Company], *, cap: int, source: str, today: date) -> int:
     """Adds the session's account's watch on each board not already watched, up to `cap` discovered
     watches in all (`max_companies`). Returns how many were added. Other accounts are not touched."""
@@ -198,7 +303,14 @@ def adopt(session: Session, titles: list[str], *, cap: int, today: date) -> int:
     families = set(_families(titles))
     if not wanted:
         return 0
-    rows = session.scalars(select(CompanyRow).where(CompanyRow.enabled.is_(True), CompanyRow.source == SOURCE_DISCOVERY)).all()
+    # 8 Dec (M31): boards found from a stored job's own link (`jobs`) or an import too, not only by
+    # discovery — they were in the table, fetched for closing jobs, and watched by nobody. 8 Dec (M33):
+    # never a board of a vendor `ats_vendors` holds back.
+    rows = session.scalars(
+        select(CompanyRow).where(
+            CompanyRow.enabled.is_(True), CompanyRow.source.in_(ADOPTABLE), CompanyRow.vendor.in_(_readable_vendors())
+        )
+    ).all()
     fitting = [
         r
         for r in sorted(rows, key=lambda r: r.discovered_on or date.min, reverse=True)
@@ -274,12 +386,17 @@ def record_check(session: Session, vendor: str, token: str, ok: bool, job_count:
     row = session.get(CompanyRow, (vendor, token))
     if row is None:
         return
-    row.last_checked_at = iso(now_ms())
+    now = iso(now_ms())
+    # 8 Dec (M31): one failure a day at most. Every account's morning run checks the board, and three
+    # of them in a row retired a board that was down for an hour. Now `retire_after_failures` means
+    # failed checks on that many separate (UTC) days, with no success between.
+    failed_today = row.last_status != "ok" and (row.last_checked_at or "")[:10] == now[:10]
+    row.last_checked_at = now
     row.last_status = "ok" if ok else "didn't answer"
     if ok:
         row.last_job_count = job_count
         row.consecutive_failures = 0
-    else:
+    elif not failed_today:
         row.consecutive_failures = (row.consecutive_failures or 0) + 1
 
 
@@ -303,7 +420,8 @@ def record_feed(
 
 
 def retire_after(session: Session, failures: int) -> list[str]:
-    """ATS-05: switches off the boards that failed `failures` fetches in a row, and returns them.
+    """ATS-05: switches off the boards that failed on `failures` separate days in a row (`record_check`
+    counts one a day), and returns them.
 
     A board is protected when it is hand-made, or when any account has pinned it or watches it by hand.
     `failures` of zero or less retires nothing. The protection reads every account's watches, so it runs

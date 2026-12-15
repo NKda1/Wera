@@ -68,7 +68,7 @@ def run(*, force: bool = False) -> dict[str, Any]:
         if not force and not due(store.rechecked_at(), now):
             return {"skipped": "not due"}
 
-    summary = {"checked": 0, "closed": 0, "confirmed": 0, "unconfirmed": 0, "archived": 0}
+    summary = {"checked": 0, "closed": 0, "confirmed": 0, "unconfirmed": 0, "archived": 0, "from_corpus": 0}
 
     summary["closed"] += _by_feed(now, cfg.max_boards_per_sweep, summary)
     _by_http(now, cfg.max_http_checks, summary)
@@ -91,22 +91,29 @@ def _by_feed(now: int, max_boards: int, summary: dict[str, int]) -> int:
     `closed_tokens` needs no change — only the `FeedResult` handed to it gets wider, because
     `fetch_boards` is given every board a stored job names rather than only the watched ones.
     """
+    from ..config import wera
     from ..services.store import Store
     from ..sources import ats_feeds
 
     with transaction() as session:
         known = Store(session, now).ats_by_job()
+        # 13 Dec (M37): what the corpus already answers for, without fetching a board.
+        answered = from_corpus(session, list(known), now) if known and wera().lifecycle.from_corpus else {}
     if not known:
         return 0
 
-    # Worst-informed first, so a capped sweep still makes progress round the estate.
-    boards = [f"{a.vendor}:{a.board_token}" for a in known.values()]
-    result = ats_feeds.fetch_boards(boards, limit=max_boards)
-    if result.errors:
-        logfire.info("{count} board(s) didn't answer; nothing closed for them", count=len(result.errors))
-
-    gone = ats_feeds.closed_tokens(result, known)
-    live = {j for j in known if j not in gone and _board_of(known[j]) in result.answered}
+    gone = [j for j, verdict in answered.items() if verdict == "gone"]
+    live = {j for j, verdict in answered.items() if verdict == "open"}
+    rest = {j: ats for j, ats in known.items() if j not in answered}
+    if rest:
+        # Worst-informed first, so a capped sweep still makes progress round the estate.
+        boards = [f"{a.vendor}:{a.board_token}" for a in rest.values()]
+        result = ats_feeds.fetch_boards(boards, limit=max_boards)
+        if result.errors:
+            logfire.info("{count} board(s) didn't answer; nothing closed for them", count=len(result.errors))
+        fetched_gone = ats_feeds.closed_tokens(result, rest)
+        gone += fetched_gone
+        live |= {j for j in rest if j not in fetched_gone and _board_of(rest[j]) in result.answered}
 
     with transaction() as session:
         store = Store(session, now)
@@ -115,7 +122,70 @@ def _by_feed(now: int, max_boards: int, summary: dict[str, int]) -> int:
             store.record_liveness(job_id, confirmed=True)
     summary["checked"] += len(live) + len(gone)
     summary["confirmed"] += len(live)
+    summary["from_corpus"] += len(answered)
     return closed
+
+
+def from_corpus(session: Any, job_ids: list[str], now: int) -> dict[str, str]:
+    """13 Dec (M37): job id → "gone" or "open" for the jobs the shared corpus can answer for, so the
+    sweep doesn't fetch their boards. A job is matched to its posting by `posting_id`, or by key for a
+    job saved before there was one (a posting's key is the job's `dedupe_key`), and only to an
+    employer's board's posting ("ats").
+
+    * **Gone**: the posting is closed (`postings.closed_at`). The crawler closes one only after a
+      complete snapshot of a board that answered, so that is positive evidence, however old.
+    * **Open**: the posting is open and the crawler read its board in the last
+      `crawler.refresh.max_hours`, successfully — otherwise "open" means only that nobody has looked.
+
+    Every other job is left out, and the sweep fetches its board as before."""
+    from sqlalchemy import select
+
+    from ..config import wera
+    from ..db.models import CompanyRow, JobRow, PostingRow
+
+    chunk_size = 500
+    jobs: dict[str, tuple[int | None, str]] = {}
+    for start in range(0, len(job_ids), chunk_size):
+        chunk = job_ids[start : start + chunk_size]
+        for job_id, posting_id, key in session.execute(
+            select(JobRow.id, JobRow.posting_id, JobRow.dedupe_key).where(JobRow.id.in_(chunk))
+        ):
+            jobs[job_id] = (posting_id, key)
+    ids = sorted({p for p, _k in jobs.values() if p is not None})
+    keys = sorted({k for p, k in jobs.values() if p is None})
+    by_id: dict[int, tuple[str | None, str, str | None]] = {}
+    by_key: dict[str, tuple[str | None, str, str | None]] = {}
+    columns = (PostingRow.id, PostingRow.key, PostingRow.closed_at, PostingRow.vendor, PostingRow.board_token)
+    for wanted, column in ((ids, PostingRow.id), (keys, PostingRow.key)):
+        for start in range(0, len(wanted), chunk_size):
+            rows = session.execute(
+                select(*columns).where(column.in_(wanted[start : start + chunk_size]), PostingRow.source_kind == "ats")
+            ).all()
+            for posting_id, key, closed_at, vendor, token in rows:
+                by_id[posting_id] = by_key[key] = (closed_at, vendor, token)
+    tokens = sorted({t for _c, _v, t in by_id.values() if t})
+    fresh_since = iso(now - int(wera().crawler.refresh.max_hours * 3_600_000))
+    fresh: set[tuple[str, str]] = set()
+    for start in range(0, len(tokens), chunk_size):
+        for vendor, token, checked, status, due_at in session.execute(
+            select(
+                CompanyRow.vendor, CompanyRow.token, CompanyRow.last_checked_at, CompanyRow.last_status, CompanyRow.next_due_at
+            ).where(CompanyRow.token.in_(tokens[start : start + chunk_size]))
+        ):
+            # `next_due_at` is the crawler's: a board only the per-account watchlist read has none.
+            if status == "ok" and due_at is not None and checked is not None and checked >= fresh_since:
+                fresh.add((vendor, token))
+    out: dict[str, str] = {}
+    for job_id, (posting_id, key) in jobs.items():
+        found = by_id.get(posting_id) if posting_id is not None else by_key.get(key)
+        if found is None:
+            continue
+        closed_at, vendor, token = found
+        if closed_at is not None:
+            out[job_id] = "gone"
+        elif (vendor, token) in fresh:
+            out[job_id] = "open"
+    return out
 
 
 def _board_of(ats: Any) -> str:

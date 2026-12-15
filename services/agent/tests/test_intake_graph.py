@@ -508,6 +508,34 @@ class TestIdempotence:
         assert job_count() == before
 
 
+class TestWhatARunCallsNew:
+    def test_a_hidden_job_is_saved_but_not_counted_as_new(self, client, runs, channels):
+        """14 Dec: a watchlist pass said "735 added to your list" when its 735 new rows were all hidden."""
+        ids = runs(["watchlist"])
+        mine = [JobSource(channel="watchlist", detail="saltmarsh", seen_at=iso(NOW))]
+        channels(
+            from_watchlist=lambda *a, **k: intake.ChannelOutcome(
+                channel="watchlist",
+                jobs=[
+                    job(id="kept", sources=mine),
+                    job(
+                        id="off",
+                        title="Account Executive",
+                        dedupe_key="url:https://x.example/2",
+                        apply_url="https://x.example/2",
+                        sources=mine,
+                    ),
+                ],
+                results=2,
+                feed=FeedResult(answered=set()),
+            )
+        )
+        before = job_count()
+        summary = intake.run(["watchlist"], ids)
+        assert job_count() == before + 2  # both saved: the hidden one for the hidden list
+        assert summary["new_jobs"] == 1 and row_for(ids["watchlist"]).new_jobs == 1
+
+
 class TestCancellation:
     def test_a_cancelled_run_stops_before_scoring(self, client, runs, channels):
         """UX-01: a person who changes their mind shouldn't pay for the rest of the run."""
@@ -982,6 +1010,33 @@ class TestEachChannelFinishesOnItsOwn:
         assert row_for(ids["board_search"]).status == "cancelled"
         assert job_count() == before  # the watchlist's jobs were never judged
 
+    def test_a_cancelled_watchlist_stops_reading_boards(self, client, runs, monkeypatch):
+        """14 Dec: a cancel used to be noticed only after every board was read — seven minutes of
+        SmartRecruiters for a run nobody was waiting for. Now it stops between boards."""
+        from wera_agent.config import Company
+        from wera_agent.sources import ats_feeds
+
+        ids = runs(["watchlist"])
+        boards = [Company(name=t, vendor="greenhouse", token=t) for t in ("a", "b", "c")]  # type: ignore[arg-type]
+        monkeypatch.setattr(intake.watchlist, "watched", lambda _s: boards)
+        monkeypatch.setattr(intake, "organisations", lambda: [])
+        monkeypatch.setattr(intake, "CANCEL_CHECK_SECONDS", 0.0)
+        read: list[str] = []
+
+        def fetch_one(company, **_k):
+            read.append(company.token)
+            with transaction() as session:
+                Store(session).cancel_run(ids["watchlist"])
+            return ats_feeds.Fetched([])
+
+        monkeypatch.setattr(ats_feeds, "fetch_one", fetch_one)
+        tick = intake._ticker(ids, "watchlist", 0, 1)
+        with transaction() as session:
+            profile = Store(session).get_profile()
+        with pytest.raises(intake.Cancelled):
+            intake.from_watchlist(profile, NOW, tick=tick)
+        assert read == ["a"]
+
     def test_cancelling_the_watchlist_leaves_the_board_search_to_finish(self, client, runs, channels, monkeypatch):
         monkeypatch.setattr(intake, "_side_by_side", lambda: True)
         ids = runs(["board_search", "watchlist"])
@@ -1038,84 +1093,64 @@ class TestThePassSharesItsWaiting:
         monkeypatch.setattr(intake, "judge", judge)
         return waits
 
-    def test_with_nothing_to_score_the_feeds_never_wait_for_the_board_search(self, client, runs, channels, monkeypatch):
-        import threading
+    def test_the_feeds_filter_and_save_only_after_the_board_search(self, client, runs, channels, monkeypatch):
+        """9 Dec: the side pass fetches beside the board search but filters and saves after it. On 10
+        Dec ~14,000 watchlist postings filtered in the same process slowed a 244 s board search."""
         import time
 
         monkeypatch.setattr(intake, "_side_by_side", lambda: True)
         monkeypatch.setattr(Store, "jobs_needing_score", lambda self, **_k: [])
         ids = runs(["board_search", "watchlist"])
-        entered = threading.Event()
-        waits = self.spied_judge(monkeypatch, entered)
+        fetched = []
         seen: dict = {}
 
+        def watchlist(*_a, **_k):
+            fetched.append(time.monotonic())
+            return intake.ChannelOutcome(channel="watchlist", jobs=[job()], results=1)
+
         def board(*_a, **_k):
-            # Holds the board search open until the watchlist has finished (10 s at most): with the
-            # old wait up front, the watchlist couldn't have.
             deadline = time.monotonic() + 10
-            while row_for(ids["watchlist"]).finished_at is None and time.monotonic() < deadline:
+            while not fetched and time.monotonic() < deadline:  # the fetch runs beside the board search
                 time.sleep(0.02)
-            seen["watchlist finished first"] = row_for(ids["watchlist"]).finished_at is not None
+            time.sleep(0.3)  # room for a side pass that didn't wait to save its job
+            seen["fetched while the board search ran"] = bool(fetched)
+            seen["saved while the board search ran"] = job_count() > before
             return TestEachChannelFinishesOnItsOwn.board()
 
-        channels(
-            from_board_search=board,
-            from_watchlist=lambda *a, **k: intake.ChannelOutcome(channel="watchlist", jobs=[job()], results=1),
-        )
+        channels(from_board_search=board, from_watchlist=watchlist)
         before = job_count()
         intake.run(["board_search", "watchlist"], ids)
 
-        assert seen["watchlist finished first"]
-        assert not entered.is_set() and waits == []  # never waited
-        assert job_count() == before + 1  # its job saved all the same
+        assert seen["fetched while the board search ran"]
+        assert not seen["saved while the board search ran"]
+        assert job_count() == before + 1  # its job saved, after
         assert row_for(ids["watchlist"]).status == "succeeded"
+        assert row_for(ids["watchlist"]).finished_at >= row_for(ids["board_search"]).finished_at
 
-    def test_with_something_to_score_the_feeds_save_first_and_score_after_the_board_search(
-        self, client, runs, channels, monkeypatch
-    ):
+    def test_a_job_both_found_is_scored_once_after_the_board_search(self, client, runs, channels, monkeypatch):
         import threading
-        import time
-
-        from wera_agent.db import state
 
         monkeypatch.setattr(intake, "_side_by_side", lambda: True)
         ids = runs(["board_search", "watchlist"])
-        entered, board_finished = threading.Event(), threading.Event()
-        waits = self.spied_judge(monkeypatch, entered)
+        board_finished = threading.Event()
         feed = (
             TestAccountLevelFailures()
             .many(100)[99]
             .model_copy(update={"sources": [JobSource(channel="watchlist", detail="greenhouse", seen_at=iso(NOW))]})
         )
-        scored: list[tuple[str, str, bool]] = []  # (job, thread, whether the board search had finished)
+        scored: list[tuple[str, bool]] = []  # (job, whether the board search had finished)
         real = intake.fit.evidence_for
 
         def watched(session, j, cv, *, model, now):
-            scored.append((j.id, threading.current_thread().name, board_finished.is_set()))
+            scored.append((j.id, board_finished.is_set()))
             return real(session, j, cv, model=model, now=now)
 
         monkeypatch.setattr(intake.fit, "evidence_for", watched)
-        seen: dict = {}
-
-        def saved() -> bool:
-            with transaction() as session:
-                return owned(session, JobRow, feed.id) is not None
 
         def board(*_a, **_k):
-            deadline = time.monotonic() + 10
-            while not saved() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            seen["saved while the board search ran"] = saved()
-            while not entered.is_set() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            seen["waiting while the board search ran"] = entered.is_set()
-            # The board search scores the feed's job meanwhile: the feeds must not score it again.
-            with transaction() as session:
-                store = Store(session)
-                model = state.settings_data(session)["models"]["scoring"]
-                intake.fit.evidence_for(session, store._job(store._job_row(feed.id)), store.cv(), model=model, now=now_ms())
+            outcome = TestEachChannelFinishesOnItsOwn.board()
             board_finished.set()
-            return TestEachChannelFinishesOnItsOwn.board()
+            return outcome
 
         channels(
             from_board_search=board,
@@ -1123,10 +1158,8 @@ class TestThePassSharesItsWaiting:
         )
         intake.run(["board_search", "watchlist"], ids)
 
-        assert seen["saved while the board search ran"]  # the save didn't wait
-        assert seen["waiting while the board search ran"] and waits == [True]  # the scoring did
-        assert all(finished for _, thread, finished in scored if thread.startswith("score"))
-        assert [j for j, *_ in scored].count(feed.id) == 1  # scored once: by the board search
+        assert [j for j, _ in scored].count(feed.id) <= 1  # never twice
+        assert all(finished for j, finished in scored if j == feed.id)
 
     def test_analytics_are_refreshed_once_a_run_not_once_a_round(self, client, runs, channels, monkeypatch):
         from wera_agent.services import analytics

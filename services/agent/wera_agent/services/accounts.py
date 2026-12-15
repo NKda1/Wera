@@ -70,7 +70,9 @@ def starting_settings(now: int, *, demo: bool) -> dict[str, Any]:
     return {
         "redactContact": True,
         "weeklyBudgetUsd": cfg.weekly_budget_usd,
-        "spentThisWeekUsd": 1.84 if demo else 0,
+        # The demo's week, as a share of the budget (8 Dec): $1.84 was 37% of the old $5, and over
+        # the $1.50 budget it would have opened every demo with the budget used up.
+        "spentThisWeekUsd": round(cfg.weekly_budget_usd * 0.37, 2) if demo else 0,
         "cvPages": cfg.cv_pages,
         "baseUrl": env.llm_base_url,
         "models": cfg.models.model_dump(),

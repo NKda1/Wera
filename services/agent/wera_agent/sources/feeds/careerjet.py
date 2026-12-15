@@ -27,7 +27,7 @@ def search(query: FeedQuery, guard: Guard, *, person: Person) -> tuple[list[Lead
     params: dict[str, Any] = {
         "locale_code": CAREERJET_LOCALES[query.country],
         "keywords": query.title,
-        "page_size": PER_SEARCH,
+        "pagesize": PER_SEARCH,  # 14 Dec, live: v4 ignores `page_size` (20 a page)
         "sort": "date",
         "fragment_size": 300,
         "user_ip": person.ip,

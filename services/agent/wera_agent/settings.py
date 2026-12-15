@@ -99,9 +99,6 @@ class Settings(BaseSettings):
     # SRCH-31 (22 Nov): Himalayas' remote jobs, a `Bearer` key from himalayas.app/api. Sent from
     # this server only, as its terms require; never to the browser.
     himalayas_api_key: SecretStr | None = None
-    # SRCH-31 (22 Nov): The Muse's key is optional — without one its public API still answers, at a
-    # lower hourly limit. Sent as `api_key`, never part of a shared answer's key.
-    themuse_api_key: SecretStr | None = None
     # SRCH-32 (22 Nov): Jooble's key, which goes in the request's path (`/api/<key>`).
     jooble_api_key: SecretStr | None = None
     # Careerjet also wants a Referer: the site its searches are made from. WERA's own web app here;

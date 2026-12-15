@@ -23,6 +23,13 @@ models:
   # 3 Dec: the Upskills page's AI summary (`upskills.summary`) — picks the easiest wins from
   # candidates code chose and says where each goes on the CV. Every number in it is code's.
   summary: openai/gpt-6-luna
+  # 9 Dec: `keywords.extract` alone. Every scored job waits on it beside `fit.score`, and on
+  # qwen3.7-flash — served only by Alibaba — it took p50 3.1 s, p95 7.1 s over 464 calls while
+  # `fit.score` on Wafer took 0.9 s. Golden set, keyword recall and median seconds per ad:
+  # qwen3.7-flash 87–88%, 3.6 s; qwen3.8-27b on Wafer 95–96%, 2.8–3.0 s (twice the cost);
+  # mistral-small-3.2 93.9%, 7.8 s; gemini-2.5-flash-lite 96.7%, 2.4 s, at ~$0.35 per 1,000 calls.
+  # The prompt is the job ad alone (the CV is validation context, never sent).
+  extract: google/gemini-2.5-flash-lite
 
 # Tried in order when the tier's model fails with a transport or server error. A different
 # vendor first, so a provider outage doesn't take every attempt with it.
@@ -33,6 +40,7 @@ fallbacks:
   writing: [deepseek/deepseek-v4.1-flash-1017]
   optimise: [z-ai/glm-5.3-flash]
   summary: [qwen/qwen3.8-27b]
+  extract: [qwen/qwen3.7-flash]
 
 # USD per million tokens, used to price llm_calls rows and enforce the weekly budget (COST-01).
 # Read from OpenRouter's /models on 2026-10-17 — re-check after changing a model id, because a
@@ -85,7 +93,9 @@ tasks:
   # 1500, up from 900 (and 600 before that): each term carries a category, and up to 8 soft
   # skills ride along in their own bucket (`ExtractedKeyword`). On 13 Nov 4 of 21 calls stopped at
   # exactly 900 tokens on 1,800-token ads and were retried; the room is free unless it's used.
-  keywords.extract: { tier: fast, max_tokens: 1500, reasoning: "off" }
+  # 3000, up from 1500 (14 Dec): gemini-2.5-flash-lite lists more terms than qwen did — 42 of 173
+  # calls on 12–14 Dec stopped at ~1,470 tokens, while whole answers ran to 1,270.
+  keywords.extract: { tier: extract, max_tokens: 3000, reasoning: "off" }
   # The job-description rubric, once per drafted pack (`nodes.analyse`). Short quotes and a few
   # labels; no thinking, because what it does is find sentences, not reason about them.
   job.analyse: { tier: fast, max_tokens: 900, reasoning: "off" }
@@ -294,18 +304,22 @@ guard:
     himalayas: 1440 # 22 Nov: Himalayas refreshes its jobs daily, and its terms ask to cache where you can
     # 22 Nov: Arbeitnow's pages are read once a day this way — the day's first search pays, the rest are free.
     arbeitnow: 1440
-    themuse: 1440
     jooble: 1440
   lock_seconds: 15 # one caller asks; the others wait up to this for its answer
   breaker:
     failures: 3 # inside window_seconds, each after its own retries; a final 429 opens it at once
     window_seconds: 60
     open_seconds: 60
+  # 8 Dec (M31): a plan's month, spread evenly over its days (`daily` = month ÷ 30) unless `daily`
+  # names the provider itself. Serper: the 50k credits bought before launch, over a month (~1,666 a
+  # day; searches stop at `stop_at` of it, lookups may use the rest). Firecrawl: the plan's 5,000
+  # credits a month (~166 a day) — the first meter that sees every account's Firecrawl spend, not
+  # only one account's week. Change both when the plans change.
+  monthly:
+    serper: 50000
+    firecrawl: 5000
   daily:
-    # 23 Nov, the user: searches 200 a day, 50 kept for lookups. Google's tiers stop at `stop_at`
-    # (0.8, so 200); finding a lead's original, an aggregator's copy and a preview's read may use
-    # the whole 250 (`Guard.spent(lookups=True)`). Was 200 (22 Nov), searches stopping at 160.
-    serper: 250
+    # 23 Nov, the user: searches 200 a day, 50 kept for lookups (now from `monthly` above, 8 Dec).
     # 17 Nov: the APIs are now asked in every ticked country, not the first three alphabetically,
     # so each has a day's ceiling too. Set to your accounts' own limits; these are cautious guesses.
     adzuna: 200
@@ -313,8 +327,12 @@ guard:
     himalayas: 2000 # 22 Nov: its own limit is 10,000 a day (and 60 a minute)
     # 22 Nov, cautious guesses: none of the three states a daily limit on its API page.
     arbeitnow: 200
-    themuse: 300
     jooble: 300
+    # 14 Dec, cautious guesses (neither states a daily limit): room for the nightly harvest
+    # (Reed ≤ 2 pages × 10 roles + 200 details; USAJOBS ≤ 6 pages) inside the scheduled share
+    # (`stop_at`), the rest for searches (Reed ≤ 8 a search, USAJOBS ≤ 3).
+    reed: 1000
+    usajobs: 300
   stop_at: 0.8
 
 # SRCH-31/32: the job APIs, asked before Serper's first tier (they are "tier 0"). Keys go in
@@ -383,26 +401,17 @@ feeds:
     terms_reviewed_on: 2026-11-22
     max_pages: 10
     max_leads: 40
-  # SRCH-31 (22 Nov): The Muse, mostly US and strong on entry level, each job's full text. No keyword
-  # search: asked by the role's family (its categories), Entry Level (and Internship), a ticked US
-  # city or "Flexible / Remote", pages 1–2. THEMUSE_API_KEY is optional (it raises the hourly
-  # limit). Terms: not read — themuse.com/developers/api/v2 refused WERA's reader (403) on 22 Nov;
-  # read them, and any attribution they ask for, before setting the date.
-  # Off (22 Nov): every server call to /api/public/jobs, on www. and bare themuse.com, answers 403
-  # from Cloudflare with `cf-mitigated: challenge` — a bot check, which WERA never works around
-  # (SRCH-22, §11.3). Turn it back on once a THEMUSE_API_KEY gets through, or The Muse allows
-  # server-side calls; the adapter (feeds/themuse.py) is built to their documented answer.
-  themuse:
-    enabled: false
-    terms_reviewed_on: 2026-11-22
-    max_searches: 4
+  # 14 Dec: The Muse removed — Cloudflare's bot check refused every server call (22 Nov on).
   # SRCH-32 (22 Nov): Jooble, snippets from its country sites behind a tracked jooble.org link that
   # is never fetched; each lead's original is looked for with Serper, the rest are previews. Needs
   # JOOBLE_API_KEY (it goes in the request's path). Terms: none stated on jooble.org/api/about; the
   # site's terms (jooble.org/info/terms) forbid copying its content for republication and automatic
   # access to the site, and say nothing of the API or attribution. Read both before setting the date.
+  # Off (14 Dec, the user): its leads were duds — the tracked jooble.org link Cloudflare blocks in the
+  # browser ("Sorry, you have been blocked"), the original rarely found — and they took reads from the
+  # other sources' floors (`targets.source_floor`), which now share Jooble's out among themselves.
   jooble:
-    enabled: true
+    enabled: false
     terms_reviewed_on: 2026-11-22
     max_searches: 12
 
@@ -430,7 +439,9 @@ crawl_cache:
   search_minutes: 360 # 6h
   card_minutes: 2880 # 48h
   unreadable_minutes: 2880 # 48h
-  max_entries: 500
+  # 8 Dec (M31): 500 → 20,000. Shared by every account, 500 held minutes of reads at scale, so
+  # nearly every page was paid for again; at ≤ 200 KB a payload this is at most ~4 GB, usually far less.
+  max_entries: 20000
   max_payload_bytes: 200000
 
 # ATS-05: how many searches one board-discovery pass may run. Its own budget rather than a
@@ -439,6 +450,44 @@ crawl_cache:
 # board search. 3 Dec: two searches a title now (the original three vendors, then the newer
 # six), so 16 searches covers eight watch titles, at 32 credits a week.
 discovery_max_queries: 16
+
+# 8 Dec (M33): which ATS vendors' boards WERA reads (`ats_feeds.vendor_allowed`). Every vendor with a
+# reader is read unless `enabled: false` — the nine older ones need no entry; Pinpoint, Gem and
+# Polymer are listed so they can be switched off. A board of a switched-off vendor is never fetched,
+# watched or adopted. 14 Dec, the user: Workday, Rippling, Breezy and Manatal employer boards were
+# removed — their terms don't allow commercial use (the organisations' Workday sites, SRCH-34, stay).
+ats_vendors:
+  pinpoint: { enabled: true }
+  gem: { enabled: true }
+  polymer: { enabled: true }
+
+# 9 Dec (M36): discovery at scale — every board WERA can find goes into the shared table, where the
+# crawler reads it for everyone. Each pass confirms a board with one fetch (it must answer, with jobs);
+# a gated vendor's board is recorded, not fetched. The scheduled passes are OFF until switched on here;
+# `wera discover saved|gaps|commoncrawl` and `wera companies retag` run them by hand whatever these say.
+discovery:
+  # A fetched board that didn't answer, or had no jobs, is recorded (not in service) and left alone this
+  # long, so a bounded pass moves on to boards it hasn't tried.
+  retry_days: 14
+  saved: # 05:00 UTC: boards named by every account's open jobs and the corpus's open feed postings
+    enabled: false
+    max_fetches: 200 # confirming fetches a night, the boards most links name first
+  retag: # 05:30 UTC: each board's role families and countries from its own open postings
+    enabled: false
+  gaps: # 00:30 UTC: Serper site: searches where what accounts want outruns what the corpus holds
+    enabled: false
+    serper_share: 0.1 # of guard.daily.serper (~166 of ~1,666), and never the lookups' reserve
+    postings_per_account: 50 # a (role family × country) is a gap below this many open postings per account
+    sites_per_query: 4 # site: operators OR'd into one query
+    pages: 3 # a query's results page rotates daily through these
+    max_fetches: 100
+  commoncrawl: # manual only: `wera discover commoncrawl [--vendor v] [--limit N] [--page N] [--dry-run]`
+    max_confirm: 200 # boards confirmed a run, one paced fetch each
+    max_pages: 5 # CDX pages read per URL pattern a run (`--page` carries on from where one stopped)
+    delay_seconds: 2.0 # between requests to index.commoncrawl.org: one at a time, never in parallel
+    retries: 4 # on its 503 "slow down", each after a doubling wait from retry_seconds
+    retry_seconds: 10.0
+    timeout_seconds: 60.0
 
 # MATCH-05: how many jobs a day reach the scoring tier. The day's ceiling, across every run and
 # every "score more" — batching below changes *when* a job is paid for, never how many are.
@@ -591,12 +640,18 @@ lifecycle:
   max_boards_per_sweep: 40 # employers, not jobs: one fetch covers every job on a board
   max_http_checks: 150
   archive_after_days: 30 # NORM-07, measured on max(lastSeen, lastConfirmedAt)
+  # 13 Dec (M37): read a job's corpus posting instead of fetching its board, for boards the crawler
+  # read in the last crawler.refresh.max_hours. On only once `wera crawler` runs.
+  from_corpus: false
 
 # ATSC-03's target coverage. `nodes/ats.py:reconcile_skills` adds master-CV-backed keywords to
 # the skills line until coverage clears this, then stops — a line carrying every term the post
 # mentioned passes the robot and reads as keyword spam to the person who sees it next.
 ats_threshold: 0.75
-weekly_budget_usd: 5
+# 8 Dec (M31): $5 → $1.50, the user's choice. $5 a week let a heavy account cost up to ~$21.70 a
+# month in model calls against a price of ~£10; $1.50 is ~$6.50 a month at most. Typical use is far
+# under it, and the day's 100 scores (`max_scored_per_day`) still applies.
+weekly_budget_usd: 1.5
 cv_pages: 1
 
 # SRCH-27: a "Clear jobs" control in Settings (and `wera jobs clear`) that deletes every job,
@@ -624,3 +679,115 @@ job_description_limit: 6000
 # the number that stops a hang; this one just stops a healthy call being killed.
 llm_timeout_seconds: 180
 llm_max_retries: 1
+
+# 9 Dec (M35): the job APIs harvested in bulk into the `postings` corpus once a day, for everyone
+# (`wera harvest`), and the nightly pre-warm (`wera prewarm`): the most-asked (title × place) questions
+# across every account's profile asked once each, so the day's searches find them already answered.
+# Both run inside each API's scheduled reserve (`guard.scheduled_reserve`), counted on its daily meter
+# but never as one account's share, and paced by the crawler's rate limiter. Each API's own `feeds:`
+# switch and `terms_reviewed_on` still gate it. Adzuna, Careerjet and Jooble are never harvested
+# (pay-per-click, or Careerjet's person's IP): pre-warm only. Off until the matcher reads the corpus.
+harvest:
+  enabled: true
+  hour: 3 # UTC: the daily harvest
+  minute: 30
+  max_age_days: 21 # a feed posting older than this, or past its closing date, is closed (SRCH-24)
+  feeds:
+    # Newest first, 20 a page, stopping at the first page the corpus already holds. A few hundred
+    # calls a day at most, inside its 10,000 a day and 60 a minute.
+    himalayas: { max_pages: 100 }
+    arbeitnow: {} # the pages `feeds.arbeitnow.max_pages` names, shared with the day's searches
+    # The UK only when an account looks there: its most-wanted roles nationwide, 100 a page, and a
+    # details call for each posting new to the corpus.
+    reed: { max_pages: 2, max_queries: 10, max_details: 200 }
+    usajobs: { max_pages: 6, days: 2 } # the US only when an account looks there: the last two days, 500 a page
+  hosts:
+    himalayas.app: { rps: 0.8, burst: 2 } # under its 60 a minute
+    www.arbeitnow.com: { rps: 1.0, burst: 2 }
+    www.arbeitnow.co.uk: { rps: 1.0, burst: 2 }
+    www.reed.co.uk: { rps: 1.0, burst: 2 }
+    data.usajobs.gov: { rps: 1.0, burst: 2 }
+  prewarm:
+    enabled: true
+    hour: 4 # UTC, after the harvest
+    minute: 30
+    max_per_provider: 50 # asks per API a night, most-wanted first
+    min_accounts: 1
+    refresh_hours: 12 # an answer with less than this left is asked again, so it lasts the day
+
+# 8 Dec (M32): the shared postings crawler, `wera crawler` (and `WERA_CRAWLER=1` in the container).
+# It reads every enabled board in `companies` on its own schedule into one `postings` corpus, once
+# for everyone. **Shadow only**: nothing user-facing reads the corpus until M34, so it is off here
+# and the watchlist runs as before. `wera crawl once --limit 20` and `wera crawl status` try it.
+crawler:
+  enabled: false
+  concurrency: 8 # boards fetched at once; the per-host rates below set the pace, not this
+  # Requests a second per host, and how many may go at once after a quiet spell. A host's rate is
+  # halved on a 429 or a 5xx (and its Retry-After waited out), then creeps back up, never past this.
+  # Public boards should be asked 1–2 a second (SPEC 11.3). `*.` names every tenant subdomain.
+  default_rps: 1.0
+  default_burst: 2
+  hosts:
+    boards-api.greenhouse.io: { rps: 2.0, burst: 4 } # ~54% of boards; 4 refreshes a day is ~0.5 a second
+    api.lever.co: { rps: 1.5, burst: 3 }
+    api.ashbyhq.com: { rps: 1.5, burst: 3 }
+    apply.workable.com: { rps: 1.0, burst: 2 } # rate-limits sooner than the others
+    api.smartrecruiters.com: { rps: 1.0, burst: 2 } # the list plus a detail call per posting
+    "*.recruitee.com": { rps: 1.0, burst: 2 }
+    "*.jobs.personio.de": { rps: 1.0, burst: 2 }
+    "*.teamtailor.com": { rps: 1.0, burst: 2 }
+    "*.bamboohr.com": { rps: 1.0, burst: 2 }
+  # A vendor's ceiling across all of its hosts: each employer's board is its own subdomain, but they
+  # share one infrastructure, so twenty tenants at a second each would be twenty a second to it.
+  vendor_caps:
+    recruitee: 2.0
+    personio: 2.0
+    teamtailor: 2.0
+    bamboohr: 1.0
+    workable: 1.0
+    smartrecruiters: 1.0
+  # How often a board is read again: about every 2 hours when most reads find it changed, out to
+  # every 48 when it rarely changes (an EWMA of "did this read change it?").
+  refresh:
+    min_hours: 2
+    max_hours: 48
+  lease_seconds: 600 # a claimed board is held this long for its worker
+  max_wait_seconds: 30 # a request waits this long for its host's turn, then the board waits a cycle
+  retries: 2 # per request, for transport errors and 429/5xx, with jittered backoff
+  idle_seconds: 15 # how long an idle worker waits when no board is due
+  embed:
+    enabled: true
+    batch: 64
+    pause_seconds: 1.0 # between batches, so embedding never starves the fetch threads
+    idle_seconds: 60
+  retain_closed_days: 30 # closed postings are deleted after this; the corpus can be re-crawled
+  contact: "WERA/0.1 (+https://github.com/NKda1/Wera)" # the User-Agent: how a board's operator reaches us
+
+# 9 Dec (M34): the watchlist as "match the corpus" — each account's titles and places matched against
+# the crawler's shared postings, instead of every account fetching its own boards. `legacy` (the default)
+# is the old fetch; `shadow` runs both and logs what the matcher would have found, storing nothing from
+# it; `corpus` reads the matches. An account's own mode (`wera match mode --account … corpus`) wins, so
+# one account can go first. `wera worker` matches the accounts the morning pass queues, then again
+# every few hours or when new postings arrive. Check `wera match compare` (recall ≥ 98%) before `corpus`.
+matcher:
+  mode: legacy
+  source_kinds: [ats] # employer boards only; a job API's harvest (M35) stays out of the watchlist
+  workers: 4 # accounts matched at once by `wera worker`
+  every_hours: 3 # an account is matched again after this…
+  new_postings_minutes: 30 # …or sooner, when the corpus has new postings and this long has passed
+  lease_seconds: 900
+  retry_minutes: 5 # a failed pass is retried after this, doubling, up to every_hours
+  idle_seconds: 30
+  lag_seconds: 120 # postings newer than this wait for the next pass, so a late write isn't skipped
+  chunk: 5000 # postings read per query
+  cosine_margin: 0.05 # below the title-meaning bar, for stored (normalised, float16) title vectors
+  refresh_scores: 8 # jobs a pass between the morning ones scores at most; 0 leaves them for the morning
+
+# 13 Dec (M35): corpus-first search. A search reads the account's matches in the shared corpus first,
+# and asks the job APIs, Serper and Firecrawl only when that leaves it short of surface.min. An
+# account's own switch wins (`wera match corpus-first on|off|default`).
+search:
+  corpus_first: false
+  corpus_source_kinds: [ats, feed] # employers' boards and the job APIs' harvest
+  corpus_days: 21 # postings first seen longer ago than this are left out
+  corpus_max: 60 # the most corpus candidates one search saves and judges, best CV match first

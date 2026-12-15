@@ -5,7 +5,7 @@ import logging
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 
-from wera_agent.db.models import Base, MasterCvRow
+from wera_agent.db.models import MIGRATION_ONLY_COLUMNS, Base, MasterCvRow
 from wera_agent.db.session import engine
 from wera_agent.logging import RedactingFilter, redact
 from wera_agent.migrate import upgrade
@@ -21,8 +21,13 @@ def test_exported_schemas_match_the_pydantic_models():
 
 def test_migrations_match_the_models():
     upgrade()
+
+    def modelled(obj, name, kind, reflected, _compare_to):  # noqa: ANN001, ANN202 — Alembic's hook
+        # A Postgres-only column the models leave out on purpose (`MIGRATION_ONLY_COLUMNS`).
+        return not (kind == "column" and reflected and (obj.table.name, name) in MIGRATION_ONLY_COLUMNS)
+
     with engine().connect() as conn:
-        assert compare_metadata(MigrationContext.configure(conn), Base.metadata) == []
+        assert compare_metadata(MigrationContext.configure(conn, opts={"include_object": modelled}), Base.metadata) == []
 
 
 def test_every_step_the_draft_graph_marks_is_a_step_the_contract_knows():

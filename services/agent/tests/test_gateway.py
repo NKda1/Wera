@@ -318,6 +318,29 @@ class TestARunawayReply:
         assert second["provider"]["data_collection"] == "deny"  # never loosened by the retry
 
     @respx.mock
+    def test_a_model_with_one_host_is_retried_on_that_host(self, store, live):
+        """14 Dec: gemini-2.5-flash-lite has one host (Google AI Studio), so steering away from it left
+        none, and OpenRouter's 404 failed every cut-off `keywords.extract` as LLM_UPSTREAM."""
+        none_left = httpx.Response(404, json={"error": {"message": "All providers have been ignored.", "code": 404}})
+        respx.post(COMPLETIONS).mock(side_effect=[ran_on("Google AI Studio"), none_left, reply(GOOD)])
+        assert generate(store).titles
+        first, steered, again = (json.loads(c.request.content) for c in respx.calls)
+        assert steered["provider"]["ignore"] == ["Google AI Studio"]
+        assert "ignore" not in again["provider"] and again["model"] == first["model"]
+        assert (
+            again["max_completion_tokens"] == steered["max_completion_tokens"] > first["max_completion_tokens"]
+        )  # its room stays
+        assert again["provider"]["data_collection"] == "deny"
+
+    @respx.mock
+    def test_another_404_is_still_a_failure(self, store, live):
+        gone = httpx.Response(404, json={"error": {"message": "No endpoints found for this model.", "code": 404}})
+        respx.post(COMPLETIONS).mock(side_effect=[ran_on("Modal"), gone])
+        with pytest.raises(ApiError) as caught:
+            generate(store)
+        assert caught.value.code == "LLM_UPSTREAM" and len(respx.calls) == 2
+
+    @respx.mock
     def test_without_a_named_host_it_moves_to_the_next_model(self, store, live):
         respx.post(COMPLETIONS).mock(side_effect=[ran_on(None), reply(GOOD, model=FALLBACK)])
         assert generate(store).titles

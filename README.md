@@ -14,21 +14,24 @@ your own CV — if it can't, the citation guard drops it.
 
 ## Quickstart
 
-You need [Node 24+](https://nodejs.org) with pnpm (via `corepack`) and
-[uv](https://docs.astral.sh/uv/).
+You need [Node 24+](https://nodejs.org) with pnpm (via `corepack`),
+[uv](https://docs.astral.sh/uv/), a local [Postgres 17](https://www.postgresql.org/) and, for real
+searches, [Redis](https://redis.io/).
 
 ```bash
 git clone <your fork> wera && cd wera
+createdb wera_demo              # demo mode's own database (the agent doesn't create it)
 corepack pnpm install
 corepack pnpm dev
 ```
 
 Open <http://localhost:3000>.
 
-That's it — **no keys, no database, no accounts.** A fresh clone starts in demo mode with a
-fictional CV, a shortlist, and drafted packs to look at. Demo mode makes **zero outbound
-requests**: the model calls are answered by deterministic responders, the network is blocked,
-and the data lives in its own `data/demo.db` so it can never mix with anything real.
+That's it — **no keys, no accounts.** A fresh clone starts in demo mode with a fictional CV, a
+shortlist, and drafted packs to look at. Demo mode makes **zero outbound requests**: the model
+calls are answered by deterministic responders, the network is blocked, and the data lives in its
+own database (`DEMO_DATABASE_URL`, default `postgresql://localhost/wera_demo`) so it can never mix
+with anything real. Demo mode is for looking at the UI; check real behaviour with real keys.
 
 `pnpm dev` starts both processes — the Python agent on `127.0.0.1:8787` and Next.js on `:3000` —
 and generates a fresh `AGENT_TOKEN` that only those two share.
@@ -49,7 +52,8 @@ run. The agent is the only process that reads a key; the web app never holds one
 | `LLM_API_KEY` | OpenRouter. **Set a per-key credit limit on it** — belt and braces with WERA's own weekly budget. |
 | `FIRECRAWL_API_KEY` | Board search. Only the searches themselves now; pages are read locally (see below). |
 | `ALERTS_IMAP_*` | A **dedicated** mailbox for job alerts, with an app password. WERA opens it read-only and never marks anything read. |
-| `DATABASE_URL` | Optional Postgres (`postgresql://…`) instead of SQLite in `data/`. Install the extra: `uv sync --extra postgres`. |
+| `DATABASE_URL` | Postgres for your real data (default `postgresql://localhost/wera`; the hosted beta uses Supabase's session pooler). WERA runs on Postgres only; SQLite is used by the unit tests alone. |
+| `REDIS_URL` | Redis for the search queue, shared provider answers and daily meters (default `redis://127.0.0.1:6379/0`; Upstash when hosted). A search refuses to start without it. |
 | `LOGFIRE_TOKEN` | Optional tracing. Without a token nothing is sent, whatever else is set. |
 
 Your real data starts empty. WERA seeds a CV and a search profile to edit, but never seeds
@@ -67,10 +71,13 @@ real one.
 cd services/agent && uv run wera discover
 ```
 
-Step 3 searches Greenhouse, Lever and Ashby for your titles, confirms each board against its
-live feed, and writes the survivors to `config/companies.yaml` — about 8 Firecrawl credits.
-After that it refreshes itself weekly, and those boards are polled **free**, every morning.
-Add companies by hand whenever you like: an entry you wrote is never removed by discovery.
+Step 3 searches the ATS vendors' board domains (Greenhouse, Lever, Ashby, then Recruitee, Personio,
+Workable, SmartRecruiters, Teamtailor, BambooHR, Pinpoint, Gem and Polymer) for your titles — two
+Firecrawl searches a title, 2 credits each — confirms each board against its live feed, and writes
+the survivors to the shared `companies` table in the database, where your account adopts the ones
+that fit your titles. `config/companies.yaml` holds only the watchlist's settings and any boards you
+pin by hand. After that discovery refreshes itself weekly, and the boards are read **free** every
+morning. A board you added by hand is never removed or retired by discovery.
 
 Then press **Search now** on the Jobs screen for the first real run.
 
@@ -97,7 +104,10 @@ read Google's terms and recorded the date yourself.
 ## What it costs
 
 Model spend is a few dollars a month for one active person — one intake run a day, 25 jobs scored
-a day and ten applications a week — and sits comfortably inside the $5/week default budget:
+a day and ten applications a week — and the default model budget is **$1.50 a week** per account
+(`weekly_budget_usd`; hosted, an account can't raise it above that unless it is an admin). The
+figures below were measured before the cheaper scoring of December (SPEC 3.52, 3.58), so they are
+an upper bound:
 
 | | Monthly |
 |---|---:|
@@ -121,9 +131,10 @@ changing your Firecrawl plan.
 Three caps keep spend bounded, and all of them refuse rather than overspend: a **weekly USD
 budget** on model calls (refused at 100%, warned at 80%), a **per-task deadline** so one call
 can't hang a draft, and a **per-run Firecrawl credit cap** counted in Firecrawl's own units —
-which now bounds *paid* page reads only, since free ones cost nothing to allow. See
-[ARCHITECTURE §9](<WERA system/ARCHITECTURE.md>) for the full breakdown, and `config/wera.yaml`
-to change any of it.
+which now bounds *paid* page reads only, since free ones cost nothing to allow. Above them sit
+platform-wide daily meters per provider (Serper and Firecrawl from their monthly plans). See the
+wiki's [Caching and limits](docs/wiki/Caching-and-limits.md) for the full list, and
+[Config reference](docs/wiki/Config-reference.md) for every key in `config/wera.yaml`.
 
 ---
 
@@ -141,6 +152,7 @@ uv run wera reset                 # delete this mode's database and seed it agai
 uv run wera schemas               # re-export the Pydantic contracts to packages/schemas/json
 uv run wera supabase              # re-export the Postgres schema to supabase/schema.sql
 uv run wera discover              # find ATS boards hiring for your titles (--dry-run to preview)
+uv run wera docs generate         # regenerate the wiki's CLI and config reference pages
 uv run playwright install chromium  # optional: read JavaScript-rendered boards (needs --extra browser)
 uv run wera eval                  # the golden eval (see below)
 uv run pytest -q                  # the agent suite, network blocked
@@ -198,8 +210,12 @@ Browser → Next.js route handlers (BFF) → FastAPI + LangGraph → LangChain �
   drifted from what you wrote is not something the contract can express.
 - **The watchlist maintains itself.** Discovery is paid and weekly; watching is free and daily.
 
-`WERA system/ARCHITECTURE.md` is how it's built; `WERA system/SPEC.md` is what it must do, with
-the requirement ids the code comments refer to.
+**The repo wiki, [`docs/wiki/`](docs/wiki/Home.md), is the place to start**: how a search works,
+the watchlist and shared corpus, scoring, sources, caching and limits, the database, runbooks, a
+glossary and a decision log, plus a generated [CLI reference](docs/wiki/CLI-reference.md) and
+[config reference](docs/wiki/Config-reference.md). `WERA system/SPEC.md` is what WERA must do, with
+the requirement ids the code comments refer to; `WERA system/ARCHITECTURE.md` is the original
+design, and where it disagrees with the wiki, the wiki follows the code.
 
 ---
 

@@ -121,7 +121,7 @@ METER_TTL_SECONDS = 3 * 24 * 60 * 60
 # The smallest share an account gets of a provider's day, however many accounts are calling it.
 ACCOUNT_FLOOR = 5
 # The providers a guard exists for, in the order `wera providers status` shows them.
-PROVIDERS = ("serper", "reed", "usajobs", "reliefweb", "himalayas", "arbeitnow", "themuse", "adzuna", "careerjet", "jooble")
+PROVIDERS = ("serper", "firecrawl", "reed", "usajobs", "reliefweb", "himalayas", "arbeitnow", "adzuna", "careerjet", "jooble")
 
 
 # A company's board answer (A5). Not under `wera:`, so "Clear jobs" leaves a shared fact alone. Kept under 24
@@ -140,14 +140,86 @@ def board_cache_key(vendor: str, token: str) -> str:
     return f"{BOARDS}{vendor}:{token}"
 
 
+def canonical_query(value: Any) -> Any:
+    """A question as a search engine reads it (8 Dec, M31): text casefolded and its whitespace
+    collapsed, at any depth. Every API WERA asks matches words without regard to case, and the
+    same title came in as "Graduate Software Engineer" from one profile and "graduate software
+    engineer" from another — two keys, two paid calls for one answer. Only the key is folded: the
+    request goes out as it was written."""
+    if isinstance(value, str):
+        return " ".join(value.casefold().split())
+    if isinstance(value, dict):
+        return {canonical_query(k): canonical_query(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [canonical_query(v) for v in value]
+    return value
+
+
 def answer_key(provider: str, *parts: Any) -> str:
-    """One query, as the provider would be asked it. Equal queries get equal keys, whoever asks."""
-    blob = json.dumps([provider, *parts], sort_keys=True, default=str, separators=(",", ":"))
+    """One query, as the provider would be asked it. Equal queries get equal keys, whoever asks —
+    and queries that differ only in case or spacing are equal (`canonical_query`)."""
+    blob = json.dumps([provider, *canonical_query(list(parts))], sort_keys=True, default=str, separators=(",", ":"))
     return f"{provider}:{hashlib.sha256(blob.encode()).hexdigest()[:24]}"
+
+
+# A lock is ours to delete only if it still holds our token, checked and deleted in one step
+# (8 Dec, M31): a GET then a DEL could delete a lock that expired in between and passed to another.
+RELEASE = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0
+"""
+
+# 9 Dec (M35): a shared answer's first step in one command — the breaker (when asked), the answer, and the
+# right to fetch it. It was three (TTL, GET, SET NX), and Upstash bills each; at 10,000 accounts most of a
+# job API's traffic is this step. The lock is taken only on a miss, so a hit holds nothing to give back.
+# KEYS: the answer, the lock, the breaker. ARGV: the token, the lock's seconds, '1' to check the breaker.
+# Returns {'open', seconds} | {'hit', answer} | {'led', ''} | {'held', ''}.
+CONSULT = """
+if ARGV[3] == '1' then
+  local ttl = redis.call('TTL', KEYS[3])
+  if ttl > 0 then return {'open', tostring(ttl)} end
+end
+local found = redis.call('GET', KEYS[1])
+if found then return {'hit', found} end
+if redis.call('SET', KEYS[2], ARGV[1], 'NX', 'EX', tonumber(ARGV[2])) then return {'led', ''} end
+return {'held', ''}
+"""
+
+# 9 Dec (M35): the answer kept and the lock let go in one step, in that order. `shared` used to let go first
+# and remember after, so a waiter polling in between saw no lock and no answer, and paid for the call too.
+# KEYS: the answer, the lock. ARGV: the token ('' when this caller holds none), the answer, its seconds.
+KEEP = """
+redis.call('SET', KEYS[1], ARGV[2], 'EX', tonumber(ARGV[3]))
+if ARGV[1] ~= '' and redis.call('GET', KEYS[2]) == ARGV[1] then redis.call('DEL', KEYS[2]) end
+return 1
+"""
+
+# 9 Dec (M35): a waiter's look, in one command: the answer if it has landed, else whether anyone still
+# fetches it. Answer and lock are read together, so "no lock, no answer" means none is coming.
+# KEYS: the answer, the lock. Returns {'hit', answer} | {'wait', '1'} | {'wait', '0'}.
+POLL = """
+local found = redis.call('GET', KEYS[1])
+if found then return {'hit', found} end
+return {'wait', tostring(redis.call('EXISTS', KEYS[2]))}
+"""
+_SCRIPTS: dict[tuple[int, str], Any] = {}
+
+
+def _script(redis: Any, source: str) -> Any:
+    """A Lua script registered once per Redis client, not on every call."""
+    key = (id(redis), source)
+    if key not in _SCRIPTS:
+        _SCRIPTS[key] = redis.register_script(source)
+    return _SCRIPTS[key]
 
 
 def _today() -> str:
     return datetime.now(UTC).date().isoformat()
+
+
+def _text(value: Any) -> str:
+    """A script's reply as text, from a client that decodes replies or one that doesn't."""
+    return value.decode() if isinstance(value, bytes) else str(value)
 
 
 @dataclass
@@ -165,6 +237,11 @@ class Guard:
     account: str | None = None
     # A scheduled run's guard (31 Nov): it may use the whole of a searches' share, not the part kept back.
     scheduled: bool = field(default_factory=is_scheduled)
+    # 9 Dec (M35): work done once for every account — the job-API harvest and the nightly pre-warm. Its calls
+    # count on the day's meter, up to the ceiling its run has, but never as one account's share: split
+    # with the accounts it would get a 1/(accounts + 1) part, five calls a day at 10,000 accounts. Nor is it
+    # counted among the active accounts, so it never shrinks theirs.
+    pooled: bool = False
 
     # -- answers, and the caller fetching one ---------------------------------------------------
 
@@ -178,8 +255,10 @@ class Guard:
             return None
 
     def remember(self, key: str, value: Any) -> None:
-        minutes = self.config.cache_minutes_by.get(self.provider, self.config.cache_minutes)
-        self._call("set", f"{ANSWERS}{key}", json.dumps(value), ex=minutes * 60)
+        self._call("set", f"{ANSWERS}{key}", json.dumps(value), ex=self._answer_seconds())
+
+    def _answer_seconds(self) -> int:
+        return self.config.cache_minutes_by.get(self.provider, self.config.cache_minutes) * 60
 
     def lead(self, key: str) -> str | None:
         """Take the right to fetch `key`. A token while it's held; None when another caller has it.
@@ -192,8 +271,12 @@ class Guard:
 
     def release(self, key: str, token: str) -> None:
         """Give it up, if it is still ours: a lock that expired may have passed to someone else."""
-        if self._call("get", f"{LOCKS}{key}") == token:
-            self._call("delete", f"{LOCKS}{key}")
+        if self.redis is None:
+            return
+        try:
+            _script(self.redis, RELEASE)(keys=[f"{LOCKS}{key}"], args=[token])
+        except Exception:  # noqa: BLE001 — an unreleased lock expires on its own after `lock_seconds`
+            return
 
     def wait_for(self, key: str) -> Any | None:
         """The answer another caller is fetching, once it lands. None if it lets go without one
@@ -201,36 +284,113 @@ class Guard:
         deadline = self.clock() + self.config.lock_seconds
         delay = POLL_SECONDS
         while self.clock() < deadline:
-            if (found := self.answer(key)) is not None:
+            landed, found = self._poll(key)
+            if landed:
                 return found
-            if not self._call("exists", f"{LOCKS}{key}"):
-                return self.answer(key)
+            if found is None:
+                return None  # no lock and no answer: the caller fetching it let go without one
             # Never sleep past the deadline: the lock's wait is what the waiter agreed to, and a longer one would
             # let a search overrun it.
             self.sleep(min(delay * random.uniform(0.8, 1.2), max(deadline - self.clock(), 0)))
             delay = min(delay * 1.5, POLL_MAX_SECONDS)
         return None
 
-    def shared(self, key: str, fetch: Callable[[], Any | None]) -> tuple[Any | None, str]:
+    def _poll(self, key: str) -> tuple[bool, Any | None]:
+        """(True, the answer) once it has landed; else (False, True) while someone still fetches it and
+        (False, None) when nobody does. One command (`POLL`, 9 Dec, M35); two, as before, on a Redis that
+        can't run scripts."""
+        if self.redis is None:
+            return False, None
+        try:
+            state, value = _script(self.redis, POLL)(keys=[f"{ANSWERS}{key}", f"{LOCKS}{key}"])
+        except Exception:  # noqa: BLE001 — the same look, a command at a time, each swallowing its own error
+            if (found := self.answer(key)) is not None:
+                return True, found
+            if not self._call("exists", f"{LOCKS}{key}"):
+                found = self.answer(key)
+                return (True, found) if found is not None else (False, None)
+            return False, True
+        if _text(state) == "hit":
+            try:
+                return True, json.loads(value)
+            except ValueError:
+                return False, None  # an answer nobody can read: ask for it again
+        return False, (True if _text(value) == "1" else None)
+
+    def shared(self, key: str, fetch: Callable[[], Any | None], *, breaker: bool = False) -> tuple[Any | None, str]:
         """The answer to `key`: remembered, waited for while another caller fetches it, or fetched.
         Returns it with how: "cached", "coalesced", "fetched", or "failed" when `fetch` gave None.
-        Only an answer is remembered; a failure is never cached (SRCH-10's rule)."""
-        if (known := self.answer(key)) is not None:
-            return known, "cached"
-        token = self.lead(key)
-        if token is None:
+        Only an answer is remembered; a failure is never cached (SRCH-10's rule).
+
+        9 Dec (M35): a miss is three Redis commands, not six — the answer and the lock in one step
+        (`CONSULT`), the meter's (`take`, inside `fetch`), and the answer kept with the lock let go in
+        one more (`KEEP`); a hit is one. With `breaker`, an open breaker is checked in the first step
+        too and answers (None, "breaker open Ns") — `feeds.call`'s check, without a command of its own."""
+        state, held = self._consult(key, breaker=breaker)
+        if state == "open":
+            return None, f"breaker open {held}s"
+        if state == "hit":
+            return held, "cached"
+        token: str | None = held if state == "led" else None
+        if state == "held":
             if (waited := self.wait_for(key)) is not None:
                 return waited, "coalesced"
             token = self.lead(key)
         try:
             value = fetch()
-        finally:
+        except BaseException:
             if token is not None:
                 self.release(key, token)
+            raise
         if value is None:
+            if token is not None:
+                self.release(key, token)
             return None, "failed"
-        self.remember(key, value)
+        self._keep(key, value, token)
         return value, "fetched"
+
+    def _consult(self, key: str, *, breaker: bool) -> tuple[str, Any]:
+        """("open", seconds), ("hit", answer), ("led", token) or ("held", None), in one command. Without
+        Redis there is nobody else to wait for, so the caller leads; on one that can't run the script,
+        the same steps a command at a time."""
+        token = secrets.token_hex(8)
+        if self.redis is None:
+            return "led", token
+        try:
+            state, value = _script(self.redis, CONSULT)(
+                keys=[f"{ANSWERS}{key}", f"{LOCKS}{key}", f"{METER}breaker:{self.provider}"],
+                args=[token, self.config.lock_seconds, "1" if breaker else "0"],
+            )
+        except Exception:  # noqa: BLE001 — each step below swallows its own error, as before 9 Dec
+            if breaker and (seconds := self.open_for()):
+                return "open", seconds
+            if (known := self.answer(key)) is not None:
+                return "hit", known
+            led = self.lead(key)
+            return ("led", led) if led else ("held", None)
+        state = _text(state)
+        if state == "open":
+            return "open", int(_text(value))
+        if state == "hit":
+            try:
+                return "hit", json.loads(value)
+            except ValueError:  # an answer nobody can read is no answer: fetch it, as `answer` would
+                led = self.lead(key)
+                return ("led", led) if led else ("held", None)
+        return ("led", token) if state == "led" else ("held", None)
+
+    def _keep(self, key: str, value: Any, token: str | None) -> None:
+        """The answer remembered, then the lock (when `token` holds it) let go: one command."""
+        if self.redis is None:
+            return
+        try:
+            _script(self.redis, KEEP)(
+                keys=[f"{ANSWERS}{key}", f"{LOCKS}{key}"], args=[token or "", json.dumps(value), self._answer_seconds()]
+            )
+        except Exception:  # noqa: BLE001 — remembered and let go one at a time, each swallowing its own error
+            self.remember(key, value)
+            if token is not None:
+                self.release(key, token)
 
     # -- a company's board, shared by every account that watches it (A5, 30 Nov) ---------------
 
@@ -323,9 +483,10 @@ class Guard:
         daily = self.daily
         today, owner = self.today(), self._owner()
         ceiling = -1 if daily is None else (daily if lookups else self._search_ceiling())
-        account_ceiling = -1 if daily is None or lookups else ceiling
+        # A pooled guard's calls are everyone's (9 Dec, M35): the day's ceiling bounds them, no account's share.
+        account_ceiling = -1 if daily is None or lookups or self.pooled else ceiling
         try:
-            script = self.redis.register_script(TAKE)
+            script = _script(self.redis, TAKE)
             verdict = int(
                 script(
                     keys=[
@@ -388,7 +549,9 @@ class Guard:
         return f"{METER}account:{self.provider}:{self.today()}:{account or self._owner()}"
 
     def _active_set(self) -> str:
-        return f"{METER}active:{self.provider}:{self.today()}"
+        # A pooled guard is noted apart (9 Dec, M35), so the harvest never counts as an account sharing the day.
+        kind = "pooled" if self.pooled else "active"
+        return f"{METER}{kind}:{self.provider}:{self.today()}"
 
     def account_share(self) -> int | None:
         """This account's part of the day's share: the provider's `stop_at` share, split between the

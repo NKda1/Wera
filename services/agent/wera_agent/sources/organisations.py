@@ -31,7 +31,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from string import capwords
 from typing import Any
 
@@ -41,7 +41,7 @@ from ..config import Organisation
 from ..domain import grades
 from ..http import request
 from ..schemas.jobs import Ats, InternationalPost, Location
-from .ats_feeds import FeedJob, FeedResult, html_to_text, remote_mode
+from .ats_feeds import FeedJob, FeedResult, html_to_text, paced, remote_mode, workday_posted, workday_postings
 from .robots import Robots
 
 
@@ -214,42 +214,25 @@ def _taleo_detail(org: Organisation, item: Listed) -> str | None:
 
 
 def _workday_list(org: Organisation) -> list[Listed]:
+    """8 Dec (M33): the paging is `ats_feeds.workday_postings`, shared with employers' own Workday boards."""
     out: list[Listed] = []
-    base = f"https://{org.host}/wday/cxs/{org.tenant}/{org.site}"
-    for offset in range(0, 1000, 20):
-        body = _post(org, f"{base}/jobs", json={"appliedFacets": {}, "limit": 20, "offset": offset, "searchText": ""}).json()
-        rows = body.get("jobPostings") or []
-        for row in rows:
-            path = row.get("externalPath") or ""
-            bullets = [str(b) for b in row.get("bulletFields") or []]
-            deadline = next((re.search(r"(\d{2})/(\d{2})/(\d{4})", b) for b in bullets if "apply" in b.lower()), None)
-            out.append(
-                Listed(
-                    job_id=(bullets[0] if bullets else path.rsplit("_", 1)[-1]),
-                    title=str(row.get("title") or "").strip(),
-                    url=f"https://{org.host}/{org.site}{path}",
-                    location=str(row.get("locationsText") or ""),
-                    posted_at=_workday_posted(row.get("postedOn")),
-                    closes_at=f"{deadline.group(3)}-{deadline.group(1)}-{deadline.group(2)}" if deadline else None,
-                    handle=path,
-                )
+    rows, _whole = workday_postings(f"https://{org.host}/wday/cxs/{org.tenant}/{org.site}", paced(None))
+    for row in rows:
+        path = row.get("externalPath") or ""
+        bullets = [str(b) for b in row.get("bulletFields") or []]
+        deadline = next((re.search(r"(\d{2})/(\d{2})/(\d{4})", b) for b in bullets if "apply" in b.lower()), None)
+        out.append(
+            Listed(
+                job_id=(bullets[0] if bullets else path.rsplit("_", 1)[-1]),
+                title=str(row.get("title") or "").strip(),
+                url=f"https://{org.host}/{org.site}{path}",
+                location=str(row.get("locationsText") or ""),
+                posted_at=workday_posted(row.get("postedOn")),
+                closes_at=f"{deadline.group(3)}-{deadline.group(1)}-{deadline.group(2)}" if deadline else None,
+                handle=path,
             )
-        if not rows or offset + 20 >= int(body.get("total") or 0):
-            break
+        )
     return out
-
-
-def _workday_posted(raw: object) -> str | None:
-    """'Posted Today', 'Posted 3 Days Ago' → a date; 'Posted 30+ Days Ago' → unknown until the
-    posting itself is read (its `startDate`)."""
-    text = str(raw or "").lower()
-    today = datetime.now(UTC).date()
-    if "today" in text:
-        return today.isoformat()
-    if "yesterday" in text:
-        return (today - timedelta(days=1)).isoformat()
-    found = re.search(r"(\d+)\s+days? ago", text)
-    return (today - timedelta(days=int(found.group(1)))).isoformat() if found and "+" not in text else None
 
 
 def _workday_detail(org: Organisation, item: Listed) -> str | None:

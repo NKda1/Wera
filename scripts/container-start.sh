@@ -3,7 +3,9 @@
 #
 #   1. One random AGENT_TOKEN for both processes, unless the environment already sets one.
 #   2. `wera prepare`, once: migrate, seed, settle runs a dead process left running (4 Dec, M5).
-#   3. The schedule in its own process (`wera scheduler`), so only one process runs the jobs.
+#   3. The schedule in its own process (`wera scheduler`), so only one process runs the jobs. With
+#      WERA_CRAWLER=1, the shared postings crawler too (`wera crawler --force`, 8 Dec, M32), and with
+#      WERA_MATCHER=1 the matcher workers (`wera worker`, 9 Dec, M34).
 #   4. The agent (`wera serve`) on loopback only, 127.0.0.1:8787, with AGENT_WORKERS worker processes
 #      (default 2), so a page load doesn't queue behind a search. Both 3 and 4 run with
 #      WERA_PREPARED=1 and WERA_SCHEDULER=external: no worker redoes step 2 or starts a scheduler.
@@ -79,6 +81,25 @@ log "Starting the scheduler."
 (cd "${APP_DIR}" && exec env -u NGROK_AUTHTOKEN "${AGENT_BIN}/wera" scheduler) &
 pids+=("$!")
 names+=("sched")
+
+# --- Crawler (8 Dec, M32): the shared postings corpus, only when WERA_CRAWLER=1. ------------------
+# The variable is this deployment's switch, so it passes --force: `crawler.enabled` in config/wera.yaml
+# is the switch for `pnpm dev` and hand runs, and a crawler refusing to start here would stop the
+# whole container (any process exiting stops the rest).
+if [[ "${WERA_CRAWLER:-0}" == "1" ]]; then
+  log "Starting the crawler."
+  (cd "${APP_DIR}" && exec env -u NGROK_AUTHTOKEN "${AGENT_BIN}/wera" crawler --force) &
+  pids+=("$!")
+  names+=("crawler")
+fi
+
+# --- Matcher workers (9 Dec, M34): accounts in `matcher.mode: corpus`, only when WERA_MATCHER=1. ----------
+if [[ "${WERA_MATCHER:-0}" == "1" ]]; then
+  log "Starting the matcher workers."
+  (cd "${APP_DIR}" && exec env -u NGROK_AUTHTOKEN "${AGENT_BIN}/wera" worker) &
+  pids+=("$!")
+  names+=("worker")
+fi
 
 # --- Agent: loopback only. NGROK_AUTHTOKEN is not its business. -----------------------------------
 log "Starting the agent on 127.0.0.1:${AGENT_PORT} with ${AGENT_WORKERS} worker(s)."

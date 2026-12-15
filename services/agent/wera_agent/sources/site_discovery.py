@@ -153,7 +153,7 @@ def known_hosts(sites: list[Site]) -> set[str]:
 
 def search_hosts(profile: SearchProfile, sites: list[Site], outcome: DiscoveryOutcome) -> list[Candidate]:
     """Ask the open web which hosts carry postings for these titles, and in these places."""
-    from ..sources.firecrawl_search import SEARCH_CREDITS, _retrying, _where
+    from ..sources.firecrawl_search import SEARCH_CREDITS, _retrying, _where, platform_allows
 
     titles = [t.strip() for t in profile.titles if t.strip()]
     if not titles:
@@ -166,6 +166,9 @@ def search_hosts(profile: SearchProfile, sites: list[Site], outcome: DiscoveryOu
     client = _client()
 
     for title in chosen:
+        if not platform_allows(SEARCH_CREDITS):
+            outcome.errors.append("site discovery stopped: the platform's Firecrawl day is used up")
+            break
         query = f'"{title}" jobs{where}'
         # No `include_domains` — that is the whole point — and so, for once, SRCH-03 can be sent
         # as an `exclude_domains` argument. The main search path can't: Firecrawl refuses a

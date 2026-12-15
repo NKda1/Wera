@@ -272,10 +272,11 @@ class TestTheSettings:
         assert 23 * 3600 < r.ttl("wera:answer:adzuna:k") <= 24 * 3600
         assert 5 * 3600 < r.ttl("wera:answer:serper:k") <= 6 * 3600
 
-    def test_the_serper_day_is_250_searches_200_and_50_for_lookups(self):
+    def test_the_serper_day_is_the_months_plan_with_a_fifth_kept_for_lookups(self):
         # 23 Nov, the user: "increase the searches to 200 then retain some left over for look ups".
+        # 8 Dec (M31): the day is the 50k credits bought before launch, spread over a month.
         g = wera().guard
-        assert g.daily["serper"] == 250 and int(g.daily["serper"] * g.stop_at) == 200
+        assert g.daily["serper"] == g.monthly["serper"] // 30 == 1666 and g.stop_at == 0.8
         assert wera().max_serper_queries == 50 and wera().lookups_per_search == 25  # 23 Nov: was 15
         assert wera().source_share.floor_share == 0.5
 
@@ -285,10 +286,13 @@ class TestTheSettings:
 
         monkeypatch.setattr(targets, "connect", lambda: r)
         Guard(r, "serper").count(30)
+        daily = wera().guard.daily["serper"]
+        searches = int(daily * 0.8 * 0.8)  # 31 Nov: stop_at, less the 20% kept for scheduled runs
+        lookups = daily - int(daily * 0.8)
         assert store._google_left(False) == {
-            "googleSearchesLeftToday": 130,
-            "googleSearchesPerDay": 160,  # 31 Nov: 200 less the 20% kept for scheduled runs
-            "lookupsLeftToday": 50,
-            "lookupsPerDay": 50,
+            "googleSearchesLeftToday": searches - 30,
+            "googleSearchesPerDay": searches,
+            "lookupsLeftToday": lookups,
+            "lookupsPerDay": lookups,
         }
         assert store._google_left(True) == {}

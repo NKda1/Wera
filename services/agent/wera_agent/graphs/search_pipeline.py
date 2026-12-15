@@ -58,6 +58,7 @@ from ..tenancy import carried
 from . import intake
 
 if TYPE_CHECKING:
+    from ..match import corpus_first
     from ..sources.crawl_cache import CrawlCache
 
 type Mode = Literal["search", "more"]
@@ -207,6 +208,8 @@ class Piped:
     # 22 Nov, for the log: scored under the fit bar, and new on the list with no score yet.
     under_bar: int = 0
     unscored: int = 0
+    # 13 Dec (M35): what corpus-first read and found (`_corpus_first`); empty when it didn't run.
+    corpus: dict[str, int] = field(default_factory=dict)
 
     @property
     def partial(self) -> bool:
@@ -266,6 +269,7 @@ def run(
                     "sources_dry": out.sources_dry,
                     "previews_saved": out.previews_saved,
                     "previews_read": out.previews_read,
+                    **{f"corpus_{k}": v for k, v in out.corpus.items()},
                 }
             )
     return out
@@ -293,6 +297,14 @@ def _run(
         out.errors += judged.errors
         if out.surfaced >= surface_min or _stops(judged.errors):
             return
+
+    # 13 Dec (M35): corpus-first, when it is on for the account. Its matches in the shared corpus are
+    # judged before the plan is even made; the job APIs, Serper and Firecrawl only top it up.
+    if _corpus_first(out, run_ids, bar, now=now, surface_min=surface_min, surface_max=surface_max):
+        if out.short:
+            out.errors.append(("FEWER_THAN_8", f"Found {out.surfaced} of the {surface_min} a search aims for: {out.short}."))
+        logfire.info("Search surfaced {surfaced} job(s) from the corpus alone", surfaced=out.surfaced, corpus=out.corpus)
+        return
 
     # Stage 1: the plan, and its queries.
     started = time.monotonic()
@@ -720,6 +732,85 @@ def _run(
         short=out.short or "",
         feeds=out.feeds,
     )
+
+
+def _corpus_first(out: Piped, run_ids: dict[str, str], bar: Bar, *, now: int, surface_min: int, surface_max: int) -> bool:
+    """13 Dec (M35): the account's matches in the shared corpus, judged as a search's first tier
+    (`match.corpus_first`). Returns True when the search needs nothing more — `surface_min` found, or
+    something that stops every search (the day's scoring limit, a refused key) — so nothing else is
+    asked or paid for; False when it is off for the account or left the search short."""
+    from ..match import corpus_first
+    from ..services.store import Store
+
+    with transaction() as session:
+        if not corpus_first.enabled(session):
+            return False
+        store = Store(session, now)
+        profile = store.get_profile()
+        cv = store.cv()
+    if profile is None or not profile.titles:
+        return False  # nothing to match by: the plan says so (NO_QUERIES)
+    started = time.monotonic()
+    lo, hi = bar.edges["apis"]
+    bar.at("apis", 0.0, "Looking through the postings WERA already holds for your titles and places")
+    rank = prefilter.lead_ranker(cv, profile.titles, demo_mode=get_settings().wera_demo_mode)
+    with transaction() as session:
+        found = corpus_first.collect(session, profile, now, rank=rank)
+    read_ms = _ms_since(started)
+    judged: intake.Judged | None = None
+    room = max(surface_max - out.surfaced, 0)
+    if found.jobs and room:
+        bar.at("apis", 0.2, f"Checking {_count(len(found.jobs), 'posting')} from the corpus against your profile")
+        judged = intake.judge(
+            found.jobs,
+            now=now,
+            run_ids=run_ids,
+            progress_from=lo + (hi - lo) * 0.2,
+            progress_to=hi,
+            limit=room,
+            only_these=True,
+            keep_hidden=False,
+            posting_ids=found.posting_ids,
+        )
+        out.surfaced += judged.surfaced
+        out.new_ids |= judged.visible_new
+        out.under_bar += judged.under_bar
+        out.unscored += judged.unscored
+        out.errors += judged.errors
+    enough = out.surfaced >= surface_min
+    stops = judged is not None and _stops(judged.errors)
+    if stops and not enough:
+        code = next(c for c, _ in judged.errors if c in intake.STOPS_THE_RUN or c == "DAILY_CAP")  # type: ignore[union-attr]
+        out.short = _code_reason(code)
+    out.corpus = {
+        "read": found.read,
+        "matched": found.matched,
+        "known": found.known,
+        "judged": len(found.jobs) if judged is not None else 0,
+        "surfaced": judged.surfaced if judged is not None else 0,
+        "read_ms": read_ms,
+        "took_ms": _ms_since(started),
+    }
+    bar.done("apis", _corpus_note(found, judged, enough=enough, stops=stops, surface_min=surface_min, read_ms=read_ms), started)
+    return enough or stops
+
+
+def _corpus_note(
+    found: "corpus_first.Found", judged: "intake.Judged | None", *, enough: bool, stops: bool, surface_min: int, read_ms: int
+) -> str:
+    """The corpus step's line in the run's log: what it read and found, and what the search does next."""
+    head = f"The corpus: {_count(found.read, 'posting')} read in {_secs(read_ms)}"
+    if not found.matched:
+        return f"{head}, none for your titles and places; asking the job APIs and Google"
+    mine = f", {found.matched} for your titles and places" + (f" ({found.known} already yours)" if found.known else "")
+    if judged is None:
+        return f"{head}{mine}, none new; asking the job APIs and Google"
+    said = f"{head}{mine}; {len(found.jobs)} checked, {judged.surfaced} on your list"
+    if enough:
+        return f"{said} — enough, so no job API, Google search or Firecrawl was asked"
+    if stops:
+        return f"{said}, and the search stopped there"
+    return f"{said} — short of {surface_min}, so the job APIs and Google top it up"
 
 
 def _near_misses(

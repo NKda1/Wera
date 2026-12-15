@@ -11,7 +11,7 @@ instead, and that graph records its own figures.
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -27,6 +27,7 @@ from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 from ..clock import iso, now_ms, parse_ms
 from ..config import sites, wera
 from ..db import state
+from ..db.light import light_field
 from ..db.models import (
     NEAR_MISS_SQL,
     ApplicationRow,
@@ -972,7 +973,7 @@ class Store:
                 .where(
                     JobRow.status == "hidden",
                     JobRow.first_seen >= since,
-                    JobRow.data["hiddenReason"].as_string().like(f"{filters.FIT_BELOW}%"),
+                    light_field(self.s, "hiddenReason").like(f"{filters.FIT_BELOW}%"),
                 )
                 .order_by(JobRow.first_seen.desc())
             ).all()
@@ -1744,13 +1745,14 @@ class Store:
 
     def _assert_budget(self) -> None:
         # COST-01: every model call checks the weekly budget first.
+        from ..llm.gateway import weekly_limit
+
         s = self._settings()
-        if s["spentThisWeekUsd"] >= s["weeklyBudgetUsd"]:
-            raise ApiError(
-                402,
-                "BUDGET_REACHED",
-                f"This week's model budget (${s['weeklyBudgetUsd']:.2f}) is used up. Raise it in Settings to keep going.",
-            )
+        limit = weekly_limit(self.s, s)
+        if s["spentThisWeekUsd"] >= limit:
+            # Hosted, an account's budget can't be raised past the platform's (8 Dec, M31).
+            raise_it = " Raise it in Settings to keep going." if limit >= float(s["weeklyBudgetUsd"]) else ""
+            raise ApiError(402, "BUDGET_REACHED", f"This week's model budget (${limit:.2f}) is used up.{raise_it}")
 
     # ---- Manual import (ATS-04) ----
 
@@ -2098,7 +2100,9 @@ class Store:
         urls: set[str] = set()
         # 3 Dec: the one field, read out of the JSON by the database. Every row whole was 29 MB and
         # 12 s from Supabase, twice a search.
-        for raw in self.s.scalars(select(JobRow.data["applyUrl"].as_string())):
+        # 9 Dec: from `brief` on Postgres (`db.light`): reading it out of `data` still unpacked every
+        # row's whole JSON, 7.7 s for 13k jobs on 10 Dec.
+        for raw in self.s.scalars(select(light_field(self.s, "applyUrl")).select_from(JobRow)):
             url = dedupe.canonical_url(raw)
             if url:
                 urls.add(url)
@@ -2211,8 +2215,13 @@ class Store:
         self.s.flush()
         return closed
 
-    def upsert_jobs(self, jobs: list[Job], *, run_ids: dict[str, str] | None = None) -> tuple[list[Job], set[str]]:
+    def upsert_jobs(
+        self, jobs: list[Job], *, run_ids: dict[str, str] | None = None, posting_ids: Mapping[str, int] | None = None
+    ) -> tuple[list[Job], set[str]]:
         """Saves a run's jobs. Returns `(as stored, the ids that are new)`.
+
+        `posting_ids` (9 Dec, M34): a job's id or dedupe key → the corpus posting it was matched from,
+        written onto its row (`jobs.posting_id`), new or already saved.
 
         A job WERA already had keeps its own id, status and decisions — a second sighting is a
         new source and a fresher `lastSeen`, not a new job (SCH-02). The stored jobs come back
@@ -2254,6 +2263,11 @@ class Store:
                 rows[job_id] = owned(self.s, JobRow, job_id)  # outside the batch: a copy's candidate
             return rows[job_id]
 
+        def posting_of(job: Job) -> int | None:
+            if not posting_ids:
+                return None
+            return posting_ids.get(job.id) or posting_ids.get(job.dedupe_key)
+
         for job in jobs:
             existing = (
                 row_for(job.id)
@@ -2264,7 +2278,9 @@ class Store:
                 if job.found_by is None and job.sources:
                     channel = job.sources[0].channel
                     job.found_by = FoundBy(run_id=runs.get(channel) or only_run, channel=channel, at=iso(self.now))
-                rows[job.id] = _fill_row(self.s, None, job, [])
+                row = _fill_row(self.s, None, job, [])
+                row.posting_id = posting_of(job)
+                rows[job.id] = row
                 new_ids.add(job.id)
                 stored.append(job)
                 by_key[job.dedupe_key] = job.id
@@ -2316,6 +2332,9 @@ class Store:
                 # being marked changed: a later sighting in this batch merges into what it says.
                 set_committed_value(existing, "data", {**existing.data, **patch})
                 touched[existing.id] = (existing, {**touched.get(existing.id, (None, {}))[1], **patch})
+            posting_id = posting_of(job)
+            if posting_id is not None and existing.posting_id != posting_id:
+                existing.posting_id = posting_id  # after the bookkeeping check, which reads unwritten changes
             stored.append(merged)
         self._touch_jobs(touched.values())
         self.s.flush()
@@ -3881,19 +3900,21 @@ class Store:
             logfire.info("Tidied {count} saved job(s)", count=len(found))
         return found
 
-    def _jobs_without_description(self, status: str) -> list[tuple[str, Job]]:
+    def _jobs_without_description(self, status: str, *, unmatched: bool = False) -> list[tuple[str, Job]]:
         """Every job of one status, read without `descriptionMd` and `descriptionView` — most of a
         row's size, and only the scheme check (`filters.scheme_reason`) reads them (M27).
 
         On Postgres from the stored `brief` column (migration 0028): taking the keys off `data` in
-        the query still unpacked every row's whole JSON, 3.4–6.6 s for 3,551 rows."""
+        the query still unpacked every row's whole JSON, 3.4–6.6 s for 3,551 rows. `unmatched` (9 Dec,
+        M34): only the jobs no corpus posting stands behind (`posting_id` null)."""
         if self.s.get_bind().dialect.name == "postgresql":
             data = literal_column("jobs.brief", Json)
         else:
             data = func.json_remove(JobRow.data, "$.descriptionMd", "$.descriptionView", type_=Json)
+        where = [JobRow.status == status, *([JobRow.posting_id.is_(None)] if unmatched else [])]
         return [
             (job_id, Job.model_validate({**raw, "descriptionMd": None}))
-            for job_id, raw in self.s.execute(select(JobRow.id, data).where(JobRow.status == status)).all()
+            for job_id, raw in self.s.execute(select(JobRow.id, data).where(*where)).all()
         ]
 
     def _job_rows(self, job_ids: list[str]) -> list[JobRow]:
@@ -3903,8 +3924,11 @@ class Store:
             rows += self.s.scalars(select(JobRow).where(JobRow.id.in_(job_ids[start : start + 500]))).all()
         return rows
 
-    def refilter_hidden(self, *, apply: bool = False, profile: SearchProfile | None = None) -> list[Job]:
+    def refilter_hidden(self, *, apply: bool = False, profile: SearchProfile | None = None, unmatched: bool = False) -> list[Job]:
         """MATCH-01 again, over the jobs it hid: the ones today's filters and profile would keep.
+
+        `unmatched` (9 Dec, M34): only the hidden jobs no corpus posting stands behind — in corpus mode
+        the rest are judged again by the corpus re-match (`refilter_where`).
 
         For when a filter was wrong or the profile changed — a profile reading "London, UK" once hid
         London jobs whose posting said "London, England" (fixed 11 Nov). A job brought back is
@@ -3929,7 +3953,7 @@ class Store:
         # the rest — a new reason, or none — are read in full and judged as before.
         light = [
             (job_id, job)
-            for job_id, job in self._jobs_without_description("hidden")
+            for job_id, job in self._jobs_without_description("hidden", unmatched=unmatched)
             # A posting that isn't a job, or one scored under the fit bar, wasn't hidden by the
             # filters, so passing them now is no reason to bring it back.
             if job.hidden_reason and not job.hidden_reason.startswith(("Not a job posting", filters.FIT_BELOW))
@@ -4314,6 +4338,14 @@ class Store:
     # The profile fields that say where a job may be (SRCH-11). Changing any of them re-applies
     # MATCH-01's location rule to the jobs already found (`refilter_where`).
     WHERE_FIELDS = ("countries", "locations", "city_scope", "remote")
+    # 9 Dec (M34): the other profile fields the filters read, for the corpus matcher's watermark.
+    RULE_FIELDS = ("exclude", "seniority", "recency")
+
+    def _corpus_mode(self) -> bool:
+        """Whether this account's watchlist is matched from the corpus (M34, `matcher.mode`)."""
+        from ..match.run import CORPUS, mode_for
+
+        return mode_for(self.s) == CORPUS
 
     def put_profile(self, profile: SearchProfile) -> SearchProfile:
         """Save the profile. When "where" changed, the jobs already found follow it at once
@@ -4335,6 +4367,16 @@ class Store:
             )
         profile.updated_at = iso(self.now)
         moved = before is not None and any(getattr(before, f) != getattr(profile, f) for f in self.WHERE_FIELDS)
+        if before is not None and self._corpus_mode():
+            # 9 Dec (M34): matched from the corpus, a change of titles re-matches it at once as a change
+            # of places does (`refilter_where`) — postings the old titles passed over may suit the new
+            # ones — and a change to another rule the filters read forgets the watermark, so the next
+            # pass matches the whole corpus again.
+            moved = moved or before.titles != profile.titles
+            if any(getattr(before, f) != getattr(profile, f) for f in self.RULE_FIELDS):
+                from ..match.run import reset_watermark
+
+                reset_watermark(self.s)
         # The jobs first, the profile row last (M27): its UPDATE locks the row until the commit, and
         # with the re-filter after it a slow save held that lock for 76 s while three more queued.
         self.where_change = self.refilter_where(profile) if moved else None
@@ -4360,9 +4402,19 @@ class Store:
           never a job the person brought back from hiding themselves, which stays where they put it.
 
         Only `new` jobs are touched in either direction — a decision a person made stays made.
+
+        9 Dec (M34): matched from the corpus, the hidden jobs aren't all saved any more, so re-filtering
+        what is saved can't bring back a posting that is now in the person's places: the corpus is
+        matched again instead (`match.run.rematch`), and only the hidden jobs no posting stands behind
+        (a board search's, an alert's) are re-filtered as before.
         """
         profile = profile or self._profile()
-        shown = len(self.refilter_hidden(apply=True, profile=profile))
+        if self._corpus_mode():
+            from ..match.run import rematch
+
+            shown = rematch(self, profile) + len(self.refilter_hidden(apply=True, profile=profile, unmatched=True))
+        else:
+            shown = len(self.refilter_hidden(apply=True, profile=profile))
         unhidden = set(self.s.scalars(select(DecisionRow.job_id).where(DecisionRow.decision == "unhide")).all())
         hidden = 0
         rows = [row for row in self.s.scalars(select(JobRow).where(JobRow.status == "new")).all() if row.id not in unhidden]

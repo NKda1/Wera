@@ -26,7 +26,7 @@ import sqlite3
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -34,12 +34,12 @@ from typing import Any
 
 import logfire
 import yaml
-from sqlalchemy import select
+from sqlalchemy import literal_column, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from ..config import Company
-from ..db.models import JobRow
+from ..db.models import JobRow, Json
 from ..db.session import make_engine, transaction
 from ..domain.text import title_case
 from ..schemas.jobs import Ats
@@ -58,6 +58,8 @@ SOURCE_SQLITE = "SQLite backup"
 SOURCE_SAVED = "saved jobs"
 # Link-only boards fetched to confirm them, per pass: a search saving 300 jobs must not mean 300 fetches.
 JOB_URL_LIMIT = 20
+# 8 Dec (M33): a board of a vendor `ats_vendors` holds back: recorded, not fetched (`companies.record_held`).
+SWITCHED_OFF = "switched off"
 
 
 @dataclass(frozen=True)
@@ -101,7 +103,8 @@ class Candidate:
 @dataclass
 class Outcome:
     candidate: Candidate
-    # in service · answered · no jobs · didn't answer · paused (the vendor's breaker held it back)
+    # in service · answered · no jobs · didn't answer · paused (the vendor's breaker held it back) ·
+    # switched off (its vendor is held back by `ats_vendors`, 8 Dec: recorded, never fetched)
     state: str
     company: Company
     jobs: int = 0
@@ -116,11 +119,23 @@ class Report:
     written: int = 0
     dry_run: bool = True
     held_back: int = 0  # link-only boards over `JOB_URL_LIMIT`, left for the next pass
+    # 9 Dec (M36): boards a recent pass already fetched without confirming (`skip`), not fetched again yet,
+    # and the candidates a pass kept (what a dry run would have fetched).
+    tried_recently: int = 0
+    candidates: list[Candidate] = field(default_factory=list)
+
+
+def _organisation_hosts() -> set[str]:
+    from ..config import organisations_file
+
+    return {o.host.lower() for o in organisations_file().organisations}
 
 
 def _usable(vendor: Any, token: Any) -> bool:
-    """A board WERA has a feed for, with a token. Demo boards are left out later, in `merge`."""
-    return vendor in ats_feeds.URLS and isinstance(token, str) and bool(token.strip())
+    """A board WERA has a feed for, with a token its feed takes (`ats_feeds.is_board`, so an
+    international organisation's `workday` post isn't taken for an employer's board). Demo boards are
+    left out later, in `merge`."""
+    return ats_feeds.is_board(vendor, token)
 
 
 def git_text(ref: str) -> str:
@@ -175,14 +190,18 @@ def boards_from_jobs(job_data: Iterable[Any]) -> tuple[int, list[Board]]:
             ats = Ats.model_validate(data.get("ats") or {})
         except ValueError:
             ats = None
+        # 8 Dec (M31): with the job's title as the board's matched title, so the board has role
+        # families and `companies.adopt` can hand it to every account whose titles fit, not only keep
+        # it for closing jobs.
+        title = data.get("title") or None
         if ats is not None and _usable(ats.vendor, ats.board_token):
-            seen.append(Board(vendor=ats.vendor, token=ats.board_token.strip()))
+            seen.append(Board(vendor=ats.vendor, token=ats.board_token.strip(), matched=title))
             continue
         # No identity WERA can fetch by (a search or hunt result, or an international organisation's
-        # post): the apply link may still sit on one of the nine vendors' boards.
+        # post): the apply link may still sit on one of the vendors' boards.
         board = ats_discovery.board_from_url(_apply_link(data) or "")
         if board is not None and _usable(*board):
-            seen.append(Board(vendor=board[0], token=board[1], from_url=True))
+            seen.append(Board(vendor=board[0], token=board[1], matched=title, from_url=True))
     return read, seen
 
 
@@ -192,14 +211,20 @@ def _open_jobs() -> list[Any]:
     3 Dec: only `ats` and the links, not the whole JSON. The full rows are ~9 KB each, and reading all
     of them took 12 s on Supabase (`Store.known_apply_urls` had the same problem). The weekly
     discovery pass calls this now, so it pays that cost on every run."""
-    data = JobRow.data
     with transaction() as session:
+        # 9 Dec: from `brief` on Postgres (`db.light`), as every read of a few fields across all jobs.
+        data = literal_column("jobs.brief", Json) if session.get_bind().dialect.name == "postgresql" else JobRow.data
         rows = session.execute(
-            select(data["ats"], data["applyUrl"].as_string(), data["apply_url"].as_string(), data["url"].as_string())
+            select(
+                JobRow.title, data["ats"], data["applyUrl"].as_string(), data["apply_url"].as_string(), data["url"].as_string()
+            )
             .where(JobRow.status.not_in(CLOSED))
             .execution_options(all_accounts=True)
         ).all()
-    return [{"ats": ats, "applyUrl": apply, "apply_url": apply_snake, "url": url} for ats, apply, apply_snake, url in rows]
+    return [
+        {"title": title, "ats": ats, "applyUrl": apply, "apply_url": apply_snake, "url": url}
+        for title, ats, apply, apply_snake, url in rows
+    ]
 
 
 def from_live() -> tuple[SourceCount, list[Board]]:
@@ -293,7 +318,9 @@ def hold_back(
     kept: list[Candidate] = []
     fetching = held = 0
     for cand in candidates:
-        if (cand.from_url or not links_only) and cand.key not in in_service:
+        # A board of a vendor `ats_vendors` holds back is recorded, not fetched, so it costs no fetch either.
+        fetches = cand.key not in in_service and ats_feeds.vendor_allowed(cand.vendor)
+        if (cand.from_url or not links_only) and fetches:
             if fetching >= limit:
                 held += 1
                 continue
@@ -302,8 +329,17 @@ def hold_back(
     return kept, held
 
 
-def confirm_all(candidates: list[Candidate], *, in_service: set[str], redis: Any | None) -> list[Outcome]:
-    """One live fetch per candidate not already in service. A board in service is left alone."""
+def confirm_all(
+    candidates: list[Candidate],
+    *,
+    in_service: set[str],
+    redis: Any | None,
+    fetch: Callable[[Company], ats_feeds.Fetched] | None = None,
+) -> list[Outcome]:
+    """One live fetch per candidate not already in service. A board in service is left alone.
+
+    9 Dec (M36): `fetch` reads one board (default `ats_feeds.fetch_one` with `redis`); a pass that may
+    confirm thousands passes the crawler's paced read (`board_discovery.paced_fetch`)."""
     outcomes: list[Outcome] = []
     for cand in candidates:
         provisional = Company(
@@ -316,7 +352,10 @@ def confirm_all(candidates: list[Candidate], *, in_service: set[str], redis: Any
         if cand.key in in_service:
             outcomes.append(Outcome(cand, "in service", provisional))
             continue
-        got = ats_feeds.fetch_one(provisional, redis=redis)
+        if not ats_feeds.vendor_allowed(cand.vendor):
+            outcomes.append(Outcome(cand, SWITCHED_OFF, provisional))
+            continue
+        got = fetch(provisional) if fetch is not None else ats_feeds.fetch_one(provisional, redis=redis)
         if got.error:
             outcomes.append(Outcome(cand, "paused" if got.paused else "didn't answer", provisional))
             continue
@@ -339,6 +378,10 @@ def write(session: Any, outcomes: list[Outcome], *, today: date) -> int:
         if boards:
             watchlist.upsert_found(session, boards, titles=[], countries=[], today=today, source=source)
             enabled += len(boards)
+        # 8 Dec (M33): known, not in service, until its vendor is switched on and a fetch confirms it.
+        held = [o.company for o in outcomes if o.state == SWITCHED_OFF and o.candidate.origin == source]
+        if held:
+            watchlist.record_held(session, held, today=today, source=source)
     fetched = [o.company for o in outcomes if o.state in ("answered", "no jobs", "didn't answer", "paused")]
     if fetched:
         watchlist.record_feed(
@@ -388,23 +431,47 @@ def run(
     return report
 
 
-def adopt_from_jobs(jobs: Iterable[Any], *, today: date, redis: Any | None = None, limit: int = JOB_URL_LIMIT) -> Report:
+def adopt_from_jobs(
+    jobs: Iterable[Any],
+    *,
+    today: date,
+    redis: Any | None = None,
+    limit: int = JOB_URL_LIMIT,
+    skip: Collection[str] = (),
+    dry_run: bool = False,
+    label: str = SOURCE_SAVED,
+) -> Report:
     """The jobs source of `run`, over the given jobs (models or stored dicts): the boards they name,
     confirmed by a live fetch and written as `jobs` boards. For wherever search results are saved, so a
     job found on a Teamtailor board by a Google search seeds that board without waiting for an import.
 
     Bounded: at most `limit` boards are fetched a pass (`hold_back`, whatever named them, since a search
     can save hundreds of jobs on boards not yet in service), and boards in service are not fetched at
-    all. Writes only the shared `companies` table, never an account's watches."""
+    all. Writes only the shared `companies` table, never an account's watches.
+
+    9 Dec (M36): the boards most jobs name are fetched first (a tie keeps the order first named), so a
+    bounded pass over a whole corpus tries the likeliest boards; `skip` holds boards a recent pass
+    already fetched without confirming (`companies.recently_tried`), left alone; a `dry_run` reads and
+    picks, and fetches and writes nothing (`Report.candidates` is what it would have fetched)."""
     datas = [j.model_dump(by_alias=True, mode="json") if hasattr(j, "model_dump") else j for j in jobs]
     read, boards = boards_from_jobs(datas)
-    count = SourceCount(SOURCE_SAVED, entries=read, boards=len(boards))
+    count = SourceCount(label, entries=read, boards=len(boards))
     candidates, demo = merge([(count, boards)])
+    named = Counter(watchlist.board_key(b.vendor, b.token) for b in boards)
+    fresh = sorted((c for c in candidates if c.key not in skip), key=lambda c: -named[c.key])
     with transaction() as session:
         in_service = watchlist.enabled_boards(session)
-    report = Report(sources=[count], distinct=len(candidates), demo_left_out=demo, dry_run=False)
-    candidates, report.held_back = hold_back(candidates, in_service=in_service, limit=limit, links_only=False)
-    report.outcomes = confirm_all(candidates, in_service=in_service, redis=redis)
+    report = Report(
+        sources=[count],
+        distinct=len(candidates),
+        demo_left_out=demo,
+        dry_run=dry_run,
+        tried_recently=len(candidates) - len(fresh),
+    )
+    report.candidates, report.held_back = hold_back(fresh, in_service=in_service, limit=limit, links_only=False)
+    if dry_run:
+        return report
+    report.outcomes = confirm_all(report.candidates, in_service=in_service, redis=redis)
     if any(o.state != "in service" for o in report.outcomes):
         with transaction() as session:
             report.written = write(session, report.outcomes, today=today)

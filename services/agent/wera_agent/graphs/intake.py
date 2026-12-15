@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -103,6 +103,9 @@ class ChannelOutcome:
     # Firecrawl scrape.
     local_pages: int = 0
     fallback_pages: int = 0
+    # 9 Dec (M34): the watchlist's read of the corpus in corpus mode (`match.run.Matched`): its jobs are
+    # judged keeping only what is kept and the near misses, and its watermark moves once they are saved.
+    corpus: Any = None
 
 
 class Cancelled(Exception):
@@ -229,7 +232,10 @@ def from_watchlist(profile: SearchProfile, now: int, *, discover: bool = False, 
         watchlist.import_seed(session, file.companies, today=today)
         watchlist.adopt(session, watch_titles(profile), cap=file.max_companies, today=today)
         watched = watchlist.watched(session)
+        mode = matching_mode(session)
     orgs = organisations()
+    if mode == "corpus":
+        return _from_corpus(out, profile, now, orgs=orgs, tick=tick)
     if not watched and not orgs:
         return out
     if tick is not None:
@@ -244,12 +250,27 @@ def from_watchlist(profile: SearchProfile, now: int, *, discover: bool = False, 
             results=0,
         )
     started = time.monotonic()
+    asked = {"at": started}
 
     def employer(done: int, total: int, said: str) -> None:
         if tick is not None:
             tick(0.3 + 0.3 * done / max(total, 1), phase="feeds", detail=said, done=done, total=total, results=0)
+        # 14 Dec: a cancelled run stops reading boards, rather than reading the rest for nobody. Asked
+        # every few seconds, not every board: each ask is a round trip to the database.
+        runs = getattr(tick, "run_ids", None)
+        if runs and time.monotonic() - asked["at"] >= CANCEL_CHECK_SECONDS:
+            asked["at"] = time.monotonic()
+            with transaction() as session:
+                _check_cancelled(session, runs)
 
-    result = ats_feeds.fetch_all(watched, on_read=employer)
+    # 14 Dec: details (SmartRecruiters, BambooHR, Polymer) only for the postings the filters would keep —
+    # the same `hidden_reason` the run applies afterwards — and then the near misses, whose text Upskills
+    # reads. Every other posting is hidden for its title, place or age, none of which a detail changes.
+    def wanted(feed: ats_feeds.FeedJob) -> int:
+        reason = filters.hidden_reason(normalise.from_feed(feed, now), profile, now)
+        return 2 if reason is None else 1 if reason.startswith(filters.NEAR_MISS) else 0
+
+    result = ats_feeds.fetch_all(watched, on_read=employer, wanted=wanted)
     # ATS-05: each board's health, from this fetch. A board that didn't answer is retired only after
     # `retire_after_failures` of them in a row, and a hand-made board never is.
     with transaction() as session:
@@ -282,7 +303,68 @@ def from_watchlist(profile: SearchProfile, now: int, *, discover: bool = False, 
     out.results = len(result.jobs)
     out.jobs = [normalise.from_feed(feed, now) for feed in result.jobs]
     out.feed = result
+    if mode == "shadow":
+        _shadow(profile, now, out.jobs)
     return out
+
+
+def matching_mode(session: Any) -> str:
+    """The account's matcher mode (9 Dec, M34): `legacy`, `shadow` or `corpus` (`match.run.mode_for`)."""
+    from ..match import run as matching
+
+    return matching.mode_for(session)
+
+
+def _from_corpus(
+    out: ChannelOutcome, profile: SearchProfile, now: int, *, orgs: list[Organisation], tick: Progress | None = None
+) -> ChannelOutcome:
+    """The watchlist in corpus mode (9 Dec, M34): the account's matches read from the shared postings past
+    its watermark (`match.run.collect`) instead of a fetch of every board it watches. The crawler reads
+    the boards, for everyone, and keeps their health (`companies.record_check`), so this fetches nothing
+    from them. The international organisations aren't in the corpus, so they are read as before.
+
+    The jobs are judged by the shared pass with `keep_hidden=False` and their `posting_id`s, and the
+    watermark moves only once they are saved (`_judge_and_finish`)."""
+    from ..match import run as matching
+
+    started = time.monotonic()
+    if tick is not None:
+        tick(0.3, phase="feeds", detail="Matching the shared postings against your titles and places", done=0, total=0, results=0)
+    with transaction() as session:
+        matched = matching.collect(session, profile, now)
+    if tick is not None:
+        tick(
+            0.6,
+            phase="feeds",
+            detail=None,
+            done=0,
+            total=0,
+            results=len(matched.jobs),
+            note=f"Shared postings: {matched.read} new since your last match, {len(matched.jobs)} matching your titles and places",
+            took_ms=int((time.monotonic() - started) * 1000),
+        )
+    result = ats_feeds.FeedResult()
+    if orgs:
+        _from_organisations(orgs, profile, now, into=result, tick=tick)
+    out.errors += [("WATCHLIST_FEED", message) for message in result.errors]
+    out.jobs = [*matched.jobs, *(normalise.from_feed(feed, now) for feed in result.jobs)]
+    out.results = len(out.jobs)
+    # The organisations' lists only: ATS-03 closes what left a list that answered, and the corpus closes
+    # the boards' postings itself (`match.run.closed_job_ids`).
+    out.feed = result
+    out.corpus = matched
+    return out
+
+
+def _shadow(profile: SearchProfile, now: int, jobs: list[Job]) -> None:
+    """Shadow mode (9 Dec, M34): what the matcher would have found beside what this fetch found, logged
+    and kept for `wera match status`. Nothing the matcher found is saved, and its failing costs nothing."""
+    from ..match import compare
+
+    try:
+        compare.shadow(profile, now, jobs)
+    except Exception:  # noqa: BLE001 — a comparison never costs the watchlist
+        logfire.exception("The matcher's shadow comparison failed")
 
 
 def _from_organisations(
@@ -533,6 +615,8 @@ def _check_cancelled(session: Any, run_ids: list[str]) -> None:
 # and then jumped to 1 was the honest reading of the original code, which only ever animated
 # `progress` in demo mode.
 SEARCH_SHARE = 0.25
+# How often, at most, the watchlist asks between boards whether its run was cancelled (14 Dec).
+CANCEL_CHECK_SECONDS = 5.0
 
 # How the board search's own slice divides between asking and reading. Fetching is *not* seconds
 # — twenty queries and up to thirty page scrapes is minutes of wall clock — and reporting only
@@ -753,6 +837,16 @@ def _s(ms: int) -> str:
     return f"{ms / 1000:.1f} s"
 
 
+def _keeps_hidden(job: Job, posting_ids: Mapping[str, int] | None) -> bool:
+    """With `keep_hidden=False` (9 Dec, M34): whether a hidden job is still saved — a near miss, or a job
+    no corpus posting stands behind (when `posting_ids` says which do)."""
+    from ..match.run import is_near_miss
+
+    if is_near_miss(job):
+        return True
+    return posting_ids is not None and job.id not in posting_ids and job.dedupe_key not in posting_ids
+
+
 def judge(
     jobs: list[Job],
     *,
@@ -766,8 +860,18 @@ def judge(
     asked: bool = False,
     log_steps: bool = False,
     before_scoring: Callable[[], None] | None = None,
+    keep_hidden: bool = True,
+    posting_ids: Mapping[str, int] | None = None,
+    prefer: Callable[[Job], bool] | None = None,
 ) -> Judged:
     """Filter, save, pre-filter, score, rank — in that order, and the order matters.
+
+    **`keep_hidden=False`** (9 Dec, M34): a hidden job is saved only when it is a near miss. The rest
+    are the corpus's own postings (the matcher's), which the corpus already keeps for everyone; with
+    `posting_ids` given, only the jobs in it are left unsaved, so a job no posting stands behind — an
+    alert's, an organisation's post — is saved hidden as before. **`posting_ids`** (job id or dedupe key
+    → `postings.id`) goes onto each saved job's row. **`prefer`**: what it is true for is scored first,
+    in the order it was otherwise in (the matcher's boost for the boards an account watches).
 
     **`log_steps`** (3 Dec, timing only): each step's time goes into the run's log as well as
     `Judged.took`. The shared pass asks for it; the search pipeline, which judges every round, adds
@@ -839,6 +943,13 @@ def judge(
         kept, hidden = filters.apply(jobs, profile, now, places=not asked)  # MATCH-01, before any model call
         out.took["rules"] += _ms(step)
         out.hidden = len(hidden)
+    unsaved = 0
+    if not keep_hidden:
+        # 9 Dec (M34): the corpus keeps its hidden postings once, for everyone; the account keeps only
+        # its near misses, and anything no posting stands behind.
+        before = len(hidden)
+        hidden = [j for j in hidden if _keeps_hidden(j, posting_ids)]
+        unsaved = before - len(hidden)
     # The save in a transaction of its own, committed inside the pass's turn (`saving`, 3 Dec): the
     # feeds save beside the board search now, and each has to see what the other saved. It was one
     # transaction with the filters and the pre-filter; saved first and committed, the jobs stay on
@@ -853,7 +964,7 @@ def judge(
                     # T-06 across a pass's saves (`_Pass.saved`, 3 Dec): a job another channel saved
                     # earlier in the pass is merged into it, not saved again.
                     kept, hidden = this_pass.same_as_saved(kept), this_pass.same_as_saved(hidden)
-                saved_jobs, out.new_ids = Store(session, now).upsert_jobs([*kept, *hidden], run_ids=runs)
+                saved_jobs, out.new_ids = Store(session, now).upsert_jobs([*kept, *hidden], run_ids=runs, posting_ids=posting_ids)
             if this_pass is not None:
                 this_pass.remember(saved_jobs)  # once committed, and still in turn
     out.took["save"] += _ms(step)
@@ -874,7 +985,8 @@ def judge(
             phase="filtering",
             progress=progress_from,
             detail=checking,
-            note=f"Saved {len(saved_jobs)} job(s), {len(out.new_ids)} new, in {_s(took['save'])}",
+            note=f"Saved {len(saved_jobs)} job(s), {len(out.new_ids)} new, in {_s(took['save'])}"
+            + (f"; {unsaved} hidden posting(s) left in the shared corpus" if unsaved else ""),
             took_ms=took["save"],
         )
     cfg = wera()
@@ -918,6 +1030,9 @@ def judge(
             ranked = (
                 scoreable if only_these else prefilter.shortlist(scoreable, cv, demo_mode=demo_mode, top_n=max(len(scoreable), 1))
             )
+            if prefer is not None and not only_these:
+                # 9 Dec (M34): the matcher's boost — the boards the account watches are scored first.
+                ranked = sorted(ranked, key=lambda j: not prefer(j))
         out.took["prefilter"] += _ms(step)  # 3 Dec, timing only: the ranking, and the commit
         return scoreable, ranked[:take], allowance
 
@@ -1338,6 +1453,14 @@ def run(channels: list[str], run_ids: dict[str, str]) -> dict[str, Any]:
         #
         # A cancelled side channel brings back nothing, but a board search held for the shared
         # pass is still judged and finished: its row would otherwise stay "running" (22 Nov).
+        #
+        # 9 Dec: the fetch still runs beside the board search (it is mostly waiting on the network),
+        # but the collapse, filters and save now wait for it to finish. On 10 Dec a watchlist of
+        # ~14,000 postings filtered for 110–145 s in the same process as the board search, and the
+        # search's own work slowed under it — 267 lead texts took 27 s to embed, and its reads of
+        # the jobs table ran 2–20 s against the watchlist's writes — for a 244 s search. The board
+        # search is what the person is watching; the watchlist's jobs arrive after it.
+        board_done.wait()
         if outcomes is not None or held:
             side_summary.update(
                 _judge_and_finish(
@@ -1507,6 +1630,8 @@ def _ticker(run_ids: dict[str, str], channel: str, index: int, count: int) -> Pr
             took_ms=took_ms,
         )
 
+    # What a channel asks to learn whether its run was cancelled mid-fetch (the watchlist, 14 Dec).
+    tick.run_ids = list(mine.values())  # type: ignore[attr-defined]
     return tick
 
 
@@ -1562,7 +1687,20 @@ def _judge_and_finish(
         try:
             with transaction() as session:
                 _check_cancelled(session, list(run_ids.values()))
-            judged = judge(found, now=now, run_ids=shared, log_steps=True, before_scoring=before_scoring)
+            # 9 Dec (M34): a watchlist that read the corpus keeps only what is kept and the near misses of
+            # its postings, each with its `posting_id`, and scores the boards the account watches first.
+            corpus = [o.corpus for o in outcomes if o.corpus is not None and not o.judged]
+            posting_ids = {k: v for matched in corpus for k, v in matched.posting_ids.items()} if corpus else None
+            judged = judge(
+                found,
+                now=now,
+                run_ids=shared,
+                log_steps=True,
+                before_scoring=before_scoring,
+                keep_hidden=not corpus,
+                posting_ids=posting_ids,
+                prefer=(lambda job: any(matched.prefer(job) for matched in corpus)) if corpus else None,
+            )
         except Cancelled:
             return summary
 
@@ -1574,7 +1712,10 @@ def _judge_and_finish(
 
     with transaction() as session:
         store = Store(session, now)
-        new_ids, score_errors = judged.new_ids, judged.errors
+        # The new jobs that reached the list (`visible_new`), as the board search counts its own. 14 Dec:
+        # `new_ids` (every new row, hidden too) had a watchlist pass say "735 added to your list" when
+        # the filters had kept 8 and none of them was new.
+        new_ids, score_errors = judged.visible_new, judged.errors
         piped = [o for o in outcomes if o.judged]
         summary["new_jobs"] = len(new_ids) + sum(len(o.new_ids) for o in piped)
         summary["scored"] = judged.scored + sum(o.surfaced for o in piped)
@@ -1584,6 +1725,16 @@ def _judge_and_finish(
         # ATS-03, with the real feed: only a board that answered can close anything.
         sweep_started = time.monotonic()
         summary["closed"] = store.close_jobs(ats_feeds.closed_tokens(watchlist, store.ats_by_job())) if watchlist else 0
+        # Only a read whose jobs were judged (saved) here, or that found none, moves its watermark.
+        read_corpus = [o.corpus for o in outcomes if o.corpus is not None and (o.channel in shared or not o.jobs)]
+        if read_corpus:
+            from ..match import run as matching
+
+            # 9 Dec (M34): ATS-03 from the corpus — a job whose posting closed after a complete snapshot
+            # of its board — and then, with this pass's jobs saved, the watermark moves on.
+            summary["closed"] += store.close_jobs(matching.closed_job_ids(session))
+            for matched in read_corpus:
+                matching.advance(session, matched.mark, now)
         # 3 Dec, timing only: the row is finished in this transaction, so the run's log can't take it.
         logfire.info("Closing sweep took {ms} ms", ms=_ms(sweep_started), closed=summary["closed"], channels=sorted(mine))
 

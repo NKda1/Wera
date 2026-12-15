@@ -70,6 +70,15 @@ GRACE_SECONDS = 60 * 60
 ROLLUP_HOUR, ROLLUP_MINUTE = 0, 5
 ROLLUP_JOB = "provider-rollup"
 
+# 9 Dec (M36): discovery at scale, platform jobs in UTC, each added only when `discovery.<pass>.enabled`.
+# Gap searches just after the provider rollup, on the Serper day's fresh meter; adoption after the job APIs'
+# harvest (03:30 UTC), so the night's feed postings name their boards; retagging after that.
+DISCOVERY_JOBS = {
+    "gaps": ("discovery-gaps", 0, 30),
+    "adopt": ("discovery-adopt", 5, 0),
+    "retag": ("discovery-retag", 5, 30),
+}
+
 _scheduler: AsyncIOScheduler | None = None
 
 # 4 Dec (M5): the once-a-minute pass that matches each account's jobs to its settings.
@@ -106,6 +115,8 @@ async def _run_channels(channels: list[str], *, key: str = "scheduledIntake", ac
     for one in [account] if account else account_ids():
         if not scheduled_for(one, key):
             continue
+        if channels == ["watchlist"] and await asyncio.to_thread(_queued_for_matcher, one):
+            continue  # 9 Dec (M34): `wera worker` runs this account's watchlist pass, from the corpus
         with acting_for(one):
             try:
                 with transaction() as session:
@@ -119,6 +130,26 @@ async def _run_channels(channels: list[str], *, key: str = "scheduledIntake", ac
                 continue
             if "board_search" in ids:
                 await asyncio.to_thread(_digest_after, one, ids["board_search"])
+
+
+def _queued_for_matcher(account: str) -> bool:
+    """9 Dec (M34): an account in corpus mode (`matcher.mode`, or its own) has its morning watchlist pass
+    queued for `wera worker` (`match_queue`) instead of run here, one account after another. False — the
+    pass runs here — in any other mode, or when the queue can't be written."""
+    from ..clock import now_ms
+    from ..db.session import transaction
+    from ..match import queue
+    from ..match import run as matching
+
+    try:
+        with transaction(account) as session:
+            if matching.mode_for(session) != matching.CORPUS:
+                return False
+            queue.enqueue(session, [account], now_ms=now_ms(), scheduled=True)
+        return True
+    except Exception:  # noqa: BLE001 — a queue that can't be written leaves the pass to run here
+        logfire.exception("Couldn't queue an account's watchlist pass for the matcher")
+        return False
 
 
 def _digest_after(account: str, run_id: str) -> None:
@@ -170,7 +201,83 @@ def build(*, intake: bool = False) -> AsyncIOScheduler:
         id=ROLLUP_JOB,
         replace_existing=True,
     )
+    _add_discovery_jobs(scheduler)
+    _add_harvest_jobs(scheduler)
     return scheduler
+
+
+def _add_discovery_jobs(scheduler: AsyncIOScheduler) -> None:
+    """9 Dec (M36): the discovery passes `config/wera.yaml` switches on (all off by default)."""
+    from ..config import wera
+
+    cfg = wera().discovery
+    switched = {"gaps": cfg.gaps.enabled, "adopt": cfg.saved.enabled, "retag": cfg.retag.enabled}
+    for kind, (job_id, hour, minute) in DISCOVERY_JOBS.items():
+        if switched[kind]:
+            scheduler.add_job(
+                _discovery,
+                CronTrigger(hour=hour, minute=minute, timezone="UTC"),
+                args=[kind],
+                id=job_id,
+                replace_existing=True,
+            )
+
+
+async def _discovery(kind: str) -> None:
+    """9 Dec (M36): one discovery pass (`board_discovery.scheduled`), off the event loop."""
+    import asyncio
+
+    from ..services import board_discovery
+
+    try:
+        await asyncio.to_thread(board_discovery.scheduled, kind)
+    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
+        logfire.exception("Discovery pass {kind} failed", kind=kind)
+
+
+# 9 Dec (M35): the job APIs' daily bulk harvest into the corpus, and the nightly pre-warm after it.
+HARVEST_JOB = "job-api-harvest"
+PREWARM_JOB = "job-api-prewarm"
+
+
+def _add_harvest_jobs(scheduler: AsyncIOScheduler) -> None:
+    """9 Dec (M35): the harvest and the pre-warm, in UTC (the meters' days), only with `harvest.enabled`;
+    the pre-warm also needs `harvest.prewarm.enabled`. Platform jobs: once for everyone, not per account."""
+    from ..config import wera
+
+    cfg = wera().harvest
+    if not cfg.enabled:
+        return
+    scheduler.add_job(
+        _harvest, CronTrigger(hour=cfg.hour, minute=cfg.minute, timezone="UTC"), id=HARVEST_JOB, replace_existing=True
+    )
+    if cfg.prewarm.enabled:
+        scheduler.add_job(
+            _prewarm,
+            CronTrigger(hour=cfg.prewarm.hour, minute=cfg.prewarm.minute, timezone="UTC"),
+            id=PREWARM_JOB,
+            replace_existing=True,
+        )
+
+
+async def _harvest() -> None:
+    """9 Dec (M35): one daily harvest (`crawler.harvest.run`), off the event loop."""
+    from ..crawler import harvest
+
+    try:
+        await asyncio.to_thread(harvest.run)
+    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
+        logfire.exception("The job-API harvest failed")
+
+
+async def _prewarm() -> None:
+    """9 Dec (M35): one nightly pre-warm (`crawler.prewarm.run`), off the event loop."""
+    from ..crawler import prewarm
+
+    try:
+        await asyncio.to_thread(prewarm.run)
+    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
+        logfire.exception("The job-API pre-warm failed")
 
 
 def _add_intake_jobs(scheduler: AsyncIOScheduler) -> None:

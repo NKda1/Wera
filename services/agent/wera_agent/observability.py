@@ -10,7 +10,7 @@ through the same `RedactingFilter` as the console ones.
 
 * **HTTP** (`instrument_httpx`) — every provider, ATS feed and OpenRouter call (the openai
   client is httpx underneath). No headers, no bodies; the URL is kept but passed through
-  `clean_url`, because Adzuna and The Muse put their keys in the query string, Jooble puts its
+  `clean_url`, because Adzuna puts its keys in the query string, Jooble puts its
   key in the path and Careerjet sends the person's IP. Firecrawl's SDK uses `requests`, which
   isn't instrumented: its calls show as the `provider …` span around them and nothing below.
 * **Database** (`instrument_psycopg`) — one span per statement, with the statement text and
@@ -66,7 +66,7 @@ def _route_only(_request: Request, attributes: dict[str, Any]) -> dict[str, Any]
 
 
 # A query parameter whose name says it carries a credential or the person: Adzuna's app_id and
-# app_key, The Muse's api_key, Careerjet's user_ip and user_agent, any token or signature. Whole
+# app_key, Careerjet's user_ip and user_agent, any token or signature. Whole
 # words, not substrings: `keywords` is the search, not a key.
 _SECRET_PARAM = re.compile(
     r"(?i)^(?:[\w-]*[_-])?(?:key|apikey|token|secret|sig|signature|passw(?:or)?d|auth\w*|id|ip|agent|email)$"

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .http import is_denied
 from .paths import CONFIG_DIR
@@ -23,7 +23,9 @@ if TYPE_CHECKING:
 # and changed without moving any other task.
 # `summary` (3 Dec) is the Upskills page's AI summary (`upskills.summary`): a short written answer
 # over numbers code has already worked out, on its own model. Like `optimise`, not in Settings.
-type Tier = Literal["fast", "select", "scoring", "writing", "optimise", "summary"]
+# `extract` (9 Dec) is `keywords.extract` alone, on a model with fast hosts: on qwen3.7-flash (one
+# host, Alibaba) it was the slowest call a scored job waited on. Like `optimise`, not in Settings.
+type Tier = Literal["fast", "select", "scoring", "writing", "optimise", "summary", "extract"]
 type Effort = Literal["off", "low", "on"]
 
 
@@ -169,9 +171,12 @@ class Company(BaseModel):
     """
 
     name: str
+    # 8 Dec (M33): Pinpoint, Gem and Polymer (documented public APIs). Each token is the one its feed URL
+    # takes. 14 Dec: Workday, Rippling, Breezy and Manatal removed (their terms don't allow commercial use).
     vendor: Literal[
-        "greenhouse", "lever", "ashby", "recruitee", "personio", "workable", "smartrecruiters", "teamtailor", "bamboohr"
-    ]
+        "greenhouse", "lever", "ashby", "recruitee", "personio", "workable", "smartrecruiters", "teamtailor", "bamboohr",
+        "pinpoint", "gem", "polymer",
+    ]  # fmt: skip
     token: str
     enabled: bool = True
     # ATS-05: set when WERA found this board itself, by searching for the watch titles.
@@ -280,6 +285,8 @@ class Models(BaseModel):
     optimise: str = "qwen/qwen3.7-flash"
     # 3 Dec, the Upskills AI summary. Not in Settings either: it follows config/wera.yaml.
     summary: str = "openai/gpt-6-luna"
+    # 9 Dec, `keywords.extract`. Not in Settings: it follows config/wera.yaml.
+    extract: str = "google/gemini-2.5-flash-lite"
 
 
 class Weights(BaseModel):
@@ -523,6 +530,10 @@ class LifecycleConfig(BaseModel):
     max_http_checks: int = 150
     # NORM-07's window. Read against `max(last_seen, last_confirmed_at)`, never `last_seen` alone.
     archive_after_days: int = 30
+    # 13 Dec (M37): the 07:20 sweep reads a job's corpus posting (`postings.closed_at`) instead of
+    # fetching its board, for the boards the crawler read in the last `crawler.refresh.max_hours`.
+    # Off until the crawler runs: without it the corpus is only as fresh as the last watchlist run.
+    from_corpus: bool = False
 
 
 class BreakerConfig(BaseModel):
@@ -553,10 +564,19 @@ class GuardConfig(BaseModel):
     # Units a day per provider (Serper: queries answered), every run and person counted. A search
     # stops asking at `stop_at` of it, leaving the rest for the scheduled runs. Unlisted: no limit.
     daily: dict[str, int] = {}
+    # 8 Dec (M31): a plan's month per provider, spread evenly: `daily` becomes month ÷ 30 for every
+    # provider listed here and not in `daily` itself (`_daily_from_monthly`).
+    monthly: dict[str, int] = {}
     stop_at: float = 0.8
     # 31 Nov: the part of a provider's searches' share kept back for scheduled runs. An interactive search
     # stops at (1 - this) of `stop_at`, so a scheduled run always finds its share still there.
     scheduled_reserve: float = 0.2
+
+    @model_validator(mode="after")
+    def _daily_from_monthly(self) -> "GuardConfig":
+        for provider, month in self.monthly.items():
+            self.daily.setdefault(provider, max(month // 30, 1))
+        return self
 
 
 class FeedConfig(BaseModel):
@@ -574,6 +594,221 @@ class FeedConfig(BaseModel):
     max_leads: int = 40
 
 
+class VendorSwitch(BaseModel):
+    """8 Dec (M33): one ATS vendor's switch (`ats_feeds.vendor_allowed`): a vendor WERA reads is read
+    unless `enabled` is false, and a board of a switched-off vendor is never fetched, watched or adopted."""
+
+    enabled: bool = True
+
+
+class CrawlerHost(BaseModel):
+    """M32: one host's pace — requests a second, and how many may go at once after a quiet spell."""
+
+    rps: float = 1.0
+    burst: int = 2
+
+
+class CrawlerRefresh(BaseModel):
+    """M32: how often a board is read again, between these, by how often it has changed."""
+
+    min_hours: float = 2
+    max_hours: float = 48
+
+
+class CrawlerEmbed(BaseModel):
+    """M32: the embedding pass over new postings, which runs beside the fetching and never ahead of it."""
+
+    enabled: bool = True
+    batch: int = 64  # postings embedded at once
+    pause_seconds: float = 1.0  # between batches, so the CPU goes to the fetch threads too
+    idle_seconds: float = 60.0  # how long the pass sleeps when nothing is waiting
+
+
+class CrawlerConfig(BaseModel):
+    """M32 (8 Dec): the shared postings crawler (`wera crawler`). Shadow only until M34 reads the corpus.
+
+    `hosts` keys are an API host (`boards-api.greenhouse.io`) or a tenant pattern (`*.recruitee.com`);
+    an unlisted host gets `default_rps`/`default_burst`. `vendor_caps` bounds a vendor across all of
+    its hosts, for the vendors whose boards are each employer's own subdomain on one infrastructure.
+    """
+
+    enabled: bool = False
+    # Boards fetched at once, each on its own thread. The rate limiter, not this, sets the pace per host.
+    concurrency: int = 8
+    hosts: dict[str, CrawlerHost] = {}
+    default_rps: float = 1.0
+    default_burst: int = 2
+    vendor_caps: dict[str, float] = {}
+    refresh: CrawlerRefresh = CrawlerRefresh()
+    # How long a claimed board is held for its worker; past it another worker may take it again.
+    lease_seconds: int = 600
+    # How long a request waits for its host's turn before the board is left for the next cycle.
+    max_wait_seconds: float = 30.0
+    # Transport errors and 429/5xx answers retried per request, with jittered backoff.
+    retries: int = 2
+    # How long an idle worker waits when no board is due.
+    idle_seconds: float = 15.0
+    embed: CrawlerEmbed = CrawlerEmbed()
+    # Closed postings are deleted this long after they close: the corpus is re-crawlable, not a record.
+    retain_closed_days: int = 30
+    # The User-Agent, with a way to reach whoever runs it — what a board's operator looks for in a log.
+    contact: str = "WERA/0.1 (+https://github.com/NKda1/Wera)"
+
+
+class HarvestFeed(BaseModel):
+    """9 Dec (M35): one job API's daily bulk harvest into the corpus. The feed's own `enabled` and
+    `terms_reviewed_on` (`feeds:`) gate it as they gate a search; this can only turn it off."""
+
+    enabled: bool = True
+    # Pages one harvest reads at most: Himalayas' browse (20 a page), each of Reed's roles (100 a page),
+    # USAJobs' day (500 a page). Arbeitnow reads `feeds.arbeitnow.max_pages`, the pages its searches read.
+    max_pages: int = 10
+    # Reed: the most-wanted roles asked across the accounts that look in the UK, and the details calls
+    # (one a posting, for its whole text) spent on postings the corpus doesn't hold yet.
+    max_queries: int = 10
+    max_details: int = 200
+    # USAJobs: postings from the last this-many days (`DatePosted`); a day's overlap writes nothing.
+    days: int = 2
+
+
+class HarvestPrewarm(BaseModel):
+    """9 Dec (M35): the nightly pre-warm — the most-asked (title × place) questions across every account's
+    profile asked once each, so the day's searches find them in the shared 24-hour answers."""
+
+    enabled: bool = True  # within `harvest.enabled`
+    hour: int = 4  # UTC, after the harvest: the meters' day has started, so the answers last through it
+    minute: int = 30
+    max_per_provider: int = 50  # asks per job API a night, most-wanted first
+    min_accounts: int = 1  # an ask fewer accounts make than this is left to the searches themselves
+    # An answer already shared with less than this left is asked again, so it lasts the day.
+    refresh_hours: float = 12.0
+
+
+class HarvestConfig(BaseModel):
+    """9 Dec (M35): the job APIs harvested in bulk into the corpus once a day (`wera harvest`), and the
+    nightly pre-warm (`wera prewarm`). Off unless `enabled`; Adzuna, Careerjet and Jooble are never
+    harvested (pay-per-click, or the person's IP), only pre-warmed."""
+
+    enabled: bool = False
+    hour: int = 3  # UTC
+    minute: int = 30
+    feeds: dict[str, HarvestFeed] = {}
+    # An API host's pace, over `crawler.hosts` (Himalayas allows 60 a minute).
+    hosts: dict[str, CrawlerHost] = {}
+    # A feed posting this old (by its posted date), or past its closing date, is closed: SRCH-24's window.
+    max_age_days: int = 21
+    prewarm: HarvestPrewarm = HarvestPrewarm()
+
+
+class DiscoverySaved(BaseModel):
+    """9 Dec (M36): the nightly adoption — the boards every account's open jobs and the corpus's open
+    feed postings name in their apply links, each confirmed by one fetch (`board_discovery.adopt_nightly`)."""
+
+    enabled: bool = False  # the scheduled job; `wera discover saved` runs it whatever this says
+    max_fetches: int = 200  # confirming fetches a pass; the rest wait for the next night
+
+
+class DiscoveryRetag(BaseModel):
+    """9 Dec (M36): each board's role families and countries read from its own open postings."""
+
+    enabled: bool = False  # the scheduled job; `wera companies retag` runs it whatever this says
+
+
+class DiscoveryGaps(BaseModel):
+    """9 Dec (M36): Serper `site:` searches aimed where demand outruns the corpus (`board_discovery.gaps`)."""
+
+    enabled: bool = False  # the scheduled job; `wera discover gaps` runs it whatever this says
+    # The share of the Serper day (`guard.daily.serper`) one pass may send, and never the lookups' reserve.
+    serper_share: float = 0.1
+    # A (role family × country) is a gap while its open postings are fewer than this per account wanting it.
+    postings_per_account: int = 50
+    sites_per_query: int = 4  # `site:` operators OR'd into one query, well inside Google's 32 words
+    pages: int = 3  # result pages a query rotates through, one a day, so a daily re-ask finds new boards
+    max_fetches: int = 100  # confirming fetches a pass
+
+
+class DiscoveryCommonCrawl(BaseModel):
+    """9 Dec (M36): `wera discover commoncrawl`, manual only. The index is a free public service run on
+    donated capacity, so it is asked one request at a time, slowly, and backed off on a 503."""
+
+    max_confirm: int = 200  # boards confirmed by a fetch a run (`--limit` overrides)
+    max_pages: int = 5  # CDX pages read per URL pattern a run
+    delay_seconds: float = 2.0  # between requests to index.commoncrawl.org
+    retries: int = 4  # on a 503 or 429 (its "slow down"), each after a doubling wait from `retry_seconds`
+    retry_seconds: float = 10.0
+    timeout_seconds: float = 60.0  # a CDX page can take a while to come back
+
+
+class DiscoveryConfig(BaseModel):
+    """9 Dec (M36): discovery at scale — the corpus filled from every link, gap and index WERA can read."""
+
+    # A board a pass fetched that didn't answer, or answered with no jobs, is recorded (not in service)
+    # and not fetched again by these passes for this many days, so a bounded pass keeps finding new ones.
+    retry_days: int = 14
+    saved: DiscoverySaved = DiscoverySaved()
+    retag: DiscoveryRetag = DiscoveryRetag()
+    gaps: DiscoveryGaps = DiscoveryGaps()
+    commoncrawl: DiscoveryCommonCrawl = DiscoveryCommonCrawl()
+
+
+class MatcherConfig(BaseModel):
+    """9 Dec (M34): the watchlist as "match the corpus" (`wera_agent.match`).
+
+    `mode` is the platform's switch, and an account's own (`wera match mode`) overrides it, so one
+    account can go first: `legacy` fetches each watched board per account, as before; `shadow` does
+    that and also runs the matcher, logging what it would have found and storing nothing from it;
+    `corpus` reads the account's matches from the shared postings instead of fetching any board.
+    """
+
+    mode: Literal["legacy", "shadow", "corpus"] = "legacy"
+    # Which postings an account is matched against: the crawler's employer boards ("ats"). A job API's
+    # harvest ("feed", M35) stays out of the watchlist until corpus-first search reads it.
+    source_kinds: list[str] = ["ats"]
+    # `wera worker`: accounts matched at once, each on its own thread.
+    workers: int = 4
+    # An account is matched again this long after its last pass, or sooner when the corpus has new
+    # postings past its watermark and `new_postings_minutes` have gone by since that pass.
+    every_hours: float = 3.0
+    new_postings_minutes: int = 30
+    # How long a claimed account is held for its worker; past it another worker may take it again.
+    lease_seconds: int = 900
+    # A failed pass is tried again after this, doubled per failure in a row, up to `every_hours`.
+    retry_minutes: int = 5
+    # How long an idle worker waits when no account is due.
+    idle_seconds: float = 30.0
+    # Postings changed in the last this-many seconds are left for the next pass: a crawler's write that
+    # commits late, or a clock a little behind, would otherwise slip in behind the watermark unread.
+    lag_seconds: int = 120
+    # Postings read per query while percolating.
+    chunk: int = 5000
+    # Taken off `prefilter.TITLE_MEANING_MIN` when comparing by a stored title vector (the normalised
+    # title, in float16) rather than the filter's own (the title as written): a candidate is only a
+    # candidate, and the filter decides.
+    cosine_margin: float = 0.05
+    # The most jobs a pass between the morning ones scores (the day's allowance still bounds it); 0
+    # leaves them waiting for the morning's pass or "Find more".
+    refresh_scores: int = 8
+
+
+class SearchConfig(BaseModel):
+    """13 Dec (M35): corpus-first search (`match.corpus_first`).
+
+    With `corpus_first` (or an account's own `corpusFirst`, `wera match corpus-first`), a search asks
+    the shared postings corpus before anything else: the account's matches there, open, first seen in
+    the last `corpus_days`, not already saved, at most `corpus_max` of them, are judged and scored as
+    a tier of their own. The job APIs, Serper and Firecrawl are asked only when that leaves the search
+    short of `surface.min`.
+    """
+
+    corpus_first: bool = False
+    # The corpus's postings a search reads: employers' boards ("ats") and the job APIs' harvest ("feed").
+    corpus_source_kinds: list[str] = ["ats", "feed"]
+    # Postings first seen longer ago than this are left out: the search's widest window (SRCH-24).
+    corpus_days: int = 21
+    # The most corpus candidates one search saves and judges, best CV match first.
+    corpus_max: int = 60
+
+
 class WeraConfig(BaseModel):
     models: Models
     fallbacks: dict[str, list[str]] = {}
@@ -584,7 +819,16 @@ class WeraConfig(BaseModel):
     crawl_cache: CrawlCacheConfig = CrawlCacheConfig()
     guard: GuardConfig = GuardConfig()
     feeds: dict[str, FeedConfig] = {}
+    # 8 Dec (M33): ATS vendor → its switch. A vendor missing here is on.
+    ats_vendors: dict[str, VendorSwitch] = {}
     lifecycle: LifecycleConfig = LifecycleConfig()
+    crawler: CrawlerConfig = CrawlerConfig()
+    # 9 Dec (M34): the watchlist matched against the corpus, behind `matcher.mode` (legacy by default).
+    matcher: MatcherConfig = MatcherConfig()
+    # 9 Dec (M35): the job APIs harvested into the corpus, and the nightly pre-warm.
+    harvest: HarvestConfig = HarvestConfig()
+    # 13 Dec (M35): corpus-first search, off by default.
+    search: SearchConfig = SearchConfig()
     max_queries: int = 20
     max_pages: int = 30
     max_credits_per_run: int = 100
@@ -593,6 +837,8 @@ class WeraConfig(BaseModel):
     # watchlist, the local scrape rungs — carry on regardless.
     max_credits_per_week: int = 600
     discovery_max_queries: int = 8
+    # 9 Dec (M36): discovery at scale (nightly adoption, retagging, gap searches, Common Crawl).
+    discovery: DiscoveryConfig = DiscoveryConfig()
     # SRCH-20: the most Serper queries one search may send, across every tier the 8–12 rule asks for.
     max_serper_queries: int = 30
     # SRCH-32 (21 Nov): one search's lookups — a Serper search each for the employer's own posting

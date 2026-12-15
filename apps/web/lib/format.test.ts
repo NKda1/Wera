@@ -28,7 +28,6 @@ describe("new jobs (SRCH-25)", () => {
     expect(formatOrigin({ foundBy, via: "adzuna" })).toBe(`Search 11 Nov, ${at} · via Adzuna`);
     expect(formatOrigin({ foundBy, via: "himalayas" })).toBe(`Search 11 Nov, ${at} · via Himalayas`);
     expect(formatOrigin({ foundBy, via: "arbeitnow" })).toBe(`Search 11 Nov, ${at} · via Arbeitnow`);
-    expect(formatOrigin({ foundBy, via: "themuse" })).toBe(`Search 11 Nov, ${at} · via The Muse`);
     expect(formatOrigin({ foundBy, via: "jooble" })).toBe(`Search 11 Nov, ${at} · via Jooble`);
   });
 
@@ -39,9 +38,8 @@ describe("new jobs (SRCH-25)", () => {
     expect(attribution({ via: "himalayas" })).toEqual({ label: "Jobs by Himalayas", href: "https://himalayas.app" });
     expect(attribution({ via: "adzuna" })).toEqual({ label: "Jobs by Adzuna", href: "https://www.adzuna.co.uk" });
     expect(attribution({ via: "reed" })).toBeNull();
-    // 22 Nov: no attribution rule found for these three (their terms aren't reviewed yet).
+    // 22 Nov: no attribution rule found for Jooble (its terms aren't reviewed yet).
     expect(attribution({ via: "jooble" })).toBeNull();
-    expect(attribution({ via: "themuse" })).toBeNull();
     expect(attribution({})).toBeNull();
   });
 });

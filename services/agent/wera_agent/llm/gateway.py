@@ -164,6 +164,12 @@ def _code_for(exc: BaseException) -> str:
 _KEY_LIMIT = re.compile(r"key limit exceeded(?: \((total|daily|weekly|monthly) limit\))?", re.IGNORECASE)
 
 
+def _all_hosts_ignored(exc: BaseException) -> bool:
+    """Whether OpenRouter refused because a request's `ignore` left the model no host (a 404)."""
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    return status == 404 and "all providers have been ignored" in str(exc).lower()
+
+
 def _key_limit(exc: BaseException) -> str | None:
     """Which limit a key-limit refusal names, as one of a fixed set of words, or None.
 
@@ -561,6 +567,19 @@ def _validate[Out: BaseModel](
     return Output.model_validate(raw, context=context)
 
 
+def weekly_limit(session: Session, saved: dict[str, Any]) -> float:
+    """The account's weekly model budget (COST-01): what it saved in Settings, and, when WERA is
+    hosted, no more than `weekly_budget_usd` (8 Dec, M31). Hosted, the platform pays for the models
+    and a person could raise their own budget to $1,000 a week; an admin account still may."""
+    limit = float(saved.get("weeklyBudgetUsd", wera().weekly_budget_usd))
+    if get_settings().wera_hosted:
+        from ..services.accounts import is_admin
+
+        if not is_admin(session):
+            limit = min(limit, wera().weekly_budget_usd)
+    return limit
+
+
 def structured[Out: BaseModel](
     session: Session,
     task: str,
@@ -629,7 +648,7 @@ def _structured[Out: BaseModel](
     # its 50-second call, and the startup sweep failed on "database is locked" behind it.
     with session.no_autoflush:
         saved = state.settings_data(session)
-        limit = float(saved.get("weeklyBudgetUsd", cfg.weekly_budget_usd))
+        limit = weekly_limit(session, saved)
         # COST-01, before anything is built or sent.
         spend = budget(session, limit)
         # PRIV-01. Demo mode redacts too, so the demo path exercises the same code.
@@ -741,6 +760,24 @@ def _structured[Out: BaseModel](
         errors = None  # nothing was wrong with the shape; the reply never got as far as a shape
         return True
 
+    def invoke(turn: list[Any]) -> Any:
+        """The chain's answer to `turn`. A retry steering away from a host (`ignore`) asks the same host
+        again when that host was the model's only one: OpenRouter answers 404 "All providers have been
+        ignored" before generating anything. 14 Dec: `keywords.extract` on gemini-2.5-flash-lite (Google
+        AI Studio alone) failed every cut-off retry this way in 100 ms — 42 extractions over two days."""
+        nonlocal chain, ignore
+        try:
+            return chain.invoke(turn)
+        except Exception as exc:
+            if not ignore or not _all_hosts_ignored(exc):
+                raise
+            logfire.warn("{task}'s model has no other host; retrying on the same one", task=task)
+            ignore = ()
+            chain = _chain(
+                models, Output, base_url=saved["baseUrl"], max_tokens=ceiling, reasoning=reasoning, headroom=headroom, trace=trace
+            )
+            return chain.invoke(turn)
+
     deadline = time.monotonic() + TASK_DEADLINE_SECONDS
     for attempt in (1, 2):
         if time.monotonic() >= deadline:
@@ -751,7 +788,7 @@ def _structured[Out: BaseModel](
         started = time.monotonic()
         turn = [*messages, ("human", RETRY_NOTE.format(errors=errors))] if errors else messages
         try:
-            result: Any = chain.invoke(turn)
+            result: Any = invoke(turn)
         except openai.LengthFinishReasonError as exc:
             # Cut off mid-answer, but generated and billed in full — so its tokens are recorded,
             # and it gets one more pass with a bigger ceiling.

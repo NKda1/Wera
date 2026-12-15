@@ -12,6 +12,9 @@ To restore into an empty database:
 
     createdb wera_restored
     pg_restore --dbname=wera_restored --no-owner data/backups/wera-20261112-0300.dump
+
+The postings corpus (M32) comes back empty — its schema is dumped, not its rows — and the crawler
+fills it again from the boards.
 """
 
 import os
@@ -28,6 +31,10 @@ from ..settings import get_settings
 KEEP_DAYS = 14
 PREFIX = "wera-"
 SUFFIX = ".dump"
+# 8 Dec (M32): tables dumped as their schema only. The postings corpus is every board's postings, read
+# again by the crawler within a day or two, and soon the biggest table by far: a restore that brings
+# it back empty loses nothing anyone wrote.
+SCHEMA_ONLY = ("public.postings",)
 
 
 class BackupFailed(Exception):
@@ -57,6 +64,7 @@ def backup(now: datetime | None = None) -> Path:
     if url.password:
         env["PGPASSWORD"] = url.password
     command = [pg_dump, "--format=custom", "--no-owner", f"--file={partial}"]
+    command += [f"--exclude-table-data={table}" for table in SCHEMA_ONLY]
     command += [f"--host={url.host or 'localhost'}", f"--port={url.port or 5432}"]
     if url.username:
         command.append(f"--username={url.username}")
