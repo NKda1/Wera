@@ -124,6 +124,13 @@ tasks:
   # click. Held to the paragraph and the CV in code (`llm_outputs.UpgradeReply`). ~6 lines × ~45
   # tokens plus the skills and the JSON is ~400; 500 for room. Only what is generated is billed.
   cv.upgrade: { tier: summary, max_tokens: 500, reasoning: "off" }
+  # 15 Dec (M49): "Improve with Luna" on the master CV — one pass over the summary, every experience and
+  # project bullet and the skills list: shorter lines that lead with the result, with the keywords the
+  # jobs ask for that the CV backs (or the person ticked). Held to each original line in code
+  # (`llm_outputs.ImproveReply`), which drops a line that breaks a rule rather than failing the reply.
+  # Unchanged lines are left out, so a reply is usually far under the ceiling; a 40-bullet CV rewritten
+  # in full is ~40 × 60 tokens plus the skills and the JSON, ~3,000. Only what is generated is billed.
+  cv.improve: { tier: summary, max_tokens: 3500, reasoning: "off" }
   # A job's summary, on click (18 Nov). Short phrases, each held to the post in code
   # (`llm_outputs.JobSummaryOutput`); no thinking, because it is reading, not judging.
   job.summary: { tier: fast, max_tokens: 700, reasoning: "off" }
@@ -791,3 +798,65 @@ search:
   corpus_source_kinds: [ats, feed] # employers' boards and the job APIs' harvest
   corpus_days: 21 # postings first seen longer ago than this are left out
   corpus_max: 60 # the most corpus candidates one search saves and judges, best CV match first
+
+# 15 Dec (M42): the agent's own request limit, per account, behind the web app's (apps/web/proxy.ts).
+# Defence in depth, so generous; fails open when Redis isn't there (demo mode, no REDIS_URL).
+ratelimit:
+  enabled: true
+  per_minute: 300 # requests one account may make in a sliding minute; over it, a 429 with Retry-After
+
+# 15 Dec (M44): the schedule (`wera scheduler`). Platform jobs (backup, rollup, harvest, discovery) run in
+# UTC; the daily intake (watchlist, inbox, open-job sweep) and each scheduled search in this zone.
+scheduler:
+  timezone: Europe/London
+
+# 15 Dec (M47): what each plan allows one account (`services/plans.py`, `users.plan`). Hosted only: the
+# local account of a self-hosted install keeps the platform values above and no plan caps. An admin's
+# per-account budget (`/admin`) overrides `weekly_budget_usd`. The beta is free and every account is on
+# `default_plan`; Stripe will set `users.plan` (`plans.set_plan`). `beta` is today's values.
+#   scores_per_day     jobs scored in any 24 hours (was `max_scored_per_day`)
+#   weekly_budget_usd  model spend over any seven days (was `weekly_budget_usd`)
+#   searches_per_day   board searches started in any 24 hours, scheduled and manual alike
+#   serper_per_month   Google (Serper) queries this account may send in a calendar month (UTC);
+#                      past it, a search skips Serper and still reads the job APIs and the corpus
+#   firecrawl_per_week Firecrawl credits over any seven days (was `max_credits_per_week`)
+default_plan: beta
+plans:
+  beta:
+    scores_per_day: 100
+    weekly_budget_usd: 1.5
+    searches_per_day: 6
+    serper_per_month: 1500
+    firecrawl_per_week: 600
+  standard:
+    scores_per_day: 100
+    weekly_budget_usd: 1.5
+    searches_per_day: 6
+    serper_per_month: 1500
+    firecrawl_per_week: 600
+  pro:
+    scores_per_day: 250
+    weekly_budget_usd: 4
+    searches_per_day: 15
+    serper_per_month: 4000
+    firecrawl_per_week: 1500
+
+# 15 Dec (M45): kill switches. True stops that work at once: `crawler` the crawler's workers, `scoring`
+# every fit score, `harvest` the job APIs' daily harvest, `search` every new search or intake run (a 503
+# SEARCH_PAUSED). `providers_off` lists providers the guard refuses outright (serper, firecrawl, reed, …),
+# as an open breaker would. The admin page's toggles write an override (`kv`) that wins over these, so a
+# switch can be thrown without editing this file on the host. See docs/wiki/Runbooks.md.
+kill:
+  crawler: false
+  scoring: false
+  harvest: false
+  search: false
+providers_off: []
+
+# 15 Dec (M45): the balance check, every 6 h (UTC): OpenRouter's key credit, Firecrawl's credits, Serper's
+# month against guard.monthly, and the database's size. The admins are emailed (once per check per 6 h)
+# when one is below warn_below of its plan or the forecast runs out in fewer than forecast_days.
+balances:
+  warn_below: 0.2
+  forecast_days: 7
+  db_size_limit_mb: 8192 # Supabase Pro includes 8 GB

@@ -4,6 +4,7 @@
 // components so the arithmetic — ids, where a new role goes, what staging added and how to take it
 // back out — and the dialog's steps are tested on their own.
 
+import { improvedSummary, type ImproveChange, unstageImprove } from "./cvImprove";
 import { groupFor, OTHER_SKILLS } from "./skillGroups";
 import type { CvLineCheck, MasterCV, Role, UpgradeKind, UpgradeProposal } from "./types";
 import { withSkill } from "./upskills";
@@ -57,7 +58,7 @@ export type Staged = {
 };
 
 /** What staging added to the draft, so the panel can name it and take it back out. */
-export type StagedChange = {
+export type UpgradeChange = {
   kind: UpgradeKind;
   roleId: string;
   label: string;
@@ -65,6 +66,13 @@ export type StagedChange = {
   bulletIds: string[];
   skills: string[];
 };
+
+/** 15 Dec (M49): an upgrade's lines, or the lines "Improve with Luna" changed (`cvImprove`). */
+export type StagedChange = UpgradeChange | ImproveChange;
+
+/** A key for the panel's list that stays the same while the list changes around it. */
+export const changeKey = (c: StagedChange, i: number) =>
+  c.kind === "improve" ? `improve-${c.lines[0]?.id ?? (c.summary ? "summary" : "skills")}-${i}` : `${c.roleId}-${c.bulletIds[0] ?? c.skills[0] ?? i}`;
 
 export const kindOf = (kind: UpgradeKind): RoleKind => (kind === "new_project" || kind === "add_to_project" ? "projects" : "experience");
 
@@ -114,7 +122,7 @@ export function withLines(cv: MasterCV, roleId: string, texts: string[]): Master
 
 /** The draft with a staged proposal in it, and what it added. Skills go in with `withSkill` (none
  *  the list names already); "Other skills" is no group. */
-export function applyProposal(cv: MasterCV, staged: Staged): { cv: MasterCV; change: StagedChange } {
+export function applyProposal(cv: MasterCV, staged: Staged): { cv: MasterCV; change: UpgradeChange } {
   const kind = kindOf(staged.kind);
   let next: MasterCV;
   let roleId: string;
@@ -136,8 +144,10 @@ export function applyProposal(cv: MasterCV, staged: Staged): { cv: MasterCV; cha
   return { cv: next, change: { kind: staged.kind, roleId, label: role ? roleLabel(role) : "", created: !!staged.entry, bulletIds, skills } };
 }
 
-/** The draft without what `change` staged: its lines, its role if staging made it, and its skills. */
+/** The draft without what `change` staged: its lines, its role if staging made it, and its skills.
+ *  15 Dec (M49): an improvement puts back each line's text as it was (`unstageImprove`). */
 export function unstage(cv: MasterCV, change: StagedChange): MasterCV {
+  if (change.kind === "improve") return unstageImprove(cv, change);
   const kind = kindOf(change.kind);
   const ids = new Set(change.bulletIds);
   const list = change.created
@@ -149,6 +159,7 @@ export function unstage(cv: MasterCV, change: StagedChange): MasterCV {
 
 /** The staged list's line: "2 new lines under AI Intern, ITU · 3 skills". */
 export function stagedSummary(change: StagedChange): string {
+  if (change.kind === "improve") return improvedSummary(change);
   const lines = change.bulletIds.length;
   const head = change.created
     ? `New ${kindOf(change.kind) === "projects" ? "project" : "role"}: ${change.label} with ${plural(lines, "line")}`

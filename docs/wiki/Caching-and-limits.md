@@ -49,6 +49,18 @@ So, for a provider with a day of `D`:
 
 Every count is also written to `provider_calls_daily` (per account, per provider, per day: calls and refusals) as it happens, and the scheduler snapshots the Redis meters into it at 00:05 UTC. The view `provider_spend_daily` puts model spend beside it.
 
+Since M45 (migration 0033) the table is one row per (day, provider, account), the day's total included (a unique index on `coalesce(account, '')`), and every write is one `INSERT … ON CONFLICT DO UPDATE` — before, two calls at the same moment could each add a row. Rows also carry `failures`, `rate_limited`, `latency_ms_sum` and `breaker_trips` ([Telemetry](Telemetry.md#provider-calls-m45)).
+
+### Providers switched off (M45)
+
+`providers_off: []` in `config/wera.yaml`, or the admin page's toggles (a `kv` override that wins), switches a provider off outright: `Guard.take` refuses it (`provider_off`, "switched off by an admin"), `open_for` reads as an open breaker for an hour, and a Firecrawl call isn't sent. See [Runbooks](Runbooks.md#kill-switches).
+
+## Forecast and balances (M45)
+
+`services/forecast.py` (`GET /admin/forecast`, the admin page's Forecast card): for Serper and Firecrawl, each UTC day's units (the larger of the midnight total and the sum of the accounts' rows, so today counts before midnight; Firecrawl's meter is in credits), the last 7 days and their mean, the month to date, what is left of `guard.monthly`, and `days_left = left ÷ mean`. For the models, `llm_calls` spend against the OpenRouter key's credit (from the last balance check) and `weekly_budget_usd` × the accounts that spent this week. A row is **low** below `balances.warn_below` (0.2) of its plan or under `balances.forecast_days` (7) days.
+
+Hosted, the scheduler's `balance-check` (every 6 h at :40 UTC, tracked in `job_runs`) reads OpenRouter `/key`, Firecrawl `/v2/team/credit-usage`, Serper's month against `guard.monthly`, and `pg_database_size` against `balances.db_size_limit_mb` (8,192). Each low balance emails the admins, at most once per balance per 6 h; the result is kept in `kv` (`providerBalances`) for the Balances card. Self-hosted it isn't scheduled (SCH-05: nothing goes out on its own).
+
 ## Per-run and per-account caps
 
 | Cap | Default | Scope |
@@ -64,6 +76,22 @@ Every count is also written to `provider_calls_daily` (per account, per provider
 | Discovery's Serper share | `discovery.gaps.serper_share` (10%) of the Serper day | The nightly gap searches (M36), never from the lookups' reserve |
 
 See [Scoring](Scoring.md#the-daily-limit-match-05) and [Sources](Sources.md#firecrawl) for how each is counted.
+
+## Plans (M47)
+
+Hosted, each account's own limits come from its plan (`users.plan`, migration 0035) and `plans:` in `config/wera.yaml`, through one helper, `services/plans.plan_limits`. Every account is on `beta` during the beta (`default_plan`); Stripe will set the plan next week through `plans.set_plan`, the same function the admin page uses.
+
+| Limit (`plans.<plan>.…`) | beta | standard | pro | Enforced by | Past it |
+|---|---|---|---|---|---|
+| `scores_per_day` | 100 | 100 | 250 | `Store.score_allowance` (any 24 hours) | Scoring waits (`DAILY_CAP`), as before |
+| `weekly_budget_usd` | $1.50 | $1.50 | $4 | `gateway.weekly_limit` (last 7 days; admins exempt) | `BUDGET_REACHED` (402) |
+| `searches_per_day` | 6 | 6 | 15 | `Store._start_runs`: board searches started in any 24 hours, scheduled and manual alike | A click: 429 `PLAN_LIMIT`, saying when the next frees. A schedule: the search is left out, the free channels still run (`skipped` in `job_runs` when the search was all it had) |
+| `serper_per_month` | 1,500 | 1,500 | 4,000 | `provider_guard`: `wera-meter:month:serper:{YYYY-MM}:{account}`, checked and counted in one step before the day's `TAKE` | The search's Serper client stops (`plan_month`): no Serper tiers and no Firecrawl stand-in, but the job APIs and the corpus still search; the run lists a `month` refusal |
+| `firecrawl_per_week` | 600 | 600 | 1,500 | `Store.firecrawl_week_cap`, wherever `max_credits_per_week` was read | A run stops paying and ends `partial`, as before |
+
+**Precedence:** the plan's values, then an admin's per-account weekly budget (`/admin`, `adminWeeklyBudgetUsd`), which wins over the plan's. **Self-hosted** (and the `local` account on any install) no plan applies: the platform values above (`max_scored_per_day`, `weekly_budget_usd`, `max_credits_per_week`) and no searches-a-day or Serper-a-month cap, exactly as before plans.
+
+The Serper month is set for a pass by `plans.provider_caps` (a context variable, carried onto the pass's threads like the account): around every intake pass (search, Find more, scheduled or not) and a preview's or full ad's click lookup. A call the day refuses, or Serper doesn't charge, is given back to the month too. A pooled run (the harvest, the pre-warm) and the platform's discovery count on no account's month. Settings → **Your plan** (hosted, read-only during the beta) shows each limit with what is used (`GET /account/plan`).
 
 ## The crawl cache
 
@@ -113,6 +141,7 @@ Unchanged bodies are skipped by hash (`companies.body_hash`): an unchanged answe
 | `wera:emb:<model>:<hash>` | Embedding vectors | 14 days | yes |
 | `wera:arbeitnow:matched:…` | The day's Arbeitnow matches per titles and countries | 24 h | yes |
 | `wera-meter:used:` / `account:` / `active:` / `refused:` | Daily meters, fair share, refusals | 3 days | no |
+| `wera-meter:month:<provider>:<YYYY-MM>:<account>` | An account's calls this month under its plan's cap (M47; Serper) | 35 days | no |
 | `wera-meter:breaker:` / `fails:` | Breakers | while open | no |
 | `wera-meter:pace:<host>` | Per-host pace (the watchlist's) | 1 s | no |
 | `wera-meter:crawl:host:` / `vendor:` / `requests:` | The crawler's token buckets, vendor caps and request counts | 1 h; counts 2 h | no |

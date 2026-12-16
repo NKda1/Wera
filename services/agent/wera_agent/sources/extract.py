@@ -35,7 +35,7 @@ import logfire
 # now raises outright.
 from selectolax.lexbor import LexborHTMLParser
 
-from ..http import request
+from ..http import fetch
 from .ats_feeds import html_to_text, remote_mode, without_leading_chrome
 from .browser import Fetcher
 
@@ -199,21 +199,24 @@ class RedirectedAway(Exception):
 def _get(url: str) -> str | None:
     """The page over plain HTTP. Redirects followed — a board moving a posting to a new address is
     routine. A redirect that lands somewhere that isn't a posting at all is the one kind that says
-    something, and it raises `RedirectedAway`."""
+    something, and it raises `RedirectedAway`.
+
+    15 Dec (M41): `http.fetch` follows the redirects, checking each hop (a posting that redirects
+    into 10.0.0.1 is unreachable, not read), and stops reading at `MAX_HTML_BYTES` rather than
+    downloading the whole body and cutting it."""
     from .postings import classify
 
     try:
-        response = request("GET", url, follow_redirects=True)
-    except Exception:  # noqa: BLE001 — unreachable is an answer
+        response = fetch(url, max_bytes=MAX_HTML_BYTES)
+    except Exception:  # noqa: BLE001 — unreachable, or refused, is an answer
         return None
-    final = str(response.url)
+    final = response.url
     if response.history and final != url and classify(url) == "posting" and classify(final) != "posting":
         raise RedirectedAway(final)
     if response.status_code != 200:
         return None
     try:
-        body = response.content[:MAX_HTML_BYTES]
-        return body.decode(response.encoding or "utf-8", errors="replace")
+        return response.text
     except Exception:  # noqa: BLE001 — an undecodable body is not a job
         return None
 

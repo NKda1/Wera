@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+# 15 Dec (M48): the staging template, as safe to commit as .env.example.
+!.env.staging.example
 *.pem
 *.key
 secrets/

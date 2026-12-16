@@ -37,6 +37,7 @@ from ..clock import now_ms
 from ..config import CrawlerConfig, wera
 from ..db.models import UNEMBEDDED_SQL, PostingRow
 from ..db.session import transaction
+from ..services import kill
 from ..services.companies import record_check
 from ..sources import ats_feeds
 from ..sources.provider_guard import Guard
@@ -190,6 +191,13 @@ class Crawler:
 
     def _worker(self, budget: "_Budget | None", wait_when_idle: bool) -> None:
         while not self.stop.is_set():
+            # 15 Dec (M45): an admin's kill switch (`services.kill`): no board is claimed while it is thrown. A
+            # pass ends; `wera crawler` idles and looks again.
+            if kill.killed("crawler"):
+                if not wait_when_idle:
+                    return
+                self.stop.wait(self.config.idle_seconds)
+                continue
             if budget is not None and not budget.take():
                 return
             try:

@@ -1,5 +1,5 @@
 import { forward } from "@/lib/server/agent";
-import { extractCvText } from "@/lib/server/cv-upload";
+import { extractCvText, uploadedFile } from "@/lib/server/cv-upload";
 import { ApiError } from "@/lib/server/http";
 import { letterFileError } from "@/lib/letter";
 
@@ -12,18 +12,16 @@ import { letterFileError } from "@/lib/letter";
  * greeting, sign-off and contact lines off in code (`services/master_letter.py`).
  */
 export async function POST(req: Request) {
-  let file: File | null = null;
+  // 15 Dec (M41): the size is checked before the form is read, and the read itself is capped.
+  let file: File;
   try {
-    const form = await req.formData();
-    const value = form.get("file");
-    file = value instanceof File ? value : null;
-  } catch {
+    file = await uploadedFile(req);
+  } catch (err) {
+    if (err instanceof ApiError) {
+      return Response.json({ error: { code: err.code, message: err.message.replace(/\bA CV\b/g, "A letter") } }, { status: err.status });
+    }
     return Response.json({ error: { code: "BAD_REQUEST", message: "That upload couldn't be read. Try choosing the file again." } }, { status: 400 });
   }
-  if (!file || !file.name) {
-    return Response.json({ error: { code: "VALIDATION", message: "Choose a file to upload." } }, { status: 422 });
-  }
-
   const refused = letterFileError(file.name);
   if (refused) return Response.json({ error: { code: "BAD_FILE", message: refused } }, { status: 422 });
 

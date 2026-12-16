@@ -4,13 +4,15 @@
 
 Every key `config/wera.yaml` may set, from the `WeraConfig` model. **Default** is the model's own; **In `wera.yaml`** is what the shipped file sets (blank: the default applies). Notes are the model's docstrings and the comments beside each field. A key in a section shown as `<name>` is set per entry (per provider, task, feed or vendor). To change this page, change the model or the file and run `uv run wera docs generate`.
 
-Sections: [`models`](#models), [`weights`](#weights), [`crawl_cache`](#crawl_cache), [`guard`](#guard), [`lifecycle`](#lifecycle), [`crawler`](#crawler), [`matcher`](#matcher), [`harvest`](#harvest), [`search`](#search), [`discovery`](#discovery), [`surface`](#surface), [`search_progress`](#search_progress), [`markets`](#markets), [`source_share`](#source_share), [`rotation`](#rotation), [`hunt`](#hunt), [`upskills`](#upskills), [`company_brief`](#company_brief), [`letters`](#letters), [`optimise`](#optimise); maps: [`prices.<name>`](#pricesname), [`providers.<name>`](#providersname), [`tasks.<name>`](#tasksname), [`feeds.<name>`](#feedsname), [`ats_vendors.<name>`](#ats_vendorsname).
+Sections: [`models`](#models), [`weights`](#weights), [`crawl_cache`](#crawl_cache), [`guard`](#guard), [`lifecycle`](#lifecycle), [`crawler`](#crawler), [`matcher`](#matcher), [`harvest`](#harvest), [`search`](#search), [`ratelimit`](#ratelimit), [`scheduler`](#scheduler), [`kill`](#kill), [`balances`](#balances), [`discovery`](#discovery), [`surface`](#surface), [`search_progress`](#search_progress), [`markets`](#markets), [`source_share`](#source_share), [`rotation`](#rotation), [`hunt`](#hunt), [`upskills`](#upskills), [`company_brief`](#company_brief), [`letters`](#letters), [`optimise`](#optimise); maps: [`prices.<name>`](#pricesname), [`providers.<name>`](#providersname), [`tasks.<name>`](#tasksname), [`feeds.<name>`](#feedsname), [`ats_vendors.<name>`](#ats_vendorsname), [`plans.<name>`](#plansname).
 
 ## Top-level keys
 
 | Key | Type | Default | In `wera.yaml` | Notes |
 |---|---|---|---|---|
 | `fallbacks` | map of list of str | `{}` | `{"fast": ["mistralai/mistral-small-3.2-24b-instruct", "google/gemini-…` |  |
+| `providers_off` | list of str | `[]` | `[]` |  |
+| `default_plan` | str | `"beta"` | `"beta"` |  |
 | `max_queries` | int | `20` | `20` |  |
 | `max_pages` | int | `30` | `10` |  |
 | `max_credits_per_run` | int | `100` | `150` |  |
@@ -74,7 +76,7 @@ One row of the SPEC §9.3 task table.
 | `max_tokens` | int | required |  |  |
 | `reasoning` | "off" or "low" or "on" | required |  |  |
 
-Entries in `config/wera.yaml`: `profile.generate`, `cv.parse`, `job.normalise`, `email.extract`, `keywords.extract`, `job.analyse`, `upskills.analyse`, `upskills.summary`, `upskills.line`, `cv.review`, `cv.upgrade`, `job.summary`, `job.translate`, `company.brief`, `company.industry`, `cv.profile`, `strategist.plan`, `fit.score`, `fit.rough`, `cv.tailor`, `summary.write`, `letter.write`, `letter.paragraph`, `letter.adapt`, `guard.repair`, `answers.draft`, `guard.claims`, `cv.optimise`.
+Entries in `config/wera.yaml`: `profile.generate`, `cv.parse`, `job.normalise`, `email.extract`, `keywords.extract`, `job.analyse`, `upskills.analyse`, `upskills.summary`, `upskills.line`, `cv.review`, `cv.upgrade`, `cv.improve`, `job.summary`, `job.translate`, `company.brief`, `company.industry`, `cv.profile`, `strategist.plan`, `fit.score`, `fit.rough`, `cv.tailor`, `summary.write`, `letter.write`, `letter.paragraph`, `letter.adapt`, `guard.repair`, `answers.draft`, `guard.claims`, `cv.optimise`.
 
 ## `weights`
 
@@ -285,6 +287,58 @@ Entries in `config/wera.yaml`: `himalayas.app`, `www.arbeitnow.com`, `www.arbeit
 | `corpus_source_kinds` | list of str | `["ats", "feed"]` | `["ats", "feed"]` | The corpus's postings a search reads: employers' boards ("ats") and the job APIs' harvest ("feed"). |
 | `corpus_days` | int | `21` | `21` | Postings first seen longer ago than this are left out: the search's widest window (SRCH-24). |
 | `corpus_max` | int | `60` | `60` | The most corpus candidates one search saves and judges, best CV match first. |
+
+## `ratelimit`
+
+15 Dec (M42): the agent's own per-account request limit (`wera_agent.ratelimit`), behind the web app's. Generous: it is defence in depth, and fails open without Redis.
+
+| Key | Type | Default | In `wera.yaml` | Notes |
+|---|---|---|---|---|
+| `enabled` | bool | `true` | `true` |  |
+| `per_minute` | int | `300` | `300` |  |
+
+## `scheduler`
+
+15 Dec (M44): the schedule's own settings. Platform jobs (backup, rollup, harvest, discovery) run in UTC, the meters' days; the daily intake and each scheduled search in `timezone`, because "06:30" means the person's morning.
+
+| Key | Type | Default | In `wera.yaml` | Notes |
+|---|---|---|---|---|
+| `timezone` | str | `"Europe/London"` | `"Europe/London"` |  |
+
+## `kill`
+
+15 Dec (M45): the kill switches. Each one, when true, stops one kind of work at once: the crawler's workers (`crawler`), every fit score (`scoring`), the job APIs' daily harvest (`harvest`), and every new search or intake run (`search`). An admin's override from /admin (a `kv` row) wins over these, so a switch can be thrown without editing this file on the host (`services.kill`).
+
+| Key | Type | Default | In `wera.yaml` | Notes |
+|---|---|---|---|---|
+| `crawler` | bool | `false` | `false` |  |
+| `scoring` | bool | `false` | `false` |  |
+| `harvest` | bool | `false` | `false` |  |
+| `search` | bool | `false` | `false` |  |
+
+## `balances`
+
+15 Dec (M45): the six-hourly balance check (`services.balances`). The admins are emailed when a balance is below `warn_below` of its plan, or the forecast runs out in fewer than `forecast_days`.
+
+| Key | Type | Default | In `wera.yaml` | Notes |
+|---|---|---|---|---|
+| `warn_below` | float | `0.2` | `0.2` |  |
+| `forecast_days` | float | `7` | `7` |  |
+| `db_size_limit_mb` | int | `8192` | `8192` | The database's plan, for the size check: Supabase Pro includes 8 GB. |
+
+## `plans.<name>`
+
+15 Dec (M47): what one plan allows one account (`plans:` in config/wera.yaml, `services/plans.py`). Every limit is required, so a plan can't quietly fall back to a value nobody chose.
+
+| Key | Type | Default | In `wera.yaml` | Notes |
+|---|---|---|---|---|
+| `scores_per_day` | int | required |  | Jobs scored in any 24 hours (`Store.score_allowance`); self-hosted, `max_scored_per_day`. |
+| `weekly_budget_usd` | float | required |  | Model spend over any seven days (`gateway.weekly_limit`); an admin's per-account budget wins. |
+| `searches_per_day` | int | required |  | Board searches started in any 24 hours, scheduled and manual alike (429 PLAN_LIMIT past it). |
+| `serper_per_month` | int | required |  | Serper queries in a calendar month (UTC), per account; past it a search skips Serper, not the free sources. |
+| `firecrawl_per_week` | int | required |  | Firecrawl credits over any seven days; self-hosted, `max_credits_per_week`. |
+
+Entries in `config/wera.yaml`: `beta`, `standard`, `pro`.
 
 ## `discovery`
 

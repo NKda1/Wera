@@ -718,6 +718,54 @@ def _demo_upgrade(context: dict) -> dict:
     return {"bullets": bullets, "skills": skills}
 
 
+# 15 Dec (M49): the filler "Improve with Luna" cuts, as the demo can without a model.
+_DEMO_FILLER = (
+    (re.compile(r"^(?:responsible for|helped to|helped|worked on|assisted with|assisted)\s+", re.I), ""),
+    (re.compile(r"\bin order to\b", re.I), "to"),
+    (re.compile(r"\b(?:successfully|various)\s+", re.I), ""),
+    (re.compile(r"\butili[sz](e|ed|es|ing)\b", re.I), r"us\1"),
+)
+
+
+def _demo_trim(text: str) -> str:
+    """A line with its filler cut, or — with none — its last short clause after a comma (", with real
+    users") off a line of more than 18 words. Its own words, so it passes the checks Luna's do."""
+    out = text
+    for pattern, repl in _DEMO_FILLER:
+        out = pattern.sub(repl, out)
+    out = " ".join(out.split())
+    if out != text:
+        return f"{out[:1].upper()}{out[1:]}"
+    head, _, tail = text.rpartition(",")
+    if head and len(text.split()) > 18 and len(tail.split()) <= 4:
+        return head.rstrip() + ("." if text.rstrip().endswith(".") else "")
+    return text
+
+
+def _demo_improve(context: dict) -> dict:
+    """15 Dec (M49): `cv.improve`, deterministically — each bullet and the summary with its filler cut
+    (`_demo_trim`), only the ones that changed; and the skills list with up to three allowed keywords
+    it doesn't list added at the end."""
+    cv = context.get("cv")
+    if cv is None:
+        return {"lines": []}
+    lines = [
+        {"id": b.id, "text": t, "keywords": []}
+        for r in [*cv.experience, *cv.projects]
+        for b in r.bullets
+        if (t := _demo_trim(b.text)) != b.text
+    ]
+    out: dict = {"lines": lines}
+    if cv.summary and (t := _demo_trim(cv.summary.text)) != cv.summary.text:
+        out["summary"] = {"text": t, "keywords": []}
+    names = [s.name for s in cv.skills]
+    listed = {n.casefold() for s in cv.skills for n in [s.name, *(s.aliases or [])]}
+    extra = [k for k in context.get("allowed") or [] if k.casefold() not in listed][:3]
+    if extra:
+        out["skills"] = [*names, *extra]
+    return out
+
+
 def _demo_education(post: str) -> dict[str, object] | None:
     """The degree a demo post asks for, read off its sentence that names one (UPSK-05)."""
     from ..domain.degrees import level_of
@@ -1208,6 +1256,8 @@ def respond(task: str, variables: dict, context: dict | None, demo_input: PackIn
         return {"line": f"Used {ctx.get('term', 'it')} day to day in this role.", "roleId": role}
     if task == "cv.upgrade":
         return _demo_upgrade(context or {})
+    if task == "cv.improve":
+        return _demo_improve(context or {})
     if task == "cv.review":
         # 4 Dec (M9): the numbers as code wrote them into the prompt (`cv_strength.review_input`),
         # the weakest part and the first gap, so it passes the same checks as Luna's reply.

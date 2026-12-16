@@ -19,6 +19,10 @@ import { useToast } from "@/lib/ui/Toast";
 import { rememberLanguage } from "@/lib/ui/TranslateToggle";
 import { JobPreferencesForm } from "../onboarding/_components/JobPreferencesForm";
 import { fromPersona, questionErrors, summary, toPersona } from "../onboarding/_lib/persona";
+import { AlertsAddress } from "./AlertsAddress";
+import { PlanCard } from "./PlanCard";
+import { TwoStepCard } from "./TwoStepCard";
+import { YourDataCard } from "./YourDataCard";
 
 // Only models `config/wera.yaml` has a price for. An unlisted model is charged at `prices.default`,
 // which is deliberately high so an unknown model is never free — so offering one here would be
@@ -233,6 +237,12 @@ export function SettingsScreen({
           </div>
         </Card>
         {settings.allowClearJobs ? <ClearJobsCard /> : null}
+        {/* 15 Dec (M47): the plan and what it has used, hosted only; read-only during the beta. */}
+        {account ? <PlanCard /> : null}
+        {/* 15 Dec (M43): download, delete, the cookie choice, and the legal pages. */}
+        <YourDataCard hosted={!!account} />
+        {/* 15 Dec (M42): two-step sign-in (Supabase TOTP), hosted only; admin actions need it. */}
+        {account ? <TwoStepCard /> : null}
       </div>
 
       <div className="sticky bottom-0 z-10 -mx-4 mt-6 flex items-center justify-end gap-3 border-t border-line bg-mint-50/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:mx-0 sm:rounded-card sm:border sm:bg-surface/95 sm:px-4">
@@ -643,6 +653,8 @@ function InboxCard({
           Check now
         </Button>
       </div>
+
+      {settings.inbox.address ? <AlertsAddress address={settings.inbox.address} /> : null}
 
       <p className="mt-5 mb-2 text-[14px] font-semibold">Allowed senders</p>
       <div className="flex flex-wrap items-center gap-2">

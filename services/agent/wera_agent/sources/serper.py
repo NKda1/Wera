@@ -21,6 +21,7 @@ What this module does and doesn't do:
   whose day's budget is spent, isn't asked at all.
 """
 
+import contextvars
 import threading
 import time
 from collections.abc import Callable
@@ -33,6 +34,10 @@ from ..http import is_denied, request
 from ..logging import redact
 from ..settings import get_settings
 from .provider_guard import Guard, answer_key
+from .provider_telemetry import Call, observed
+
+# 15 Dec (M45): the call `search` is observing, for `_send` to tell each answer's status.
+_SEEN: contextvars.ContextVar[Call | None] = contextvars.ContextVar("serper_seen", default=None)
 
 ENDPOINT = "https://google.serper.dev/search"
 # Ten results is one credit; more costs more, and a posting past the tenth result is rarely one
@@ -139,8 +144,13 @@ class Serper:
                     return None
                 self.sent += 1
             try:
-                with logfire.span("provider serper", lookup=self.lookups):
-                    results = self._send(q, body, key)
+                # 15 Dec (M45): the span's provider attributes, the metrics and the day's rollup (`provider_telemetry`).
+                with observed("serper", ENDPOINT, guard=guard, span_name="provider serper", lookup=self.lookups) as seen:
+                    told = _SEEN.set(seen)
+                    try:
+                        results = self._send(q, body, key)
+                    finally:
+                        _SEEN.reset(told)
             except BaseException:
                 if guard is not None:
                     guard.give_back()  # taken, never charged: a call that raised was not answered
@@ -167,19 +177,23 @@ class Serper:
         return None
 
     def _send(self, q: str, body: dict[str, object], key: str) -> list[Result] | None:
-        """The query to Serper, its place under the cap already taken (`search`)."""
+        """The query to Serper, its place under the cap already taken (`search`). 15 Dec (M45): each answer's
+        status goes to the call's span (`_SEEN`)."""
         guard = self.guard
+        seen = _SEEN.get() or Call()
         for attempt in range(MAX_TRIES):
             try:
                 response = request("POST", ENDPOINT, json=body, headers={"X-API-KEY": self._key})
             except ApiError:
                 raise  # demo mode or a refused host: a fact about WERA's gates, not the network
             except Exception as exc:  # noqa: BLE001 — a dropped connection is worth another try
+                seen.sent(type(exc).__name__)
                 if attempt == MAX_TRIES - 1:
                     return self._failed(q, type(exc).__name__, count=True)
                 self.sleep(BACKOFF_SECONDS[min(attempt, len(BACKOFF_SECONDS) - 1)])
                 continue
             status = response.status_code
+            seen.sent(status)
             if status == 200:
                 with self._lock:
                     self.answered += 1
@@ -199,6 +213,7 @@ class Serper:
             if status == 429 and attempt == MAX_TRIES - 1 and guard is not None:
                 # Still rate-limited after backing off: every caller leaves Serper alone for a while.
                 guard.trip("HTTP 429", _retry_after(response))
+                seen.breaker = "open"
                 self.stopped = "breaker"
                 return self._failed(q, "HTTP 429")
             if status == 429 or status >= 500:
@@ -215,6 +230,8 @@ class Serper:
         self.errors.append(f"search {q!r}: {why}")
         if count and self.guard is not None and self.guard.failed(why):
             self.stopped = "breaker"
+            if (seen := _SEEN.get()) is not None:  # 15 Dec (M45): for the span's `breaker_state`
+                seen.breaker = "open"
         return None
 
 

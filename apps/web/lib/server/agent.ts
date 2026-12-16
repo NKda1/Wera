@@ -5,6 +5,9 @@ import "server-only";
 // never talks to the agent, and the agent only answers requests carrying AGENT_TOKEN.
 
 import type {
+  AdminFeedbackList,
+  AdminForecast,
+  AdminOverview,
   ApplicationList,
   ApplicationWithJob,
   Contact,
@@ -12,6 +15,7 @@ import type {
   CvLine,
   JobList,
   JobPreferences,
+  KillSwitches,
   MasterCV,
   NavCounts,
   PersonaOptions,
@@ -52,8 +56,10 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 // and a score, inside the request — and approving a preview reads it first.
 // 23 Nov (MATCH-04): approving a summary-only job, and "Find the full ad" on its pack, look it up first.
 // 3 Dec: the Upskills AI summary is written by a model inside the POST.
+// 15 Dec (M49): "Improve with Luna" rewrites a whole CV in one call inside the POST (up to 3,500 tokens).
 const SLOW_ROUTES = [
   /^\/cv\/(parse|import)\b/,
+  /^\/cv\/improve$/,
   /^\/applications\/[^/]+\/company-brief$/,
   /^\/jobs\/[^/]+\/(read|decision|description)$/,
   /^\/upskills\/summary$/,
@@ -64,7 +70,12 @@ function timeoutFor(path: string): number {
   return SLOW_ROUTES.some((re) => re.test(path)) ? SLOW_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
 }
 
-type CallInit = { method?: string; body?: string; headers?: Record<string, string>; as?: { id: string; email?: string | null } };
+type CallInit = {
+  method?: string;
+  body?: string;
+  headers?: Record<string, string>;
+  as?: { id: string; email?: string | null; emailVerified?: boolean; aal?: string | null };
+};
 
 async function call(path: string, init: CallInit = {}): Promise<Response> {
   const { url, token } = agentConfig();
@@ -80,6 +91,10 @@ async function call(path: string, init: CallInit = {}): Promise<Response> {
       headers: {
         authorization: `Bearer ${token}`,
         ...(account ? { "x-wera-user": account.id, ...(account.email ? { "x-wera-email": account.email } : {}) } : {}),
+        // 15 Dec (M42): whether Supabase says the address is confirmed (an admin address counts only then),
+        // and the session's assurance level (admin actions need "aal2", a second factor).
+        ...(account?.email ? { "x-wera-email-verified": account.emailVerified ? "true" : "false" } : {}),
+        ...(account?.aal ? { "x-wera-aal": account.aal } : {}),
         ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
         ...init.headers,
       },
@@ -183,6 +198,17 @@ export const agent = {
   /** The role families and industries the QA offers, labelled. */
   personaOptions: () => json<PersonaOptions>("/persona/options"),
   getSettings: () => json<SettingsResponse>("/settings"),
+  /** 15 Dec (M42): the /admin page — every account, the providers' meters, the audit. 403 unless an admin
+   *  (with a second factor, hosted). */
+  adminOverview: () => json<AdminOverview>("/admin/overview"),
+  /** 15 Dec (M46): the latest messages from the Feedback button, newest first (admin only). */
+  adminFeedback: () => json<AdminFeedbackList>("/admin/feedback"),
+  /** 15 Dec (M45): the quota forecast and the last balance check (admin only). */
+  adminForecast: () => json<AdminForecast>("/admin/forecast"),
+  /** 15 Dec (M45): the kill switches in force (admin only). */
+  adminKill: () => json<KillSwitches>("/admin/kill"),
+  /** 15 Dec (M43): everything the agent keeps for the account, as a zip of JSON (`GET /account/export`). */
+  exportAccount: () => bytes("/account/export"),
   upskills: (days = 60, family: string | null = null) =>
     json<UpskillsReport>(`/upskills?days=${days}${family ? `&family=${encodeURIComponent(family)}` : ""}`),
   /** 3 Dec: the kept AI summary for the current Upskills report, and whether the report has moved since. */

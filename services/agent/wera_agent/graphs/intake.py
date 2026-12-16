@@ -30,6 +30,7 @@ from typing import Any, Protocol
 
 import logfire
 
+from ..analytics_events import capture
 from ..clock import iso, now_ms, parse_ms
 from ..config import (
     Organisation,
@@ -531,14 +532,27 @@ def from_board_search(
     return out
 
 
+# 15 Dec (M44): the messages the scheduler's inbox job already read from the shared mailbox and routed to
+# this account by their plus-tag (`services.inbox_routing`). Set around `run` by the scheduler; when it is,
+# `from_inbox` reads these instead of the mailbox. `to_thread` and the side thread copy it along.
+PREFETCHED: contextvars.ContextVar[list[tuple[int, bytes]] | None] = contextvars.ContextVar("inbox_prefetched", default=None)
+
+
 def from_inbox(
     session: Any, profile: SearchProfile, last_uid: int | None, now: int, tick: Progress | None = None
 ) -> ChannelOutcome:
-    """MAIL-01…10: read the alerts folder, then resolve what it found."""
+    """MAIL-01…10: read the alerts folder, then resolve what it found.
+
+    15 Dec (M44): from the messages the scheduler routed here (`PREFETCHED`) when there are some; else
+    from the mailbox, keeping only this account's plus-tagged mail unless the mailbox is the `local`
+    account's alone (`inbox_routing.single_mailbox`)."""
+    from ..services import inbox_routing
+
     out = ChannelOutcome(channel="email_alert")
     env = get_settings()
+    prefetched = PREFETCHED.get()
     password = env.alerts_imap_app_password.get_secret_value() if env.alerts_imap_app_password else ""
-    if not (env.alerts_imap_host and env.alerts_imap_user and password):
+    if prefetched is None and not (env.alerts_imap_host and env.alerts_imap_user and password):
         out.errors.append(("INBOX_NOT_CONFIGURED", "Set the inbox details to use the alert channel."))
         return out
     if tick is not None:
@@ -560,16 +574,24 @@ def from_inbox(
         )
         return [c.model_dump(by_alias=True) for c in reply.cards]
 
-    result = inbox.check(
-        host=env.alerts_imap_host,
-        user=env.alerts_imap_user,
-        password=password,
-        folder=env.alerts_folder,
-        senders=senders(),
-        last_uid=last_uid,
-        now=datetime.fromtimestamp(now / 1000, tz=UTC),
-        extract=extract,
-    )
+    if prefetched is not None:
+        # The scheduler's own read: the platform's last UID moved past these, and this account's own
+        # (its "Check now") is left where it was.
+        result = inbox.read_all(prefetched, senders(), extract=extract)
+        result.checked = len(prefetched)
+    else:
+        only_tag = None if inbox_routing.single_mailbox() else inbox_routing.tag_for(session)
+        result = inbox.check(
+            host=str(env.alerts_imap_host),
+            user=str(env.alerts_imap_user),
+            password=password,
+            folder=env.alerts_folder,
+            senders=senders(),
+            last_uid=last_uid,
+            now=datetime.fromtimestamp(now / 1000, tz=UTC),
+            extract=extract,
+            only_tag=only_tag,
+        )
     out.results = len(result.cards)
     out.emails = result.checked
     out.last_uid = result.last_uid
@@ -817,7 +839,10 @@ def _as_one_pass[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
 
     @functools.wraps(fn)
     def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
-        with _one_pass():
+        from ..services.plans import provider_caps
+
+        # 15 Dec (M47): and the account's Serper queries count against its plan's month, scheduled or not.
+        with _one_pass(), provider_caps():
             return fn(*args, **kwargs)
 
     return wrapped
@@ -1287,7 +1312,8 @@ def find_more(run_id: str) -> dict[str, Any]:
         max_serper_queries=cfg.max_serper_queries,
     )
     with transaction() as session:
-        week_left = max(0, cfg.max_credits_per_week - Store(session, now).credits_this_week())
+        store = Store(session, now)
+        week_left = max(0, store.firecrawl_week_cap() - store.credits_this_week())  # 15 Dec (M47): the plan's week
     caps.max_credits = min(caps.max_credits, week_left)
     cache = crawl_cache.CrawlCache.from_config(now)
     try:
@@ -1409,7 +1435,7 @@ def run(channels: list[str], run_ids: dict[str, str]) -> dict[str, Any]:
         find_sites = "board_search" in channels and sites_due(store.sites_discovered_at(), now)
         # The week's Firecrawl ceiling, alongside the run's own. Per-run caps bound one click; a
         # schedule (SCH-01's cron) clicks for the person, and without this nothing bounded a week.
-        week_left = max(0, cfg.max_credits_per_week - store.credits_this_week())
+        week_left = max(0, store.firecrawl_week_cap() - store.credits_this_week())  # 15 Dec (M47): the plan's week
         if week_left < caps.max_credits:
             caps.max_credits = week_left
             logfire.info("Weekly Firecrawl ceiling: {left} credit(s) left this week", left=week_left)
@@ -1766,6 +1792,18 @@ def _judge_and_finish(
             produced = outcome.jobs or outcome.surfaced or outcome.new_ids
             row.status = (
                 "failed" if outcome.errors and not produced else "partial" if outcome.partial or scoring_errors else "succeeded"
+            )
+            # 15 Dec (M46): the funnel's search step, sent when this transaction commits. Counts only.
+            capture(
+                "search_finished",
+                {
+                    "channel": outcome.channel,
+                    "status": row.status,
+                    "new_jobs": row.new_jobs,
+                    "results": row.results,
+                    "duration_ms": row.duration_ms,
+                },
+                session=session,
             )
             if outcome.last_uid is not None:
                 store.set_inbox_last_uid(outcome.last_uid)

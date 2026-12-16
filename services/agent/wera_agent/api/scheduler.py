@@ -31,19 +31,37 @@ can't reach that process's jobs, so the process reads every account's settings o
 (`reconcile`) and adds, moves or removes its jobs to match. `apply_*_schedule` are then no-ops in
 the workers. Unset — the tests, a single `wera serve` — the schedule stays in the API process and a
 save applies at once, as before.
+
+15 Dec (M44): **jobs that say when they didn't run.** Every job goes through one wrapper
+(`services.job_runs.tracked`): it runs only on the scheduler holding the Redis lock (`services.leader`,
+so a laptop and the container on one Supabase don't both run it), writes a `job_runs` row (ok, failed,
+skipped), refreshes the heartbeat `/healthz?deep=1` reads, and emails the admins when a job fails. A
+watchdog every 15 minutes does the same for a job that missed its slot by more than two hours. Every
+trigger names its zone: UTC for the platform's jobs, `scheduler.timezone` (config/wera.yaml) for the
+daily intake and each scheduled search. An account whose channel is off is skipped, not refused; an
+account with a run already going is tried once more ten minutes later. `reconcile` also adds and
+removes the harvest, pre-warm and discovery jobs when config/wera.yaml changes, and start-up catches up
+a backup, rollup or harvest whose last good run is more than a day old. The inbox is read once per slot
+for every account and each message routed by its plus-tag (`services.inbox_routing`).
 """
 
 import asyncio
+import functools
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import logfire
+from apscheduler.events import EVENT_JOB_MISSED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from ..clock import iso, now_ms
+from ..services import job_runs, leader
 from ..settings import get_settings
 
-# SCH-01. Local time, because "06:30" means the person's morning.
+# SCH-01. The person's time, because "06:30" means their morning: `scheduler.timezone` (15 Dec, M44).
 WATCHLIST_HOUR, WATCHLIST_MINUTE = 6, 30
 INBOX_HOURS = "7-22/3"
 
@@ -52,8 +70,9 @@ INBOX_HOURS = "7-22/3"
 # 07:20, not 07:00: the inbox check runs at 07:00 too, and the two were scheduled on the same minute.
 RECHECK_HOUR, RECHECK_MINUTE = 7, 20
 
-# REL-05: the nightly database backup, before the morning's jobs start writing.
+# REL-05: the nightly database backup, before the morning's jobs start writing. UTC (15 Dec, M44).
 BACKUP_HOUR, BACKUP_MINUTE = 3, 0
+BACKUP_JOB = "nightly-backup"
 
 # OBS-01: the Logfire archive, after the backup rather than during it, so a dump is never taken
 # halfway through a night's worth of records.
@@ -69,6 +88,10 @@ GRACE_SECONDS = 60 * 60
 # Phase 6: the day's provider meters, written to `provider_calls_daily` just after midnight UTC.
 ROLLUP_HOUR, ROLLUP_MINUTE = 0, 5
 ROLLUP_JOB = "provider-rollup"
+
+# 15 Dec (M45): the balance check, every six hours, at a minute the other platform jobs leave free.
+BALANCE_HOURS, BALANCE_MINUTE = "*/6", 40
+BALANCE_JOB = "balance-check"
 
 # 9 Dec (M36): discovery at scale, platform jobs in UTC, each added only when `discovery.<pass>.enabled`.
 # Gap searches just after the provider rollup, on the Serper day's fresh meter; adoption after the job APIs'
@@ -88,6 +111,37 @@ RECONCILE_SECONDS = 60
 # 4 Dec (M5): true only in the `wera scheduler` process, which owns the schedule when it is external.
 _owner = False
 
+# 15 Dec (M44): the jobs' names in `job_runs`, the lock's renewal, the watchdog, and the retry after a clash.
+WATCHLIST_JOB, INBOX_JOB, RECHECK_JOB = "morning-watchlist", "inbox-check", "daily-recheck"
+LEADER_JOB = "scheduler-leader"
+WATCHDOG_JOB = "scheduler-watchdog"
+WATCHDOG_MINUTES = 15
+RETRY_AFTER = timedelta(minutes=10)
+# Jobs that are the schedule's own machinery, not work: never tracked, never watched.
+MACHINERY = frozenset({LEADER_JOB, WATCHDOG_JOB, "reconcile-accounts"})
+# When the watchdog first saw each job (from start-up): a slot before it is none of its business.
+_seen: dict[str, datetime] = {}
+# The last slot reported missed for each job, so one slot is alerted once.
+_reported: dict[str, datetime] = {}
+# config/wera.yaml's mtime as the reconcile last saw it (`_reload_config_if_changed`).
+_config_mtime: int | None = None
+
+
+def intake_timezone() -> str:
+    """15 Dec (M44): the zone of the daily intake and the scheduled searches (`scheduler.timezone`). A
+    zone that isn't one falls back to Europe/London, said once, rather than stopping the schedule."""
+    from zoneinfo import ZoneInfo
+
+    from ..config import wera
+
+    zone = (wera().scheduler.timezone or "").strip() or "Europe/London"
+    try:
+        ZoneInfo(zone)
+    except Exception:  # noqa: BLE001 — ZoneInfoNotFoundError, ValueError
+        logfire.warn("scheduler.timezone {zone!r} isn't a time zone; using Europe/London", zone=zone)
+        return "Europe/London"
+    return zone
+
 
 def external() -> bool:
     """4 Dec (M5): whether the schedule runs in its own process (`WERA_SCHEDULER=external`)."""
@@ -99,37 +153,146 @@ def _elsewhere() -> bool:
     return external() and not _owner
 
 
-async def _run_channels(channels: list[str], *, key: str = "scheduledIntake", account: str | None = None) -> None:
-    """One scheduled pass, for each account that switched it on (M2). Failures are swallowed
-    deliberately: a scheduled run that raises would kill the job, and the next morning would be silent.
-    """
-    import asyncio
+def _job_name(channels: list[str], key: str, account: str | None) -> str:
+    """15 Dec (M44): the `job_runs` name of a pass over `channels`."""
+    if key == "searchSchedule":
+        return search_job_id(account)
+    return {"watchlist": WATCHLIST_JOB, "email_alert": INBOX_JOB}.get("+".join(channels), "+".join(channels))
 
-    from ..db.session import transaction
-    from ..graphs import intake
+
+async def _run_channels(
+    channels: list[str],
+    *,
+    key: str = "scheduledIntake",
+    account: str | None = None,
+    job: str | None = None,
+    retry: bool = False,
+    prefetched: list[tuple[int, bytes]] | None = None,
+) -> None:
+    """One scheduled pass, for each account that switched it on (M2). An account's failure is caught,
+    recorded and counted, never raised: a scheduled run that raises would kill the job, and the next
+    morning would be silent.
+
+    15 Dec (M44): each account's outcome is a `job_runs` row (`_account_done`). The channels its profile
+    has off are left out before the run starts, and with none left it is skipped (it used to raise
+    `NO_CHANNELS` into a log nobody read). A run already going (`RUN_ACTIVE`) is tried once more in ten
+    minutes (`_retry_later`), then skipped. `prefetched` is the inbox job's routed mail for this account.
+    """
     from ..services.accounts import account_ids, scheduled_for
+
+    job = job or _job_name(channels, key, account)
+    for one in [account] if account else account_ids():
+        if not scheduled_for(one, key):
+            if account and (run := job_runs.current()) is not None:
+                run.count("notScheduled")
+            continue
+        started = iso(now_ms())
+        if channels == ["watchlist"] and await asyncio.to_thread(_queued_for_matcher, one):
+            # 9 Dec (M34): `wera worker` runs this account's watchlist pass, from the corpus
+            await asyncio.to_thread(_account_done, job, one, job_runs.OK, started=started, detail={"queued": "matcher"})
+            continue
+        status, error, detail = await _run_for(one, channels, key=key, job=job, retry=retry, prefetched=prefetched)
+        await asyncio.to_thread(_account_done, job, one, status, started=started, error=error, detail=detail)
+
+
+async def _run_for(
+    account: str,
+    channels: list[str],
+    *,
+    key: str,
+    job: str,
+    retry: bool,
+    prefetched: list[tuple[int, bytes]] | None,
+) -> tuple[str, str | None, dict[str, Any]]:
+    """15 Dec (M44): one account's pass: (status, error, detail) for its `job_runs` row. Never raises."""
+    from ..db.session import transaction
+    from ..errors import ApiError
+    from ..graphs import intake
     from ..services.store import Store
     from ..sources.provider_guard import scheduled_run
     from ..tenancy import acting_for
 
-    for one in [account] if account else account_ids():
-        if not scheduled_for(one, key):
-            continue
-        if channels == ["watchlist"] and await asyncio.to_thread(_queued_for_matcher, one):
-            continue  # 9 Dec (M34): `wera worker` runs this account's watchlist pass, from the corpus
-        with acting_for(one):
-            try:
-                with transaction() as session:
-                    store = Store(session)
-                    ids = store.start_runs(channels, scheduled=True)
-                # 31 Nov: a scheduled run's guards keep the share the interactive searches leave back for it.
-                with scheduled_run():
-                    await asyncio.to_thread(intake.run, channels, ids)
-            except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
-                logfire.exception("Scheduled intake for {channels} failed for an account", channels=channels)
-                continue
-            if "board_search" in ids:
-                await asyncio.to_thread(_digest_after, one, ids["board_search"])
+    with acting_for(account):
+        try:
+            with transaction() as session:
+                store = Store(session)
+                on = store.enabled_channels(channels)
+                if not on:
+                    return job_runs.SKIPPED, None, {"reason": "channel off in the search profile", "channels": channels}
+                ids = store.start_runs(on, scheduled=True)
+        except ApiError as exc:
+            if exc.code == "PLAN_LIMIT":  # 15 Dec (M47): the plan's searches a day are used — not a failure
+                return job_runs.SKIPPED, None, {"reason": exc.message}
+            if exc.code == "SEARCH_PAUSED":  # 15 Dec (M45): an admin's kill switch, not a failure to alert on
+                return job_runs.SKIPPED, None, {"reason": exc.message}
+            if exc.code != "RUN_ACTIVE":
+                return job_runs.FAILED, f"{exc.code}: {exc.message}", {}
+            if retry:
+                return job_runs.SKIPPED, None, {"reason": "a run was still going ten minutes later"}
+            at = _retry_later(channels, key=key, account=account, job=job, prefetched=prefetched)
+            return job_runs.SKIPPED, None, {"reason": "a run was already going", "retryAt": at}
+        except Exception as exc:  # noqa: BLE001 — recorded, never raised into the scheduler
+            logfire.exception("Scheduled intake for {channels} couldn't start for an account", channels=channels)
+            return job_runs.FAILED, job_runs.describe_error(exc), {}
+        token = intake.PREFETCHED.set(prefetched) if prefetched is not None else None
+        try:
+            # 31 Nov: a scheduled run's guards keep the share the interactive searches leave back for it.
+            with scheduled_run():
+                await asyncio.to_thread(intake.run, on, ids)
+        except Exception as exc:  # noqa: BLE001 — recorded, never raised into the scheduler
+            logfire.exception("Scheduled intake for {channels} failed for an account", channels=channels)
+            return job_runs.FAILED, job_runs.describe_error(exc), {"runs": sorted(ids.values())}
+        finally:
+            if token is not None:
+                intake.PREFETCHED.reset(token)
+    if "board_search" in ids:
+        await asyncio.to_thread(_digest_after, account, ids["board_search"])
+    detail: dict[str, Any] = {"runs": sorted(ids.values())}
+    if prefetched is not None:
+        detail["messages"] = len(prefetched)
+    return job_runs.OK, None, detail
+
+
+def _account_done(
+    job: str, account: str, status: str, *, started: str, error: str | None = None, detail: dict[str, Any] | None = None
+) -> None:
+    """15 Dec (M44): one account's outcome. A job that is this account's alone (a scheduled search, a
+    retry) takes it as its own; a job for every account gets a row per account, and fails — and alerts —
+    when any account did."""
+    run = job_runs.current()
+    if run is not None and run.account == account:
+        run.detail.update(detail or {})
+        if status == job_runs.FAILED:
+            run.fail(error or "failed")
+        elif status == job_runs.SKIPPED:
+            run.status = job_runs.SKIPPED
+        return
+    job_runs.record(job, account=account, status=status, started_at=started, error=error, detail=detail)
+    if run is not None:
+        run.count({job_runs.OK: "accountsOk", job_runs.FAILED: "accountsFailed", job_runs.SKIPPED: "accountsSkipped"}[status])
+        if status == job_runs.FAILED:
+            run.fail(f"{run.detail['accountsFailed']} account(s) failed; the last: {error}")
+
+
+def _retry_later(
+    channels: list[str], *, key: str, account: str, job: str, prefetched: list[tuple[int, bytes]] | None
+) -> str | None:
+    """15 Dec (M44): one more try in ten minutes for an account whose run clashed with one already going.
+    The time it is due, or None when there is no running schedule to add it to (a test calling directly)."""
+    if _scheduler is None:
+        return None
+    at = datetime.now(UTC) + RETRY_AFTER
+    body = functools.partial(_run_channels, channels, key=key, account=account, job=job, retry=True, prefetched=prefetched)
+    _scheduler.add_job(
+        job_runs.tracked,
+        "date",
+        run_date=at,
+        args=[f"{job}:retry", body],
+        kwargs={"account": account},
+        id=f"retry:{job}:{account}",
+        replace_existing=True,
+    )
+    return at.isoformat()
 
 
 def _queued_for_matcher(account: str) -> bool:
@@ -168,7 +331,7 @@ def _digest_after(account: str, run_id: str) -> None:
 
 
 # SCH-05: the jobs `scheduledIntake` turns on — off by default, every one of them.
-INTAKE_JOBS = ("morning-watchlist", "inbox-check", "daily-recheck")
+INTAKE_JOBS = (WATCHLIST_JOB, INBOX_JOB, RECHECK_JOB)
 
 
 def build(*, intake: bool = False) -> AsyncIOScheduler:
@@ -177,19 +340,21 @@ def build(*, intake: bool = False) -> AsyncIOScheduler:
     Separate from `start` because starting an asyncio scheduler needs a running event loop,
     which the app's lifespan has and a test asserting on cron fields shouldn't need. Backups and
     the telemetry archive are always on; the daily intake jobs only with `intake` (SCH-05).
+
+    15 Dec (M44): every trigger names its zone — UTC here, `scheduler.timezone` for the intake.
     """
     scheduler = AsyncIOScheduler(job_defaults={"coalesce": True, "misfire_grace_time": GRACE_SECONDS, "max_instances": 1})
     if intake:
         _add_intake_jobs(scheduler)
     scheduler.add_job(
         _backup,
-        CronTrigger(hour=BACKUP_HOUR, minute=BACKUP_MINUTE),
-        id="nightly-backup",
+        CronTrigger(hour=BACKUP_HOUR, minute=BACKUP_MINUTE, timezone="UTC"),
+        id=BACKUP_JOB,
         replace_existing=True,
     )
     scheduler.add_job(
         _archive,
-        CronTrigger(hour=ARCHIVE_HOUR, minute=ARCHIVE_MINUTE),
+        CronTrigger(hour=ARCHIVE_HOUR, minute=ARCHIVE_MINUTE, timezone="UTC"),
         id=ARCHIVE_JOB,
         replace_existing=True,
     )
@@ -201,105 +366,145 @@ def build(*, intake: bool = False) -> AsyncIOScheduler:
         id=ROLLUP_JOB,
         replace_existing=True,
     )
-    _add_discovery_jobs(scheduler)
-    _add_harvest_jobs(scheduler)
+    # 15 Dec (M45): the providers' balances and the database's size, every six hours (UTC). Hosted only: it asks
+    # OpenRouter and Firecrawl, and a self-hosted install sends nothing out on its own until asked (SCH-05).
+    if get_settings().wera_hosted:
+        scheduler.add_job(
+            _balances,
+            CronTrigger(hour=BALANCE_HOURS, minute=BALANCE_MINUTE, timezone="UTC"),
+            id=BALANCE_JOB,
+            replace_existing=True,
+        )
+    _match_platform_jobs(scheduler, {"added": [], "moved": [], "removed": []})
+    # 15 Dec (M44): a run APScheduler gave up on (later than the grace) is recorded and alerted.
+    scheduler.add_listener(_on_missed, EVENT_JOB_MISSED)
     return scheduler
-
-
-def _add_discovery_jobs(scheduler: AsyncIOScheduler) -> None:
-    """9 Dec (M36): the discovery passes `config/wera.yaml` switches on (all off by default)."""
-    from ..config import wera
-
-    cfg = wera().discovery
-    switched = {"gaps": cfg.gaps.enabled, "adopt": cfg.saved.enabled, "retag": cfg.retag.enabled}
-    for kind, (job_id, hour, minute) in DISCOVERY_JOBS.items():
-        if switched[kind]:
-            scheduler.add_job(
-                _discovery,
-                CronTrigger(hour=hour, minute=minute, timezone="UTC"),
-                args=[kind],
-                id=job_id,
-                replace_existing=True,
-            )
-
-
-async def _discovery(kind: str) -> None:
-    """9 Dec (M36): one discovery pass (`board_discovery.scheduled`), off the event loop."""
-    import asyncio
-
-    from ..services import board_discovery
-
-    try:
-        await asyncio.to_thread(board_discovery.scheduled, kind)
-    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
-        logfire.exception("Discovery pass {kind} failed", kind=kind)
 
 
 # 9 Dec (M35): the job APIs' daily bulk harvest into the corpus, and the nightly pre-warm after it.
 HARVEST_JOB = "job-api-harvest"
 PREWARM_JOB = "job-api-prewarm"
+# 15 Dec (M44): the platform jobs config/wera.yaml switches on and off, which `reconcile` keeps in step.
+SWITCHED_JOBS = (*(job_id for job_id, _h, _m in DISCOVERY_JOBS.values()), HARVEST_JOB, PREWARM_JOB)
 
 
-def _add_harvest_jobs(scheduler: AsyncIOScheduler) -> None:
-    """9 Dec (M35): the harvest and the pre-warm, in UTC (the meters' days), only with `harvest.enabled`;
-    the pre-warm also needs `harvest.prewarm.enabled`. Platform jobs: once for everyone, not per account."""
+def _platform_jobs() -> dict[str, tuple[Callable[..., Any], CronTrigger, list[Any]]]:
+    """The switched platform jobs config/wera.yaml asks for now, in UTC (the meters' days): the discovery
+    passes with `discovery.<pass>.enabled` (9 Dec, M36), the harvest with `harvest.enabled` and the
+    pre-warm with `harvest.prewarm.enabled` too (9 Dec, M35). Once for everyone, not per account."""
     from ..config import wera
 
-    cfg = wera().harvest
-    if not cfg.enabled:
-        return
-    scheduler.add_job(
-        _harvest, CronTrigger(hour=cfg.hour, minute=cfg.minute, timezone="UTC"), id=HARVEST_JOB, replace_existing=True
-    )
-    if cfg.prewarm.enabled:
-        scheduler.add_job(
-            _prewarm,
-            CronTrigger(hour=cfg.prewarm.hour, minute=cfg.prewarm.minute, timezone="UTC"),
-            id=PREWARM_JOB,
-            replace_existing=True,
-        )
+    cfg = wera()
+    wanted: dict[str, tuple[Callable[..., Any], CronTrigger, list[Any]]] = {}
+    switched = {"gaps": cfg.discovery.gaps.enabled, "adopt": cfg.discovery.saved.enabled, "retag": cfg.discovery.retag.enabled}
+    for kind, (job_id, hour, minute) in DISCOVERY_JOBS.items():
+        if switched[kind]:
+            wanted[job_id] = (_discovery, CronTrigger(hour=hour, minute=minute, timezone="UTC"), [kind])
+    harvest = cfg.harvest
+    if harvest.enabled:
+        wanted[HARVEST_JOB] = (_harvest, CronTrigger(hour=harvest.hour, minute=harvest.minute, timezone="UTC"), [])
+        if harvest.prewarm.enabled:
+            trigger = CronTrigger(hour=harvest.prewarm.hour, minute=harvest.prewarm.minute, timezone="UTC")
+            wanted[PREWARM_JOB] = (_prewarm, trigger, [])
+    return wanted
+
+
+def _match_platform_jobs(scheduler: AsyncIOScheduler, changes: dict[str, list[str]]) -> None:
+    """15 Dec (M44): add, move or remove the switched platform jobs to match config/wera.yaml, leaving
+    an unchanged one exactly as it is."""
+    wanted = _platform_jobs()
+    for job_id in SWITCHED_JOBS:
+        job = scheduler.get_job(job_id)
+        if job_id not in wanted:
+            if job is not None:
+                scheduler.remove_job(job_id)
+                changes["removed"].append(job_id)
+            continue
+        func, trigger, args = wanted[job_id]
+        if job is not None and str(job.trigger) == str(trigger):
+            continue
+        if job is not None:
+            scheduler.remove_job(job_id)
+        scheduler.add_job(func, trigger, args=args, id=job_id, replace_existing=True)
+        changes["moved" if job is not None else "added"].append(job_id)
+
+
+async def _discovery(kind: str) -> None:
+    """9 Dec (M36): one discovery pass (`board_discovery.scheduled`), off the event loop."""
+    from ..services import board_discovery
+
+    await job_runs.tracked(DISCOVERY_JOBS[kind][0], asyncio.to_thread, board_discovery.scheduled, kind)
 
 
 async def _harvest() -> None:
     """9 Dec (M35): one daily harvest (`crawler.harvest.run`), off the event loop."""
     from ..crawler import harvest
 
-    try:
-        await asyncio.to_thread(harvest.run)
-    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
-        logfire.exception("The job-API harvest failed")
+    await job_runs.tracked(HARVEST_JOB, asyncio.to_thread, harvest.run)
 
 
 async def _prewarm() -> None:
     """9 Dec (M35): one nightly pre-warm (`crawler.prewarm.run`), off the event loop."""
     from ..crawler import prewarm
 
-    try:
-        await asyncio.to_thread(prewarm.run)
-    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
-        logfire.exception("The job-API pre-warm failed")
+    await job_runs.tracked(PREWARM_JOB, asyncio.to_thread, prewarm.run)
+
+
+async def _intake(channels: list[str]) -> None:
+    """15 Dec (M44): the daily watchlist or inbox job, tracked. The inbox reads the shared mailbox once
+    and routes its mail (`_inbox_pass`)."""
+    if channels == ["email_alert"]:
+        await job_runs.tracked(INBOX_JOB, _inbox_pass)
+    else:
+        await job_runs.tracked(_job_name(channels, "scheduledIntake", None), _run_channels, channels)
+
+
+async def _inbox_pass() -> None:
+    """15 Dec (M44): the inbox, read once for everyone (`inbox_routing.collect`), each message to the
+    account its plus-tag names, through that account's own intake. Untagged mail, and mail for a tag no
+    account has, is skipped and counted in the job's `detail`. A mailbox that is the `local` account's
+    alone keeps the old per-account read, tags or none."""
+    from ..services import inbox_routing
+
+    if await asyncio.to_thread(inbox_routing.single_mailbox):
+        await _run_channels(["email_alert"], job=INBOX_JOB)
+        return
+    run = job_runs.current()
+    routed = await asyncio.to_thread(inbox_routing.collect)
+    if run is not None:
+        run.detail.update(routed.counts())
+    if "INBOX_NOT_CONFIGURED" in routed.errors:
+        if run is not None:
+            run.skip("the alerts mailbox isn't configured (ALERTS_IMAP_*)")
+        return
+    if routed.errors and not routed.checked:
+        raise RuntimeError(f"The alerts mailbox couldn't be read: {', '.join(routed.errors)}")
+    for account, messages in routed.by_account.items():
+        await _run_channels(["email_alert"], account=account, job=INBOX_JOB, prefetched=messages)
+    await asyncio.to_thread(inbox_routing.save_last_uid, routed.last_uid)
 
 
 def _add_intake_jobs(scheduler: AsyncIOScheduler) -> None:
+    zone = intake_timezone()
     scheduler.add_job(
-        _run_channels,
-        CronTrigger(hour=WATCHLIST_HOUR, minute=WATCHLIST_MINUTE),
+        _intake,
+        CronTrigger(hour=WATCHLIST_HOUR, minute=WATCHLIST_MINUTE, timezone=zone),
         # The watchlist alone. `board_search` is deliberately absent — see the module docstring.
         args=[["watchlist"]],
-        id="morning-watchlist",
+        id=WATCHLIST_JOB,
         replace_existing=True,
     )
     scheduler.add_job(
-        _run_channels,
-        CronTrigger(hour=INBOX_HOURS, minute=0),
+        _intake,
+        CronTrigger(hour=INBOX_HOURS, minute=0, timezone=zone),
         args=[["email_alert"]],
-        id="inbox-check",
+        id=INBOX_JOB,
         replace_existing=True,
     )
     scheduler.add_job(
         _recheck,
-        CronTrigger(hour=RECHECK_HOUR, minute=RECHECK_MINUTE),
-        id="daily-recheck",
+        CronTrigger(hour=RECHECK_HOUR, minute=RECHECK_MINUTE, timezone=zone),
+        id=RECHECK_JOB,
         replace_existing=True,
     )
 
@@ -354,9 +559,15 @@ async def _scheduled_search(account: str | None = None) -> None:
     the CV or profile has changed, so a schedule that runs every weekday pays for a plan once, not
     five times — and a plan that can't be made (budget, provider) doesn't stop the search: the
     queries are built from the CV and profile alone.
+
+    15 Dec (M44): tracked as the account's own job (`scheduled-search:<account>`).
     """
+    from ..tenancy import current_user
+
+    account = account or current_user()
+    body = functools.partial(_run_channels, ["board_search"], key="searchSchedule", account=account)
     with logfire.span("scheduled search"):
-        await _run_channels(["board_search"], key="searchSchedule", account=account)
+        await job_runs.tracked(search_job_id(account), body, account=account)
 
 
 def apply_search_schedule(schedule: dict[str, Any], *, account: str | None = None) -> None:
@@ -377,7 +588,8 @@ def _search_trigger(schedule: dict[str, Any]) -> CronTrigger | None:
     if not schedule.get("enabled"):
         return None
     try:
-        return CronTrigger.from_crontab(str(schedule.get("cron") or ""))
+        # 15 Dec (M44): in `scheduler.timezone`, as the daily intake is.
+        return CronTrigger.from_crontab(str(schedule.get("cron") or ""), timezone=intake_timezone())
     except ValueError:
         return None
 
@@ -401,13 +613,8 @@ def _set_search_job(scheduler: AsyncIOScheduler, account: str, schedule: dict[st
 def next_search_at(schedule: dict[str, Any]) -> str | None:
     """When the scheduled search next runs, for the Settings screen. Computed from the setting
     itself, so it is right whether or not this process's scheduler is the one running it."""
-    from datetime import datetime
-
-    if not schedule.get("enabled"):
-        return None
-    try:
-        trigger = CronTrigger.from_crontab(str(schedule.get("cron") or ""))
-    except ValueError:
+    trigger = _search_trigger(schedule)
+    if trigger is None:
         return None
     now = datetime.now().astimezone()
     at = trigger.get_next_fire_time(None, now)
@@ -416,7 +623,13 @@ def next_search_at(schedule: dict[str, Any]) -> str | None:
 
 async def _recheck() -> None:
     """SRCH-13: ask whether the jobs WERA already found still exist. Free, and its own job
-    rather than a channel — it fetches nothing new, so it has no `intake_runs` row to write."""
+    rather than a channel — it fetches nothing new, so it has no `intake_runs` row to write.
+
+    15 Dec (M44): tracked, with a row per account."""
+    await job_runs.tracked(RECHECK_JOB, _recheck_accounts)
+
+
+async def _recheck_accounts() -> None:
     from ..graphs import recheck
     from ..services.accounts import account_ids, scheduled_for
     from ..tenancy import acting_for
@@ -424,55 +637,71 @@ async def _recheck() -> None:
     for account in account_ids():
         if not scheduled_for(account, "scheduledIntake"):
             continue
+        started = iso(now_ms())
         with acting_for(account):
             try:
                 await recheck.run_async()
-            except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
+            except Exception as exc:  # noqa: BLE001 — recorded, never raised into the scheduler
                 logfire.exception("Lifecycle sweep failed for an account")
+                await asyncio.to_thread(
+                    _account_done, RECHECK_JOB, account, job_runs.FAILED, started=started, error=job_runs.describe_error(exc)
+                )
+                continue
+        await asyncio.to_thread(_account_done, RECHECK_JOB, account, job_runs.OK, started=started)
 
 
 async def _backup() -> None:
-    """REL-05: tonight's `pg_dump`. Off the event loop, since a dump can take a while."""
-    import asyncio
+    """REL-05: tonight's `pg_dump`. Off the event loop, since a dump can take a while.
+    15 Dec (M48): then its copy to S3 (`backup.nightly`; `backup-upload` is skipped without a bucket)."""
+    from ..db.backup import nightly
 
-    from ..db.backup import backup
-
-    try:
-        await asyncio.to_thread(backup)
-    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
-        logfire.exception("Nightly database backup failed")
+    await job_runs.tracked(BACKUP_JOB, asyncio.to_thread, nightly)
 
 
 async def _snapshot_provider_day() -> None:
     """Phase 6: yesterday's Redis meters, written as the day's totals. Without Redis there is nothing to read,
-    and the account rows written at each call already hold the day."""
-    import asyncio
+    and the account rows written at each call already hold the day (15 Dec, M44: recorded as skipped)."""
+    await job_runs.tracked(ROLLUP_JOB, _rollup)
 
+
+async def _rollup() -> None:
+    from ..errors import ApiError
     from ..services import provider_rollups
     from ..sources import targets
 
     try:
         redis = await asyncio.to_thread(targets.connect)
-        await asyncio.to_thread(provider_rollups.snapshot, redis, provider_rollups.yesterday_utc())
-    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
-        logfire.exception("Provider rollup snapshot failed")
+    except ApiError as exc:
+        if (run := job_runs.current()) is not None:
+            run.skip(f"no Redis to read ({exc.code})")
+        return
+    await asyncio.to_thread(provider_rollups.snapshot, redis, provider_rollups.yesterday_utc())
+
+
+async def _balances() -> None:
+    """15 Dec (M45): OpenRouter's key credit, Firecrawl's credits, Serper's month and the database's size, with
+    the admins emailed when one runs low (`services.balances`). Off the event loop: it asks two hosts."""
+    from ..services import balances
+
+    await job_runs.tracked(BALANCE_JOB, asyncio.to_thread, balances.check)
 
 
 async def _archive() -> None:
     """OBS-01: copy Logfire's new records into `telemetry.records`. Without a read token there is
-    nothing to do, and that is said once rather than raised."""
-    import asyncio
+    nothing to do, and that is said once rather than raised (15 Dec, M44: recorded as skipped)."""
+    await job_runs.tracked(ARCHIVE_JOB, _archive_body)
 
+
+async def _archive_body() -> None:
     from ..services import telemetry_archive
 
     reason = telemetry_archive.refusal()
     if reason:
         logfire.info("Telemetry archive skipped: {reason}", reason=reason)
+        if (run := job_runs.current()) is not None:
+            run.skip(reason)
         return
-    try:
-        await asyncio.to_thread(telemetry_archive.archive)
-    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
-        logfire.exception("Telemetry archive failed")
+    await asyncio.to_thread(telemetry_archive.archive)
 
 
 def _archive_due() -> bool:
@@ -528,8 +757,6 @@ def start() -> AsyncIOScheduler | None:
     for account in accounts:
         _set_search_job(scheduler, account, _stored_search_schedule(account))
     if _archive_due():
-        from datetime import datetime, timedelta
-
         scheduler.add_job(
             _archive,
             "date",
@@ -537,7 +764,34 @@ def start() -> AsyncIOScheduler | None:
             id=CATCH_UP_JOB,
             replace_existing=True,
         )
+    _add_catch_ups(scheduler)
     return scheduler
+
+
+# 15 Dec (M44): the daily platform jobs caught up at start-up when their last ok run is over a day old.
+CATCH_UPS: dict[str, Callable[[], Any]] = {BACKUP_JOB: _backup, ROLLUP_JOB: _snapshot_provider_day, HARVEST_JOB: _harvest}
+
+
+def _add_catch_ups(scheduler: AsyncIOScheduler) -> list[str]:
+    """15 Dec (M44): as the telemetry archive's catch-up (`_archive_due`), for the backup, the provider
+    rollup and the harvest (when it is scheduled): each runs once a minute after start-up when its last
+    ok run in `job_runs` is more than a day old. A laptop asleep at 03:00 every night still gets a backup
+    — `misfire_grace_time` forgets a run an hour late, and the in-memory job store forgets it at a restart."""
+    added: list[str] = []
+    for job_id, func in CATCH_UPS.items():
+        if scheduler.get_job(job_id) is None or not job_runs.catch_up_due(job_id):
+            continue
+        scheduler.add_job(
+            func,
+            "date",
+            run_date=datetime.now().astimezone() + timedelta(seconds=CATCH_UP_DELAY_SECONDS),
+            id=f"{job_id}-catch-up",
+            replace_existing=True,
+        )
+        added.append(job_id)
+    if added:
+        logfire.info("Catching up {jobs}: their last good run is more than a day old", jobs=added)
+    return added
 
 
 def _stored_search_schedule(account: str | None = None) -> dict[str, Any]:
@@ -648,9 +902,99 @@ def reconcile(
         scheduler.add_job(_scheduled_search, trigger, args=[account], id=job_id, replace_existing=True)
         changes["moved" if job is not None else "added"].append(job_id)
 
+    # 15 Dec (M44): the intake jobs follow a changed `scheduler.timezone`, and the switched platform jobs
+    # follow config/wera.yaml, without a restart.
+    _reload_config_if_changed()
+    try:
+        zone = intake_timezone()
+        stale = [j for j in INTAKE_JOBS if (job := scheduler.get_job(j)) is not None and str(job.trigger.timezone) != zone]
+        if stale:
+            _set_intake_jobs(scheduler, True)
+            changes["moved"].extend(stale)
+        _match_platform_jobs(scheduler, changes)
+    except Exception:  # noqa: BLE001 — a config that won't load leaves those jobs as they were
+        logfire.exception("Couldn't match the platform jobs to config/wera.yaml")
+
     if any(changes.values()):
         logfire.info("Schedule matched to the accounts' settings: {changes}", changes=changes)
     return changes
+
+
+def _reload_config_if_changed() -> None:
+    """15 Dec (M44): `wera()` is read once per process; the scheduler process reads config/wera.yaml
+    again when its mtime moves, so switching the harvest or a discovery pass on needs no restart."""
+    global _config_mtime
+    from ..config import CONFIG_DIR, wera
+
+    try:
+        mtime = (CONFIG_DIR / "wera.yaml").stat().st_mtime_ns
+    except OSError:
+        return
+    if _config_mtime is not None and mtime != _config_mtime:
+        wera.cache_clear()
+        logfire.info("config/wera.yaml changed; the schedule is matched to it")
+    _config_mtime = mtime
+
+
+# ---- 15 Dec (M44): the lock, the heartbeat and the watchdog --------------------------------------
+
+
+async def _leader_tick() -> None:
+    """Every `leader.RENEW_SECONDS`: renew (or try to take) the lock; the holder beats the heartbeat."""
+    held = leader.current()
+    if held is not None:
+        await asyncio.to_thread(held.tick)
+    if leader.is_leader():
+        await asyncio.to_thread(job_runs.beat)
+
+
+def watch(scheduler: AsyncIOScheduler, now: datetime | None = None) -> list[str]:
+    """One watchdog pass: each cron job whose last slot (since this scheduler first saw the job) is more
+    than two hours behind with no run is recorded `missed` and alerted, once per slot. Returns the jobs."""
+    now = now or datetime.now(UTC)
+    missed: list[str] = []
+    for job in scheduler.get_jobs():
+        if job.id in MACHINERY or not isinstance(job.trigger, CronTrigger):
+            continue
+        since = _seen.setdefault(job.id, now)
+        slot = job_runs.missed_slot(job.id, job.trigger, now, since=since)
+        if slot is None or _reported.get(job.id) == slot:
+            continue
+        _reported[job.id] = slot
+        missed.append(job.id)
+        job_runs.record(job.id, status=job_runs.MISSED, detail={"slot": slot.isoformat()})
+        job_runs.alert(job.id, f"missed its {slot.isoformat()} slot by more than two hours")
+    return missed
+
+
+async def _watchdog() -> None:
+    if not leader.is_leader() or _scheduler is None:
+        return
+    try:
+        await asyncio.to_thread(watch, _scheduler)
+    except Exception:  # noqa: BLE001 — logged, never raised into the scheduler
+        logfire.exception("The scheduler watchdog failed")
+
+
+def _on_missed(event: Any) -> None:
+    """APScheduler gave up on a run (later than `misfire_grace_time`): recorded and alerted."""
+    job_id = str(getattr(event, "job_id", ""))
+    if not job_id or job_id in MACHINERY or not leader.is_leader():
+        return
+    slot = getattr(event, "scheduled_run_time", None)
+    job_runs.record(job_id, status=job_runs.MISSED, detail={"slot": str(slot), "by": "apscheduler"})
+    job_runs.alert(job_id, f"missed its {slot} slot")
+
+
+def _add_machinery(scheduler: AsyncIOScheduler) -> None:
+    """The lock's renewal and the watchdog, for `wera scheduler`; every job seen from now."""
+    now = datetime.now(UTC)
+    _seen.clear()
+    _reported.clear()
+    for job in scheduler.get_jobs():
+        _seen[job.id] = now
+    scheduler.add_job(_leader_tick, IntervalTrigger(seconds=leader.RENEW_SECONDS), id=LEADER_JOB, replace_existing=True)
+    scheduler.add_job(_watchdog, IntervalTrigger(minutes=WATCHDOG_MINUTES), id=WATCHDOG_JOB, replace_existing=True)
 
 
 async def _reconcile_job() -> None:
@@ -669,6 +1013,11 @@ def _start_up_work() -> None:
     background, so the schedule is running while they go."""
     from .. import tasks
     from ..main import _sweep_if_due
+
+    if not leader.is_leader():
+        # 15 Dec (M44): the scheduler holding the lock did this when it started.
+        logfire.info("Start-up work left to the scheduler holding the lock")
+        return
 
     async def resume() -> None:
         from ..graphs.application import resume_unfinished
@@ -702,14 +1051,21 @@ async def run_process(until: asyncio.Event | None = None) -> None:
             loop.add_signal_handler(sig, until.set)
     _owner = True
     try:
+        # 15 Dec (M44): the lock first, so a second scheduler never runs a job before it knows it waits.
+        if not get_settings().wera_demo_mode:
+            await asyncio.to_thread(leader.start)
         started = start()
         if started is not None:
             reconcile(started)
             started.add_job(_reconcile_job, IntervalTrigger(seconds=RECONCILE_SECONDS), id=RECONCILE_JOB, replace_existing=True)
+            _add_machinery(started)
+            if leader.is_leader():
+                job_runs.beat()
             logfire.info("Scheduler process running; settings are matched every {seconds}s", seconds=RECONCILE_SECONDS)
         _start_up_work()
         await until.wait()
     finally:
         stop()
+        leader.stop()
         await tasks.adrain()
         _owner = False

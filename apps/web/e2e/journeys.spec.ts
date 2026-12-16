@@ -322,12 +322,12 @@ test("Upskills: only what I'm missing, and charts that filter the page (UPSK-04,
   await expect(page).toHaveURL(/view=missing/);
   await expect(demand.getByRole("img", { name: /^Python:/ })).toHaveCount(0); // covered skills are hidden
 
-  // A gap's bar jumps to its row in the table.
-  await demand.getByRole("button", { name: /^Docker:/ }).click();
+  // A gap's bar jumps to its row in the table. 15 Dec (M46): its name starts with what it shows (axe).
+  await demand.getByRole("button", { name: /^Docker\b/ }).click();
   await expect(page.locator("#skill-docker")).toHaveAttribute("aria-current", "true");
 
   // A category bar scopes the page to that kind of skill; a second click shows them all again.
-  const other = page.getByRole("region", { name: "Where the gap is" }).getByRole("button", { name: /^Other:/ });
+  const other = page.getByRole("region", { name: "Where the gap is" }).getByRole("button", { name: /^Other\b/ });
   await other.click();
   await expect(other).toHaveAttribute("aria-pressed", "true");
   await expect(page).toHaveURL(/category=other/);

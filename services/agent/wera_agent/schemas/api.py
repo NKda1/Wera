@@ -317,15 +317,21 @@ class CvImportIn(Model):
     yaml: str = ""
 
 
+CV_TEXT_MAX = 200_000
+
+
 class CvParseIn(Model):
     """Text pulled out of an uploaded CV (CV-03).
 
     The web app does the PDF and DOCX extraction, because that is where the libraries are, and
     sends plain text. So this route never handles a file, and a malformed document fails in the
     browser's own process rather than in the agent.
+
+    15 Dec (M41): at most 200,000 characters. Ten pages of dense CV are about 40,000; past this it
+    isn't a CV, and the model would be paid to read it.
     """
 
-    text: str = ""
+    text: str = Field(default="", max_length=CV_TEXT_MAX)
 
 
 class RunIn(Model):

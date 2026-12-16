@@ -52,7 +52,7 @@ How it reads, and why:
 - From a watermark in `telemetry.archive_state`, in windows of up to a day; a window that comes back full (10,000 rows) is halved and asked again, down to a second. The watermark moves after each window commits, so an interrupted archive resumes.
 - **It stops 10 minutes before now** (`SETTLE`), so spans still arriving aren't missed, and **re-reads the hour behind the watermark** each run, because Logfire files a span under when it started but writes it when it ends. Inserts are `on conflict do nothing`, so overlaps are free.
 - `pending_span` rows are skipped. Never in demo mode.
-- Scheduled nightly at 03:15, and once more, a minute after the scheduler starts, when the last archive is over a day old (a laptop asleep for a week still archives that week).
+- Scheduled nightly at 03:15 UTC, and once more, a minute after the scheduler starts, when the last archive is over a day old (a laptop asleep for a week still archives that week).
 
 ## Server metrics
 
@@ -60,13 +60,54 @@ How it reads, and why:
 
 It is sized for Logfire's bill, which counts each metric point as a record against the plan's monthly allowance: the Postgres config sends about 27 points a minute (~1.2M a month) and Redis is scraped every 5 minutes (~1.3M a month). Logfire's own templates would send millions a day.
 
+## Product analytics: PostHog (M46)
+
+Separate from Logfire: Logfire is how WERA runs, PostHog is what people do with it. One EU project (`eu.i.posthog.com`), hosted WERA only, nothing at all without its project key (`NEXT_PUBLIC_POSTHOG_KEY` for the web app, `POSTHOG_PROJECT_KEY` for the agent; the same public `phc_…` key). A person is `account_hash`: the first 16 hex characters of the account id's sha256 (`wera_agent/analytics_events.py` `account_hash`, `apps/web/lib/server/analytics.ts` `analyticsId`), never an email.
+
+**The browser** (`apps/web/lib/analytics.ts`, started by `lib/ui/Analytics.tsx` in the root layout, identified by `lib/ui/AnalyticsIdentitySlot.tsx` in the app shell): a `$pageview` per App Router navigation with the path only, and `upskill_opened`. Cookieless (`persistence: "memory"`) until the cookie banner's "Allow analytics", then `localStorage+cookie`; no autocapture, session recording, surveys, flags or scripts from PostHog's CDN; Do Not Track respected; every URL property cut to its path in `before_send`.
+
+**The funnel, from the agent** (`wera_agent/analytics_events.py`). Sent server-side so an ad blocker can't drop a step: queued when the step's transaction commits (dropped on a rollback), posted to `/batch/` by one background thread through `http.request` (5 s timeout, failures logged as `PostHog events not sent` and dropped). Not sent in demo mode, for the local account, or without the key. Properties are numbers, flags and short lowercase words only; anything else is dropped before sending.
+
+| Event | Sent when | Properties |
+|---|---|---|
+| `signup` | The account's first `users` row (`accounts.ensure_account`) | none |
+| `cv_uploaded` | A CV saved from an upload or import (`PUT /cv?replace=true`) | `version`, `fresh` |
+| `profile_saved` | The search profile saved (`PUT /profile`) | `titles`, `countries` (counts), `moved` (jobs re-filtered) |
+| `search_started` | A search's run rows created (`Store._start_runs`), by a person or the schedule | `channels` (count), `scheduled` |
+| `search_finished` | A channel's run finished (`graphs.intake.run_intake`) | `channel`, `status`, `new_jobs`, `results`, `duration_ms` |
+| `job_shortlisted` | A Gate 1 approve (`Store.decide`) | `fit` (the rounded total, or null), `scored` |
+| `pack_generated` | A pack drafted and waiting for review (`Store.mark_ready`) | `redraft` |
+| `applied` | An application marked submitted (`Store.patch_application`) | `days_to_apply` |
+| `upskill_opened` | The Upskills page opened (browser) | none |
+
+A funnel insight over these, in this order, is the beta's dashboard. Every agent event also carries `$lib: wera-agent` and `environment` (`real`, or a run label).
+
+## Provider calls (M45)
+
+Every job-API call, Serper query and Firecrawl call is a span (`sources/provider_telemetry.py`, `observed`): `provider {feed}`, `provider serper`, `provider firecrawl` (new: the Firecrawl SDK's requests aren't traced on their own). Each carries:
+
+| Attribute | Value |
+|---|---|
+| `provider` | `reed`, `serper`, `firecrawl`, … |
+| `endpoint` | Host and path only (`observability.clean_url`, query dropped): no key ever reaches the trace |
+| `status` | The last HTTP status (`200`, `429`, `503`), or what happened instead: `cached` (a shared answer), `breaker_open` (or switched off by an admin), `refused` (the day's meter or the pacer), an exception's name |
+| `latency_ms` | The call, its retries included |
+| `breaker_state` | `open` or `closed`, known without a Redis command (the guard checked it first; the call site says when its call opened it) |
+| `quota_left` | The searches' share left today (`Guard.left_today`), for a call that was sent to a provider with a day |
+| `account_hash` | The first 12 hex of SHA-256 of the account id: groupable, not readable |
+
+Metrics, by `provider` and `outcome` (`ok`, `cached`, `refused`, `rate_limited`, `failed`): `provider.calls` (counter) and `provider.latency` (histogram, ms, calls sent only).
+
+A call that was sent also adds to its row in `provider_calls_daily`: `failures` (a 5xx, a transport error or any other non-2xx after retries), `rate_limited` (a 429), `latency_ms_sum`; `breaker_trips` is counted by `Guard.trip`. The forecast and the balance check read it: see [Caching and limits](Caching-and-limits.md#forecast-and-balances-m45).
+
 ## WERA's own ledgers
 
 | Table or view | Holds |
 |---|---|
 | `llm_calls` | One row per model call attempt: task, tier, model, attempt, ok, code, tokens, cost, latency, `trace_id`. No text. The weekly budget and the daily scoring limit are counted from it |
 | `intake_runs` | One row per channel run: status, phase, counts, credits used and saved, errors, refusals, and `log` (each finished step's `{at, phase, message, ms}`) |
-| `provider_calls_daily`, view `provider_spend_daily` | Provider calls and refusals per account per day, with model spend beside them |
+| `provider_calls_daily`, view `provider_spend_daily` | Provider calls and refusals per account per day, with model spend beside them; since M45 also failures, 429s, latency and breaker trips, one row per (day, provider, account) |
+| `analytics.provider_daily`, `analytics.quota_forecast` | M45 (Postgres): each rollup row with its mean latency; and per provider the 7-day mean of daily units and the month to date (`llm` in dollars). The plans' sizes are in config, so days-left is `GET /admin/forecast` |
 | `analytics.jobs`, `analytics.runs`, `analytics.funnel`, `analytics.spend_daily`, `analytics.model_calls`, `analytics.fit_totals` | Views over `public` with the JSON flattened (Postgres only, migration 0011); `fit_totals` is a table refreshed after each scoring pass (`wera analytics refresh`) |
 
 ## Useful queries

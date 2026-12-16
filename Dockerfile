@@ -8,6 +8,8 @@
 #   docker build \
 #     --build-arg NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co \
 #     --build-arg NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<publishable key> \
+#     --build-arg NEXT_PUBLIC_TURNSTILE_SITE_KEY=<Turnstile site key, optional> \
+#     --build-arg NEXT_PUBLIC_POSTHOG_KEY=<PostHog project key, optional> \
 #     -t wera .
 #
 # The two build args are inlined into the web bundle by `next build`. Both are public by design (the
@@ -24,6 +26,11 @@ FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 FROM node:${NODE_VERSION}-bookworm-slim AS web-build
 ARG NEXT_PUBLIC_SUPABASE_URL
 ARG NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+# 15 Dec (M42): Cloudflare Turnstile's site key (public); optional, no bot check without it.
+ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY
+# 15 Dec (M46): PostHog's project key (public: it can only send events) and host; optional, no PostHog without.
+ARG NEXT_PUBLIC_POSTHOG_KEY
+ARG NEXT_PUBLIC_POSTHOG_HOST
 ENV NEXT_TELEMETRY_DISABLED=1 \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     PNPM_HOME=/pnpm \
@@ -85,12 +92,18 @@ FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
 # No Chromium: Playwright is only the optional `browser` extra (sources/browser.py), which isn't
 # installed; that rung reports "couldn't render" and the ladder moves on.
 # libstdc++6 for the node binary, libgomp1 for onnxruntime (fastembed), ngrok from its apt repo.
+# 15 Dec (M48): pg_dump/pg_restore for the nightly backup and `wera backup restore`, from the PostgreSQL
+# apt repo at the server's major version (a pg_dump older than the server refuses to dump it; Supabase
+# projects are 17). Bookworm's own client is 15.
+ARG PG_CLIENT_MAJOR=17
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 libgomp1 \
  && curl -fsSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc -o /etc/apt/trusted.gpg.d/ngrok.asc \
  && echo "deb https://ngrok-agent.s3.amazonaws.com bookworm main" > /etc/apt/sources.list.d/ngrok.list \
+ && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /etc/apt/trusted.gpg.d/pgdg.asc \
+ && echo "deb https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
  && apt-get update \
- && apt-get install -y --no-install-recommends ngrok \
+ && apt-get install -y --no-install-recommends ngrok "postgresql-client-${PG_CLIENT_MAJOR}" \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=web-build /usr/local/bin/node /usr/local/bin/node

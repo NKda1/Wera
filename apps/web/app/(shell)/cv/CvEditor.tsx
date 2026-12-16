@@ -4,6 +4,7 @@ import { ChevronDown, Download, Lock, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiRequestError } from "@/lib/api";
+import { applyImprove, type ImproveView, improveFlow, improvedSummary, loadKeywords } from "@/lib/cvImprove";
 import { applyProposal, blankForm, type Staged, type StagedChange, stagedSummary, unstage, type UpgradeForm, upgradeFlow, type UpgradeView } from "@/lib/cvUpgrade";
 import { rescoreNote } from "@/lib/upskills";
 import { withFound } from "@/lib/contactFound";
@@ -37,6 +38,8 @@ const ImportCvDialog = dynamic(() => import("./_components/ImportCvDialog").then
 const ProfileDiffDialog = dynamic(() => import("@/lib/ui/ProfileDiffDialog").then((m) => m.ProfileDiffDialog));
 // 7 Dec (M26): "Upgrade your CV", opened on a click.
 const UpgradeDialog = dynamic(() => import("./_components/UpgradeDialog").then((m) => m.UpgradeDialog));
+// 15 Dec (M49): "Improve with Luna", opened on a click.
+const ImproveDialog = dynamic(() => import("./_components/ImproveDialog").then((m) => m.ImproveDialog));
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -106,6 +109,8 @@ export function CvEditor({
   const [details, setDetails] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [upgrade, setUpgrade] = useState<UpgradeView>();
+  // 15 Dec (M49): the "Improve with Luna" dialog's step; it shares `flow` with the upgrade dialog.
+  const [improve, setImprove] = useState<ImproveView>();
   const [changes, setChanges] = useState<StagedChange[]>([]);
   // The upgrade call in flight: a dialog closed while Luna writes ignores her answer.
   const flow = useRef(0);
@@ -264,6 +269,37 @@ export function CvEditor({
     closeUpgrade();
     toast({ tone: "ok", message: `${stagedSummary(change)}: in your draft. Update CV saves it.` });
   };
+  // ---- 15 Dec (M49): Improve with Luna ----
+  const improveDeps = { keywords: api.getImproveKeywords, improve: api.improveCv };
+  const closeImprove = () => {
+    flow.current++;
+    setImprove(undefined);
+  };
+  const startImprove = () => {
+    const mine = ++flow.current;
+    void loadKeywords(improveDeps, (v) => {
+      if (mine === flow.current) setImprove(v);
+    });
+  };
+  const runImprove = (v: Extract<ImproveView, { step: "keywords" | "failed" }>) => {
+    const mine = ++flow.current;
+    void improveFlow(v, improveDeps, (next) => {
+      if (mine === flow.current) setImprove(next);
+    });
+  };
+  /** "Stage accepted": the accepted changes into the draft, line by line — saved only by Update CV. */
+  const stageImprove = (v: Extract<ImproveView, { step: "review" }>) => {
+    const { cv: next, change, skipped } = applyImprove(cv, v.proposal, v.accept);
+    closeImprove();
+    const kept = skipped ? ` ${skipped} you'd edited since ${skipped === 1 ? "was" : "were"} left as you wrote ${skipped === 1 ? "it" : "them"}.` : "";
+    if (!change) {
+      toast({ tone: "attention", message: `Nothing went into your draft.${kept}` });
+      return;
+    }
+    setCv(next);
+    setChanges([...changes, change]);
+    toast({ tone: "ok", message: `${improvedSummary(change)}: in your draft. Update CV saves it.${kept}` });
+  };
   const removeChange = (i: number) => {
     setCv(unstage(cv, changes[i]));
     setChanges(changes.filter((_, j) => j !== i));
@@ -346,6 +382,7 @@ export function CvEditor({
         saving={saving}
         status={status}
         onStart={startUpgrade}
+        onImprove={startImprove}
         onRemove={removeChange}
         onPreview={() => setPreviewing(true)}
         onUpdate={save}
@@ -590,6 +627,9 @@ export function CvEditor({
       ) : null}
 
       {upgrade ? <UpgradeDialog view={upgrade} cv={cv} onChange={setUpgrade} onWrite={writeUpgrade} onAdd={stage} onCancel={closeUpgrade} /> : null}
+      {improve ? (
+        <ImproveDialog view={improve} cv={cv} edited={cvDirty} onChange={setImprove} onImprove={runImprove} onStage={stageImprove} onCancel={closeImprove} />
+      ) : null}
 
       {choosing ? (
         <Dialog

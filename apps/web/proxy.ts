@@ -1,7 +1,10 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { hostedMode, supabaseConfig } from "./lib/server/env";
+import { contentSecurityPolicy, makeNonce } from "./lib/securityHeaders";
+import { hostedMode, publicUrl, supabaseConfig } from "./lib/server/env";
+import { crossSiteRefusal } from "./lib/server/origin";
+import { rateLimited } from "./lib/server/ratelimit";
 
 // Hosted WERA only (Phase 3, M2). Every request refreshes the person's Supabase session, and a request
 // with no session is sent to sign in. Self-hosted, this does nothing: there is no sign-in.
@@ -13,10 +16,33 @@ import { hostedMode, supabaseConfig } from "./lib/server/env";
 // that have no session.
 // 5 Dec: /auth/magic (the sign-in link form); /email/off and /email/unsubscribe, the new-jobs email's
 // off switch, which a signed token authorises instead of a session.
-const OPEN = ["/login", "/auth/confirm", "/auth/callback", "/auth/password", "/auth/reset", "/auth/resend", "/auth/magic", "/email"];
+// 15 Dec (M43): the legal pages, which anyone must be able to read before signing up.
+const OPEN = ["/login", "/auth/confirm", "/auth/callback", "/auth/password", "/auth/reset", "/auth/resend", "/auth/magic", "/email", "/privacy", "/terms", "/subprocessors"];
 
+// 15 Dec (M42): the front door. Before anything else, a cross-site POST/PUT/PATCH/DELETE to /api or /auth
+// is refused (`origin.ts`). Every response then carries a Content-Security-Policy with a nonce made for it:
+// Next.js reads the nonce from the request's copy of the header and puts it on its own scripts, and the
+// layout reads `x-nonce` for the theme script. The rate limits (`ratelimit.ts`) run once the account is
+// known: by account when signed in, by IP otherwise.
 export async function proxy(request: NextRequest) {
-  if (!hostedMode()) return NextResponse.next();
+  const refused = crossSiteRefusal(request);
+  if (refused) return refused;
+  const nonce = makeNonce();
+  const csp = contentSecurityPolicy(nonce, {
+    dev: process.env.NODE_ENV === "development",
+    https: publicUrl().startsWith("https://"),
+    supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || null,
+  });
+  request.headers.set("x-nonce", nonce);
+  request.headers.set("content-security-policy", csp);
+  const response = await route(request);
+  response.headers.set("Content-Security-Policy", csp);
+  return response;
+}
+
+async function route(request: NextRequest): Promise<NextResponse> {
+  // `{ request }` (15 Dec): so the page renders with the nonce headers set above.
+  if (!hostedMode()) return (await rateLimited(request, null)) ?? NextResponse.next({ request });
 
   const { url, key } = supabaseConfig();
   let response = NextResponse.next({ request });
@@ -34,6 +60,12 @@ export async function proxy(request: NextRequest) {
   // `getClaims` checks the token's signature on each call, so a forged cookie is not a session.
   const { data } = await supabase.auth.getClaims();
   const { pathname } = request.nextUrl;
+  const tooMany = await rateLimited(request, typeof data?.claims?.sub === "string" ? data.claims.sub : null);
+  if (tooMany) {
+    // Keep any session cookies the refresh just wrote, as the redirect below does.
+    for (const cookie of response.cookies.getAll()) tooMany.cookies.set(cookie);
+    return tooMany;
+  }
   if (data?.claims) {
     // A signed-in page is never kept by the browser (3 Dec), so Back after signing out can't show it.
     if (!pathname.startsWith("/api/") && !pathname.startsWith("/_next")) response.headers.set("Cache-Control", "private, no-store");

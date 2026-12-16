@@ -88,8 +88,17 @@ class UserRow(Base):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     email: Mapped[str | None] = mapped_column(String(320))
+    # 15 Dec (M42): kept for compatibility and in step with `role`, which is what is read now.
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[str] = mapped_column(Iso)
+    # 15 Dec (M42, migration 0031): "user" or "admin". Granted and revoked from `ADMIN_EMAILS`, on start
+    # and on each sign-in, and only for an address the sign-in says is confirmed (`email_verified`).
+    role: Mapped[str] = mapped_column(String(16), default="user")
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 15 Dec (M47, migration 0035): "beta", "standard" or "pro" (`services/plans.py`); every account is on
+    # "beta" during the beta. Set only through `plans.set_plan` (the admin page now, Stripe next).
+    plan: Mapped[str] = mapped_column(String(32), default="beta")
+    plan_changed_at: Mapped[str | None] = mapped_column(Iso)
 
 
 class MasterCvRow(Base):
@@ -296,6 +305,11 @@ class IntakeRunRow(Base):
         self.duration_ms = max(0, at_ms - parse_ms(self.started_at))
 
 
+# 15 Dec (M45): the rollup's one-row-per-key index, and its account expression (null reads as '').
+PROVIDER_DAY_INDEX = "uq_provider_calls_daily_key"
+PROVIDER_DAY_ACCOUNT = "coalesce(account, '')"
+
+
 class ProviderCallsDailyRow(Base):
     """Phase 6 (31 Nov): what each provider was asked and refused, per UTC day.
 
@@ -306,12 +320,22 @@ class ProviderCallsDailyRow(Base):
     """
 
     __tablename__ = "provider_calls_daily"
+    # 15 Dec (M45): one row per (day, provider, account), the day's total (account null) included — an
+    # expression index, since a plain unique index counts every null as different. Writes are
+    # `INSERT … ON CONFLICT DO UPDATE` on it (`services.provider_rollups`). Migration 0033.
+    __table_args__ = (Index(PROVIDER_DAY_INDEX, "day", "provider", text(PROVIDER_DAY_ACCOUNT), unique=True),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     day: Mapped[str] = mapped_column(String(10), index=True)  # ISO date, UTC
     provider: Mapped[str] = mapped_column(String(32), index=True)
     account: Mapped[str | None] = mapped_column(String(64), index=True)  # null: the day's total
     calls: Mapped[int] = mapped_column(Integer, default=0)
     refusals: Mapped[int] = mapped_column(Integer, default=0)
+    # 15 Dec (M45): calls that failed after their retries (a 5xx, a dropped connection, any other non-2xx),
+    # calls answered 429, the milliseconds the sent calls took between them, and the breaker's openings.
+    failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    rate_limited: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    latency_ms_sum: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    breaker_trips: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class LlmCallRow(Base):
@@ -577,6 +601,21 @@ class MatchQueueRow(Base):
     matched_at: Mapped[str | None] = mapped_column(Iso)
 
 
+class AdminAuditRow(Base):
+    """15 Dec (M42, migration 0031): one admin action — clearing jobs, a role granted or revoked, an
+    account's budget changed. Global, like `companies`: written by the admin routes and the start-up role
+    sync, read by `/admin`. `actor` is the account (or `system` for the start-up sync); `detail` holds
+    counts and before/after values, never a CV or a letter."""
+
+    __tablename__ = "admin_audit"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[str] = mapped_column(Iso, index=True)
+    actor: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(64))
+    target: Mapped[str | None] = mapped_column(String(320))
+    detail: Mapped[dict[str, Any]]
+
+
 class AccountWatchRow(Base):
     """ATS-05 (30 Nov): one account's watch on one shared board. Migration 0021.
 
@@ -617,3 +656,38 @@ class MasterLetterRow(Base):
     user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     data: Mapped[dict[str, Any]]
     saved_at: Mapped[str] = mapped_column(Iso)
+
+
+class JobRunRow(Base):
+    """15 Dec (M44, migration 0032): one run of one scheduled job, from the wrapper every job in `wera
+    scheduler` goes through (`services.job_runs`). Global, like `companies`: `account` is set for the
+    per-account passes (the daily intake, each scheduled search) and null for a platform job.
+
+    `status` is ok, failed, skipped (nothing to do, an account's channel off, a run already going) or
+    missed (the watchdog's record of a slot that never ran). `detail` holds counts, never a CV."""
+
+    __tablename__ = "job_runs"
+    __table_args__ = (Index("ix_job_runs_job_started", "job", "started_at"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job: Mapped[str] = mapped_column(String(120))
+    account: Mapped[str | None] = mapped_column(String(64))
+    started_at: Mapped[str] = mapped_column(Iso)
+    finished_at: Mapped[str | None] = mapped_column(Iso)
+    status: Mapped[str] = mapped_column(String(16))
+    error: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[dict[str, Any]] = mapped_column(default=dict)
+
+
+class FeedbackRow(Base):
+    """15 Dec (M46, migration 0034): what a person wrote with the app's Feedback button. Global, like
+    `job_runs`, so `/admin` reads every account's without leaving the account scope; `account` names the
+    writer, which is what puts these rows in an erase and an export (`services.erase.ACCOUNT_COLUMN`).
+    `page` is the path the button was pressed on (no query); `rating` is 1–5 or null."""
+
+    __tablename__ = "feedback"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[str] = mapped_column(Iso, index=True)
+    account: Mapped[str] = mapped_column(String(64), index=True)
+    page: Mapped[str | None] = mapped_column(String(200))
+    rating: Mapped[int | None] = mapped_column(Integer)
+    message: Mapped[str] = mapped_column(Text)

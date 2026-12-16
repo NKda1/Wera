@@ -93,27 +93,36 @@ Inside a run, work fans out to thread pools: scoring (`scoring_workers`, 6), rea
 
 ### The scheduler
 
-`api/scheduler.py`. Local time unless marked.
+`api/scheduler.py`. Every trigger names its zone (15 Dec, M44): **UTC** unless marked "local", which is `scheduler.timezone` in `config/wera.yaml` (default Europe/London), used for the daily intake and each scheduled search.
 
 | Job | When | Runs for |
 |---|---|---|
-| `nightly-backup` | 03:00 | `pg_dump` of the app database (`db/backup.py`) |
-| `telemetry-archive` | 03:15 (and once at start-up if the last run is over a day old) | Logfire → `telemetry.records` |
-| `provider-rollup` | 00:05 UTC | Yesterday's Redis meters → `provider_calls_daily` |
-| `reconcile-accounts` | every 60 s | Matches the jobs below to every account's settings |
-| `scheduled-search:<account>` | the account's own cron (`settings.searchSchedule`) | A board search, then the new-jobs email if asked for |
-| `morning-watchlist` | 06:30 | The watchlist channel, for accounts with `scheduledIntake` on. An account in `corpus` mode is **queued** for `wera worker` (`match_queue`) instead of run here |
+| `nightly-backup` | 03:00 UTC (and once at start-up if the last ok run is over a day old) | `pg_dump` of the app database (`db/backup.py`) |
+| `telemetry-archive` | 03:15 UTC (and once at start-up if the last run is over a day old) | Logfire → `telemetry.records` |
+| `provider-rollup` | 00:05 UTC (and the start-up catch-up) | Yesterday's Redis meters → `provider_calls_daily` |
+| `reconcile-accounts` | every 60 s | Matches the jobs below to every account's settings, and the UTC switched jobs to `config/wera.yaml` (re-read when its mtime moves) |
+| `scheduler-leader` | every 30 s | Renews the Redis leader lock; the holder writes the heartbeat |
+| `scheduler-watchdog` | every 15 min | A job more than 2 h past its slot with no run: a `missed` row and an admin alert |
+| `scheduled-search:<account>` | the account's own cron (`settings.searchSchedule`), local | A board search, then the new-jobs email if asked for |
+| `morning-watchlist` | 06:30 local | The watchlist channel, for accounts with `scheduledIntake` on. An account in `corpus` mode is **queued** for `wera worker` (`match_queue`) instead of run here |
 | `discovery-gaps` | 00:30 UTC, when `discovery.gaps.enabled` | Serper `site:` searches where demand outruns the corpus (M36) |
-| `job-api-harvest` | 03:30 UTC, when `harvest.enabled` | The job APIs read in bulk into the corpus (M35) |
+| `job-api-harvest` | 03:30 UTC, when `harvest.enabled` (and the start-up catch-up) | The job APIs read in bulk into the corpus (M35) |
 | `job-api-prewarm` | 04:30 UTC, when `harvest.enabled` and `harvest.prewarm.enabled` | The most-asked job-API questions asked once each (M35) |
 | `discovery-adopt` | 05:00 UTC, when `discovery.saved.enabled` | Boards named by every account's open jobs and the corpus's feed postings (M36) |
 | `discovery-retag` | 05:30 UTC, when `discovery.retag.enabled` | Each board's role families and countries from its own postings (M36) |
-| `inbox-check` | 07:00–22:00 every 3 h | The alert inbox, same accounts |
-| `daily-recheck` | 07:20 | The lifecycle sweep, same accounts |
+| `inbox-check` | 07:00–22:00 local, every 3 h | The shared alerts mailbox, read **once** and each message routed by its plus-tag to that account's intake (`services/inbox_routing.py`); a mailbox that is `local`'s alone is read per account as before |
+| `daily-recheck` | 07:20 local | The lifecycle sweep, same accounts |
 
 The three daily intake jobs exist while any account has `scheduledIntake` on, and each skips accounts that don't (SCH-05: off by default). The UTC jobs are platform jobs (once for everyone) and are **off by default**: each is added only when its switch in `config/wera.yaml` is on. Board search never runs on its own unless the person schedules it, because it is the channel that spends credits. Nothing is scheduled in demo mode. The scheduler process also resumes pack drafts a dead process left half-done and runs the lifecycle sweep at start-up if it is due.
 
 There is no direct channel between an API worker and the scheduler: a Settings save lands in the database, and the scheduler picks it up within a minute.
+
+**Reliability (15 Dec, M44).**
+
+- **One leader.** Each `wera scheduler` takes a Redis lock (`wera:scheduler:leader`, `SET NX PX`, 90 s, renewed every 30 s, `services/leader.py`). Only the holder runs jobs; a second scheduler (a laptop beside the container on one Supabase) logs that it waits and takes over within 90 s of the holder stopping. Without Redis every scheduler runs every job, as before.
+- **`job_runs`.** Every job goes through one wrapper (`services/job_runs.py:tracked`) that writes a row (`ok`, `failed`, `skipped`, `missed`, with the error and counts in `detail`); the per-account passes add a row per account. An account whose channel is off is `skipped` (it used to raise `NO_CHANNELS` into a log); an account with a run already going is retried once after 10 min (`<job>:retry`), then `skipped`.
+- **Alerts.** A failed job, or one the watchdog (or APScheduler's own misfire) finds missed, emails `ADMIN_EMAILS` and every admin account through Resend, at most once per job per 6 h.
+- **Heartbeat.** `wera:scheduler:heartbeat` in Redis, written by the leader every 30 s and after each job; `GET /healthz?deep=1` reports it with the database and Redis, and answers 503 when any fails. Plain `/healthz` is unchanged.
 
 ## Accounts and row-level security
 

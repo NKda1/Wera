@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 import logfire
 
 from ..clock import now_ms
-from ..config import sites, wera
+from ..config import sites
 from ..db.session import owned, transaction
 from ..errors import ApiError
 from ..schemas.runs import PreviewReadTally
@@ -157,7 +157,7 @@ def run(run_id: str, ids: list[str]) -> dict[str, Any]:
                 if capped:
                     batch = batch[:allowance]
                 profile = store.get_profile()
-                week_left = wera().max_credits_per_week - store.credits_this_week()
+                week_left = store.firecrawl_week_cap() - store.credits_this_week()  # 15 Dec (M47): the plan's
             if not batch:
                 continue  # decided on, or read, since the run started
             share = 0.9 / total

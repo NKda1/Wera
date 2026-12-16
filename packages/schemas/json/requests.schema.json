@@ -1,5 +1,44 @@
 {
   "$defs": {
+    "AccountDeleteIn": {
+      "description": "The typed confirmation. Anything but the word refuses the delete (422).",
+      "properties": {
+        "confirm": {
+          "const": "DELETE",
+          "type": "string"
+        }
+      },
+      "required": [
+        "confirm"
+      ],
+      "title": "AccountDeleteIn",
+      "type": "object"
+    },
+    "AdminBudgetIn": {
+      "description": "An account's weekly model budget, set by an admin; null goes back to the platform's.",
+      "properties": {
+        "weeklyBudgetUsd": {
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "title": "AdminBudgetIn",
+      "type": "object"
+    },
+    "AdminPlanIn": {
+      "description": "15 Dec (M47): an account's plan, set by an admin (`plans.set_plan`, audited).",
+      "properties": {
+        "plan": {
+          "$ref": "#/$defs/PlanName"
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "title": "AdminPlanIn",
+      "type": "object"
+    },
     "ApplicationPatchIn": {
       "properties": {
         "followUpAt": {
@@ -196,6 +235,30 @@
       "title": "EmailOffIn",
       "type": "object"
     },
+    "FeedbackIn": {
+      "description": "A message (1\u20132000 characters), an optional rating, and the page it was written on.",
+      "properties": {
+        "message": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "page": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "rating": {
+          "maximum": 5,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "title": "FeedbackIn",
+      "type": "object"
+    },
     "ImportTextIn": {
       "properties": {
         "text": {
@@ -220,6 +283,27 @@
       "title": "ImportUrlIn",
       "type": "object"
     },
+    "ImproveIn": {
+      "description": "`POST /cv/improve`: the gaps the person ticked as true for them (each must be one the\nkeywords list offers now), and the backed terms they unticked. Nothing is saved.",
+      "properties": {
+        "gaps": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "skip": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "ImproveIn",
+      "type": "object"
+    },
     "InboxPatch": {
       "properties": {
         "senders": {
@@ -233,6 +317,66 @@
         "senders"
       ],
       "title": "InboxPatch",
+      "type": "object"
+    },
+    "KillIn": {
+      "description": "The switches to change; one left out keeps what it was. `providers_off`, when given, replaces the list.",
+      "properties": {
+        "crawler": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harvest": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "providersOff": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scoring": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "search": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "KillIn",
       "type": "object"
     },
     "MasterLetterIn": {
@@ -291,6 +435,14 @@
       ],
       "title": "PatchWeights",
       "type": "object"
+    },
+    "PlanName": {
+      "enum": [
+        "beta",
+        "standard",
+        "pro"
+      ],
+      "type": "string"
     },
     "PreviewsReadIn": {
       "description": "`POST /jobs/previews/read` (23 Nov, SRCH-26): previews to read in full as one run \u2014 `ids`, the\nones the person ticked, exactly those; or `best`, the best N the section lists (following its\n\"Include other places\" switch, those in the person's places first). One of the two.",

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { agent } from "@/lib/server/agent";
+import { TrackOnMount } from "@/lib/ui/Analytics";
 import { parseFilters } from "@/lib/upskills";
 import { UpskillsBoard } from "./_components/UpskillsBoard";
 
@@ -26,11 +27,15 @@ export default async function UpskillsPage({
   // the switch off rather than the page broken.
   const [report, settings] = await Promise.all([agent.upskills(filters.days, filters.family), agent.getSettings().catch(() => null)]);
   return (
-    <UpskillsBoard
-      key={`${filters.days}-${filters.family ?? "all"}`}
-      report={report}
-      initial={filters}
-      summaryAuto={settings?.upskillsSummaryAuto ?? false}
-    />
+    <>
+      {/* 15 Dec (M46): the funnel's Upskills step, sent by the browser (a no-op without PostHog). */}
+      <TrackOnMount event="upskill_opened" />
+      <UpskillsBoard
+        key={`${filters.days}-${filters.family ?? "all"}`}
+        report={report}
+        initial={filters}
+        summaryAuto={settings?.upskillsSummaryAuto ?? false}
+      />
+    </>
   );
 }

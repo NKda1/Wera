@@ -809,6 +809,73 @@ class SearchConfig(BaseModel):
     corpus_max: int = 60
 
 
+class RateLimitConfig(BaseModel):
+    """15 Dec (M42): the agent's own per-account request limit (`wera_agent.ratelimit`), behind the web
+    app's. Generous: it is defence in depth, and fails open without Redis."""
+
+    enabled: bool = True
+    per_minute: int = 300
+
+
+PLAN_NAMES = ("beta", "standard", "pro")
+
+
+class PlanConfig(BaseModel):
+    """15 Dec (M47): what one plan allows one account (`plans:` in config/wera.yaml, `services/plans.py`).
+    Every limit is required, so a plan can't quietly fall back to a value nobody chose."""
+
+    model_config = {"extra": "forbid"}
+
+    # Jobs scored in any 24 hours (`Store.score_allowance`); self-hosted, `max_scored_per_day`.
+    scores_per_day: int = Field(ge=0)
+    # Model spend over any seven days (`gateway.weekly_limit`); an admin's per-account budget wins.
+    weekly_budget_usd: float = Field(ge=0, le=1000)
+    # Board searches started in any 24 hours, scheduled and manual alike (429 PLAN_LIMIT past it).
+    searches_per_day: int = Field(ge=0)
+    # Serper queries in a calendar month (UTC), per account; past it a search skips Serper, not the free sources.
+    serper_per_month: int = Field(ge=0)
+    # Firecrawl credits over any seven days; self-hosted, `max_credits_per_week`.
+    firecrawl_per_week: int = Field(ge=0)
+
+
+def _default_plans() -> dict[str, PlanConfig]:
+    """Today's values (15 Dec), for a config without `plans:`."""
+    beta = PlanConfig(
+        scores_per_day=100, weekly_budget_usd=1.5, searches_per_day=6, serper_per_month=1500, firecrawl_per_week=600
+    )
+    return {"beta": beta}
+
+
+class SchedulerConfig(BaseModel):
+    """15 Dec (M44): the schedule's own settings. Platform jobs (backup, rollup, harvest, discovery) run in
+    UTC, the meters' days; the daily intake and each scheduled search in `timezone`, because "06:30" means
+    the person's morning."""
+
+    timezone: str = "Europe/London"
+
+
+class KillConfig(BaseModel):
+    """15 Dec (M45): the kill switches. Each one, when true, stops one kind of work at once: the crawler's
+    workers (`crawler`), every fit score (`scoring`), the job APIs' daily harvest (`harvest`), and every new
+    search or intake run (`search`). An admin's override from /admin (a `kv` row) wins over these, so a
+    switch can be thrown without editing this file on the host (`services.kill`)."""
+
+    crawler: bool = False
+    scoring: bool = False
+    harvest: bool = False
+    search: bool = False
+
+
+class BalancesConfig(BaseModel):
+    """15 Dec (M45): the six-hourly balance check (`services.balances`). The admins are emailed when a
+    balance is below `warn_below` of its plan, or the forecast runs out in fewer than `forecast_days`."""
+
+    warn_below: float = 0.2
+    forecast_days: float = 7
+    # The database's plan, for the size check: Supabase Pro includes 8 GB.
+    db_size_limit_mb: int = 8192
+
+
 class WeraConfig(BaseModel):
     models: Models
     fallbacks: dict[str, list[str]] = {}
@@ -829,6 +896,17 @@ class WeraConfig(BaseModel):
     harvest: HarvestConfig = HarvestConfig()
     # 13 Dec (M35): corpus-first search, off by default.
     search: SearchConfig = SearchConfig()
+    # 15 Dec (M42): the agent's per-account request limit.
+    ratelimit: RateLimitConfig = RateLimitConfig()
+    # 15 Dec (M44): the intake jobs' time zone.
+    scheduler: SchedulerConfig = SchedulerConfig()
+    # 15 Dec (M45): the kill switches, the providers switched off, and the balance check.
+    kill: KillConfig = KillConfig()
+    providers_off: list[str] = []
+    balances: BalancesConfig = BalancesConfig()
+    # 15 Dec (M47): the plans, and the one every account starts on.
+    plans: dict[str, PlanConfig] = Field(default_factory=_default_plans)
+    default_plan: str = "beta"
     max_queries: int = 20
     max_pages: int = 30
     max_credits_per_run: int = 100
@@ -891,6 +969,20 @@ class WeraConfig(BaseModel):
     job_description_limit: int = 6000
     llm_timeout_seconds: int = 180
     llm_max_retries: int = 1
+
+    @model_validator(mode="after")
+    def _plans_named(self) -> "WeraConfig":
+        """15 Dec (M47): only the plans `users.plan` can hold, and a default that is one of them."""
+        unknown = sorted(set(self.plans) - set(PLAN_NAMES))
+        if unknown:
+            raise ValueError(f"plans: {', '.join(unknown)} isn't a plan (the plans are {', '.join(PLAN_NAMES)})")
+        if self.default_plan not in self.plans:
+            raise ValueError(f"default_plan {self.default_plan!r} isn't in plans ({', '.join(self.plans) or 'none'})")
+        return self
+
+    def plan(self, name: str | None) -> PlanConfig:
+        """A plan's limits; a name the config doesn't list is the default plan's (a plan taken out of the file)."""
+        return self.plans.get(name or "") or self.plans[self.default_plan]
 
     def task(self, name: str) -> Task:
         try:

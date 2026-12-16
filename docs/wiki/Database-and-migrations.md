@@ -29,7 +29,7 @@ LangGraph's checkpoint tables (the gate threads) live in the app database beside
 
 | Table | Scope | Holds |
 |---|---|---|
-| `users` | global | Accounts |
+| `users` | global | Accounts; `role` (`user`/`admin`, from `ADMIN_EMAILS` for a confirmed address) and `email_verified` (0031, M42) |
 | `master_cv`, `contact`, `search_profile`, `settings`, `job_preferences`, `master_letter` | per account | The CV (versioned), contact details kept apart from it, the search profile, settings, the Job Type QA answers, the master cover letter |
 | `jobs` | per account | Every job the account found, including hidden ones (in `legacy` matcher mode), with the `Job` contract in `data`. On Postgres also `brief`, a generated light copy (0028), and `posting_id`, the corpus posting it was matched from (0030; no foreign key, since closed postings are pruned) |
 | `fit_reports` | per account | Sub-scores and evidence, and the cache key (`model`, `cv_version`, `cv_hash`, `job_hash`) |
@@ -40,6 +40,8 @@ LangGraph's checkpoint tables (the gate threads) live in the app database beside
 | `companies` | global | ATS boards, with the crawler's columns (`next_due_at`, `lease_until`, `etag`, `last_modified`, `body_hash`, `change_rate`, `last_changed_at`, 0029) |
 | `postings` | global | The shared corpus (0029, M32): one row per posting, keyed by `dedupe.key_for`, `source_kind` `ats` or `feed`, the description in its own column, float16 title and text vectors (768 B). Indexes: open postings by country, by board, a `(changed_at, id)` watermark, and a partial queue of postings still to embed |
 | `match_queue` | global, one row per account | The matcher's queue (0030, M34): `due_at`, `lease_until`, `attempts`, `last_error`, and the account's watermark in the corpus (`watermark_at`, `watermark_id`) |
+| `admin_audit` | global | One row per admin action: `jobs.clear`, `role.grant`/`role.revoke`, `budget.set` (0031, M42). See [Security and admin](Security-and-admin.md) |
+| `job_runs` | global, with a nullable `account` column | One row per scheduled job run, and per account for the per-account passes (0032, M44): `job`, `started_at`, `finished_at`, `status` (`ok`, `failed`, `skipped`, `missed`), `error`, `detail` (counts). Read by the watchdog and the start-up catch-ups |
 | `crawl_cache` | global | The Firecrawl cache |
 | `provider_calls_daily` | global, with an `account` column | Provider calls and refusals per day |
 | `kv` | keyed explicitly | Small state: discovery clocks, the id counter (owned by `_platform`), recheck results |
@@ -72,12 +74,13 @@ It is idempotent, and a table added later is covered on the first start after it
 
 Alembic, in `services/agent/migrations/`. The database URL always comes from WERA's settings, never from `alembic.ini`; `render_as_batch=True` lets SQLite rebuild tables; the SQLite run switches foreign keys off around the migration. Applied by `wera prepare` (what `pnpm dev` and the container run), by `wera migrate`, and on start-up of a single `wera serve` without `WERA_PREPARED`.
 
-Revisions run `0001` to `0030`. The two newest:
+Revisions run `0001` to `0032`. The newest:
 
 | Revision | Adds | Changes existing rows? |
 |---|---|---|
-| `0029_postings` (M32, 8 Dec) | The `postings` table and its indexes; the crawler's columns on `companies` | No |
 | `0030_match_queue` (M34, 9 Dec) | `jobs.posting_id` (nullable, indexed) and the `match_queue` table | No; with `matcher.mode: legacy` nothing reads or writes either |
+| `0031_roles_admin_audit` (M42, 15 Dec) | `users.role`, `users.email_verified` and the `admin_audit` table | Backfills `role` from `is_admin` |
+| `0032_job_runs` (M44, 15 Dec) | The `job_runs` table and its `(job, started_at)` index | No |
 
 ### Writing a migration
 
@@ -121,6 +124,7 @@ Revisions run `0001` to `0030`. The two newest:
   ```
 
 - Supabase keeps its own backups by plan; the nightly dump is the copy WERA controls.
+- **Off the host (15 Dec, M48).** After the dump, the same job copies it to `s3://$WERA_BACKUP_BUCKET/$WERA_BACKUP_PREFIX/YYYY-MM-DD.dump` with SSE-S3 (`db/backup.py` `nightly`/`upload`, boto3). A `backup-upload` row in `job_runs` says `ok` (with the key), `skipped` (no bucket set) or `failed` (and the backup job fails too, so the admins get the alert; the local dump is kept). `wera db backup` uploads as well. `wera backup list` shows both copies; `wera backup restore --from <path|key|s3://…|YYYY-MM-DD> --to <url>` restores one with `pg_restore --no-owner --no-privileges` after you type the target's database name, and refuses `DATABASE_URL` itself without `--i-know`. The bucket, its 14-day lifecycle rule, the IAM policy and the restore drill: [Deploying](Deploying.md#backups-and-the-restore-drill).
 - An old SQLite install moves in with `uv run wera db import-sqlite <file> [--dry-run]`: read-only on the source, refuses a target that isn't empty, copies the gate threads too, and compares both before reporting success.
 
 ## Looking at the data

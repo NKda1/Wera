@@ -122,6 +122,18 @@ class Settings(BaseSettings):
     # 4 Dec (M16): the web app's public address, for the links in an email (the same `WERA_PUBLIC_URL`
     # the web app reads for its sign-in links).
     wera_public_url: str = "http://localhost:3000"
+    # 15 Dec (M46): the beta's funnel events, sent server-side to PostHog's capture API
+    # (`analytics_events.py`). The project key is PostHog's public project API key (the same one the
+    # web app has as NEXT_PUBLIC_POSTHOG_KEY); unset, nothing is sent. The EU host, so events stay in the EU.
+    posthog_project_key: SecretStr | None = None
+    posthog_host: str = "https://eu.i.posthog.com"
+    # 15 Dec (M48): the nightly dump's copy off the host (`db.backup.upload`), at
+    # s3://<bucket>/<prefix>/YYYY-MM-DD.dump. Unset, the dump stays on the host and the upload is recorded
+    # as skipped. Credentials are boto3's own chain (AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or the EC2
+    # instance's role); never a setting here.
+    wera_backup_bucket: str | None = None
+    wera_backup_prefix: str = "wera"
+    wera_backup_region: str | None = None
 
     @property
     def environment(self) -> str:

@@ -41,7 +41,23 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("path", type=Path, help="the SQLite database, e.g. data/wera.db")
     imp.add_argument("--graph", type=Path, help="its gate threads (default: <path>.graph)")
     imp.add_argument("--dry-run", action="store_true", help="count what would be copied and check the target; write nothing")
-    db_sub.add_parser("backup", help="pg_dump the database to data/backups/ and keep the last 14 days")
+    db_sub.add_parser("backup", help="pg_dump the database to data/backups/ (14 days kept) and copy it to S3 if set")
+    # 15 Dec (M48): the copies, and bringing one back (the restore drill, docs/wiki/Runbooks.md).
+    bk = sub.add_parser("backup", help="the database backups on this host and in S3 (M48)")
+    bk_sub = bk.add_subparsers(dest="backup_cmd", required=True)
+    bk_sub.add_parser("list", help="list the dumps in data/backups/ and in s3://$WERA_BACKUP_BUCKET/$WERA_BACKUP_PREFIX/")
+    bk_res = bk_sub.add_parser("restore", help="pg_restore --no-owner a dump into another database (never the live one)")
+    bk_res.add_argument(
+        "--from",
+        dest="source",
+        required=True,
+        metavar="SOURCE",
+        help="a local .dump path, an S3 key, s3://bucket/key, or a day (YYYY-MM-DD) in the configured bucket",
+    )
+    bk_res.add_argument("--to", dest="target", required=True, metavar="URL", help="the postgresql:// URL to restore into")
+    bk_res.add_argument("--schema", action="append", default=[], help="restore only this schema (repeatable; e.g. public)")
+    bk_res.add_argument("--yes", action="store_true", help="skip typing the database name to confirm")
+    bk_res.add_argument("--i-know", dest="i_know", action="store_true", help="allow a target that is DATABASE_URL itself")
     tel = sub.add_parser("telemetry", help="the Logfire archive in Postgres: telemetry.records (OBS-01)")
     tel_sub = tel.add_subparsers(dest="telemetry_cmd", required=True)
     tel_arc = tel_sub.add_parser("archive", help="copy what Logfire holds since the last archive into Postgres")
@@ -296,6 +312,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "db":
         return _import_sqlite(args.path, args.graph, args.dry_run) if args.db_cmd == "import-sqlite" else _backup()
+    if args.cmd == "backup":
+        return _backup_list() if args.backup_cmd == "list" else _backup_restore(args)
     if args.cmd == "telemetry":
         return _telemetry_archive(args.since) if args.telemetry_cmd == "archive" else _telemetry_status()
     if args.cmd == "analytics":
@@ -1627,7 +1645,7 @@ def _import_sqlite(path: Path, graph: Path | None, dry_run: bool) -> int:
 
 
 def _backup() -> int:
-    from .db.backup import BackupFailed, backup
+    from .db.backup import BackupFailed, backup, upload
 
     try:
         out = backup()
@@ -1635,6 +1653,81 @@ def _backup() -> int:
         print(str(failed), file=sys.stderr)
         return 1
     print(f"Backed up to {out} ({out.stat().st_size:,} bytes).")
+    # 15 Dec (M48): and off the host, as the nightly job does.
+    try:
+        key = upload(out)
+    except BackupFailed as failed:
+        print(str(failed), file=sys.stderr)
+        return 1
+    print(f"Copied to S3 as {key}." if key else "Not copied to S3: WERA_BACKUP_BUCKET isn't set.")
+    return 0
+
+
+def _backup_list() -> int:
+    """15 Dec (M48): `wera backup list`."""
+    from .db.backup import BackupFailed, bucket, listing
+
+    try:
+        copies = listing()
+    except BackupFailed as failed:
+        print(str(failed), file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001 — S3's errors (no credentials, no bucket) are many classes
+        print(f"Couldn't list the bucket: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    if bucket() is None:
+        print("WERA_BACKUP_BUCKET isn't set: listing this host's dumps only.")
+    if not copies:
+        print("No backups.")
+    for copy in copies:
+        print(f"{copy.where:<5}  {copy.made:<25}  {copy.size:>14,}  {copy.name}")
+    return 0
+
+
+def _backup_restore(args: argparse.Namespace) -> int:
+    """15 Dec (M48): `wera backup restore --from … --to …`, behind a loud confirmation."""
+    from sqlalchemy.engine import make_url
+
+    from .db.backup import BackupFailed, fetch, live_urls, restore, same_database
+
+    try:
+        target = make_url(args.target)
+    except Exception:  # noqa: BLE001
+        print("--to isn't a database URL.", file=sys.stderr)
+        return 1
+    live = any(same_database(args.target, url) for url in live_urls())
+    if live and not args.i_know:
+        print(
+            "Refusing: --to is this install's own database (DATABASE_URL). Restore into a scratch database or a "
+            "Supabase branch instead; --i-know overrides this.",
+            file=sys.stderr,
+        )
+        return 1
+    name = target.database or ""
+    print("=" * 72, file=sys.stderr)
+    print(f"  RESTORE {args.source}", file=sys.stderr)
+    print(f"  INTO    {target.render_as_string(hide_password=True)}", file=sys.stderr)
+    if live:
+        print("  THIS IS THE LIVE DATABASE (DATABASE_URL). Its rows may be overwritten or duplicated.", file=sys.stderr)
+    print("  pg_restore adds what the dump holds to that database. Use an empty one.", file=sys.stderr)
+    print("=" * 72, file=sys.stderr)
+    if not args.yes:
+        try:
+            typed = input(f"Type the database name ({name}) to go on: ")
+        except EOFError:
+            typed = ""
+        if typed.strip() != name:
+            print("Not restored.", file=sys.stderr)
+            return 1
+    try:
+        dump = fetch(args.source)
+        warnings = restore(dump, args.target, allow_live=args.i_know, schemas=tuple(args.schema))
+    except BackupFailed as failed:
+        print(str(failed), file=sys.stderr)
+        return 1
+    if warnings:
+        print(warnings[-1500:], file=sys.stderr)
+    print(f"Restored {dump.name} into {name}.")
     return 0
 
 

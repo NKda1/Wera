@@ -157,6 +157,83 @@ class UpgradeProposal(Model):
     model: str
 
 
+# 15 Dec (M49): "Improve with Luna" — one pass over the summary, every bullet and the skills list.
+IMPROVE_MAX_GAPS = 20
+IMPROVE_MAX_SKIP = 40
+
+
+class ImproveTerm(Model):
+    """A keyword the jobs ask for that the CV backs: a quick win (a line shows it, the skills list
+    doesn't) or a skill the list names. `where` is the line or list that shows it."""
+
+    term: str
+    jobs: int
+    where: str
+    status: Literal["quick_win", "listed"]
+
+
+class ImproveGap(Model):
+    """A keyword the jobs ask for that the CV doesn't show anywhere: worked in only when ticked."""
+
+    term: str
+    jobs: int
+
+
+class ImproveKeywords(Model):
+    """`GET /cv/improve/keywords`: what Luna may work into the CV — the backed terms, offered by
+    default — and the gaps, offered as a checklist the person ticks only where they're true."""
+
+    jobs: int  # the scored jobs these come from
+    backed: list[ImproveTerm]
+    gaps: list[ImproveGap]
+
+
+class ImproveIn(Model):
+    """`POST /cv/improve`: the gaps the person ticked as true for them (each must be one the
+    keywords list offers now), and the backed terms they unticked. Nothing is saved."""
+
+    gaps: Annotated[
+        list[str], check(lambda v: len(v) <= IMPROVE_MAX_GAPS, "gaps", f"Tick at most {IMPROVE_MAX_GAPS} skills")
+    ] = []
+    skip: Annotated[list[str], check(lambda v: len(v) <= IMPROVE_MAX_SKIP, "skip", f"Leave out at most {IMPROVE_MAX_SKIP}")] = []
+
+
+class ImproveSummary(Model):
+    before: str
+    after: str
+    keywords: list[str]  # the allowed keywords the line gained
+
+
+class ImproveLine(Model):
+    """One bullet Luna changed, by its id (CV-04: the id stays), with the role or project it's under."""
+
+    id: str
+    role_id: str
+    before: str
+    after: str
+    keywords: list[str]
+
+
+class ImproveSkills(Model):
+    """The skills list tidied: deduplicated, cased and ordered, with any keywords `added`. Every name
+    in `after` is a skill in `before` (the same name up to case, spaces, dots and hyphens) or in `added`."""
+
+    before: list[str]
+    after: list[str]
+    added: list[str]
+
+
+class ImproveProposal(Model):
+    """What Luna changed, line by line; unchanged lines are left out. `unused` are the keywords she
+    was allowed and didn't work in anywhere. Saves nothing: the page stages the accepted lines."""
+
+    summary: Opt[ImproveSummary] = None
+    lines: list[ImproveLine]
+    skills: Opt[ImproveSkills] = None
+    unused: list[str]
+    model: str
+
+
 class CvLine(Model):
     text: str
     where: str

@@ -66,6 +66,8 @@ def isolated(tmp_path, monkeypatch) -> Iterator[None]:
         "ALERTS_IMAP_APP_PASSWORD",
         "ALERTS_IMAP_USER",
         "DEMO_DATABASE_URL",
+        # 15 Dec (M46): no funnel event leaves a test (`analytics_events`); its own tests set a key.
+        "POSTHOG_PROJECT_KEY",
         "LOGFIRE_READ_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -74,6 +76,12 @@ def isolated(tmp_path, monkeypatch) -> Iterator[None]:
     from wera_agent.nodes import prefilter
 
     monkeypatch.setattr(prefilter, "_cached", {"hash": prefilter.HashEmbedder(), "fast": prefilter.HashEmbedder()})
+    # 15 Dec (M41): `http.check` resolves every host before a request (`netguard`), and a test's
+    # hosts are respx mocks with no real address. Every name answers a public one (TEST-NET-3 is
+    # refused, so this is a documentation-safe public address instead); a guard test sets its own.
+    from wera_agent import netguard
+
+    monkeypatch.setattr(netguard, "resolver", lambda _host, _port: ["93.184.215.14"])
     # Every job API starts switched on and unreviewed, whatever config/wera.yaml says (22 Nov): the
     # user's own review dates there would otherwise switch APIs on in tests that mock only the ones
     # they test — Arbeitnow needs no key, so nothing else would stop a real call — and their on/off

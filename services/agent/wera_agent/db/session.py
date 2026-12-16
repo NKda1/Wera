@@ -177,3 +177,7 @@ def reset_caches() -> None:
     engine.cache_clear()
     telemetry_engine.cache_clear()
     _factory.cache_clear()
+    # 15 Dec (M45): the kill switches read through a short cache, from the database just forgotten.
+    from ..services import kill
+
+    kill.forget()

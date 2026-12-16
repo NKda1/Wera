@@ -18,9 +18,10 @@ made structural it is, because that is the only kind a model cannot get wrong: s
 
 import math
 import re
+from collections.abc import Sequence
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, ValidationInfo, field_validator, model_validator
+from pydantic import Field, PrivateAttr, ValidationInfo, field_validator, model_validator
 
 from ..domain.verbatim import appears_in, quoted_in, stems_of, supported
 from ..domain.vocab import aliases_for, in_post, listed_names, master_cv_text, normalise_term, normalise_text, text_has_term
@@ -850,6 +851,197 @@ class UpgradeReply(Model):
             kept.append(UpgradeSkillOut(name=name, group=group or None))
         self.skills = kept[:UPGRADE_MAX_SKILLS]
         return self
+
+
+# 15 Dec (M49): Luna's pass over the whole CV for "Improve with Luna" (`cv.improve`): the summary,
+# every experience and project bullet and the skills list, made shorter and stronger, with the
+# keywords the person's jobs ask for that the CV backs (or that the person ticked as true). Each line
+# is held in code to *its own original*: a rewrite may reword and cut, never add a number, a name or
+# a skill the line didn't have, except an allowed keyword. Unlike `UpgradeReply`, a line that breaks
+# a rule is dropped (the original stays), never asked again: one bad line out of thirty is no reason
+# to pay for the whole CV twice. What was dropped, and why, is kept on the reply (`dropped`).
+IMPROVE_AIM_WORDS = 25
+IMPROVE_MAX_ADDED_SKILLS = 10
+IMPROVE_SKILL_LIMIT = 60
+
+
+class ImproveLineOut(Model):
+    id: str
+    text: str
+    keywords: list[str] = []
+
+
+class ImproveSummaryOut(Model):
+    text: str
+    keywords: list[str] = []
+
+
+def skill_key(name: str) -> str:
+    """Two names are one skill when they differ only in case, spaces, dots, hyphens or underscores
+    ("Next.js", "nextjs", "Next JS"). The web's `improveSkillKey` is the same rule."""
+    return re.sub(r"[\s._\-]+", "", normalise_text(name).casefold())
+
+
+def _with_plurals(text: str) -> str:
+    """`text` and each of its words with and without a plural "s", so a rewrite that says "API" for
+    the line's "APIs" (or the other way) isn't read as naming something new."""
+    words = _tokens(text)
+    return " ".join([text, *(w[:-1] for w in words if len(w) > 2 and w.endswith("s")), *(f"{w}s" for w in words)])
+
+
+def improved_line(
+    after: str,
+    before: str,
+    *,
+    header: str = "",
+    allowed: list[str],
+    vocabulary: list[str],
+    gaps: Sequence[str] = (),
+    bullet: bool = True,
+) -> tuple[str | None, list[str], str | None]:
+    """One rewrite held to its original: `(text, keywords gained, None)` when it is kept,
+    `(None, [], None)` when it says the same as the original, and `(None, [], reason)` when it is
+    dropped. `header` is the role's title and organisation, which a line may name. `gaps` are the
+    gaps the person didn't tick: one the original doesn't have drops the line however it's written."""
+    from ..domain.writing import BULLET_WORDS, cliches_in, weak_opening
+
+    text = _clean_line(after)
+    if not text:
+        return None, [], "empty"
+    # Repairs, not reasons to drop: the original's full stop (or none), whichever the CV uses.
+    ends = before.rstrip().endswith(".")
+    if ends and not text.endswith((".", "!", "?")):
+        text += "."
+    elif not ends and text.endswith(".") and not text.endswith(".."):
+        text = text[:-1].rstrip()
+    if normalise_text(text) == normalise_text(before):
+        return None, [], None
+    gained = [k for k in allowed if text_has_term(text, k) and not text_has_term(before, k)]
+    if unticked := [g for g in gaps if text_has_term(text, g) and not text_has_term(before, g)]:
+        return None, [], f"names {', '.join(unticked)}, which wasn't ticked"
+    rest = text
+    for k in sorted(allowed, key=len, reverse=True):
+        rest = _without(rest, k)
+    if figures := new_figures(rest, before):
+        return None, [], f"adds {', '.join(figures)}"
+    if names := new_names(rest, _with_plurals(" ".join([before, header]))):
+        return None, [], f"names {', '.join(names)}"
+    if skills := _skills_named(text, _with_plurals(before), allowed, vocabulary):
+        return None, [], f"names {', '.join(skills)}"
+    n, was = len(text.split()), len(before.split())
+    # Never longer than the original, but for the keywords it gained (and a word to put each in).
+    room = sum(len(k.split()) + 1 for k in gained)
+    if n > was + room:
+        return None, [], f"is {n} words, longer than the original's {was}"
+    if bullet and n > BULLET_WORDS[1] and n > was:
+        return None, [], f"is {n} words"
+    if bullet and (weak := weak_opening(text)) and weak_opening(before) != weak:
+        return None, [], f'uses "{weak}"'
+    if new_cliches := [c for c in cliches_in(text) if c not in cliches_in(before)]:
+        return None, [], f"uses {', '.join(new_cliches)}"
+    return text, gained, None
+
+
+class ImproveReply(Model):
+    """The summary, the bullets that changed (by id) and the skills list, tidied.
+
+    Validation context: `cv` (the master CV), `allowed` (the keywords that may be worked in: the
+    backed ones the person kept and the gaps they ticked), `gaps` (every gap offered; the unticked
+    ones may not appear in any case or spelling) and `vocabulary` (every skill term WERA knows, so a
+    line can't name one its original doesn't). Each line goes through
+    `improved_line`; a line with an id the CV doesn't have, or one already seen, is dropped too.
+    `keywords` on each kept line are code's: the allowed terms it has that its original didn't.
+
+    Skills: each name must be one the list has (`skill_key`) or an allowed keyword the list doesn't
+    name in any spelling; anything else is dropped. Skills the reply left out go back on at the end,
+    except a second spelling of one kept — that is the deduplication."""
+
+    summary: Opt[ImproveSummaryOut] = None
+    lines: list[ImproveLineOut] = []
+    skills: Opt[list[str]] = None
+    # What code dropped, by id ("skills:<name>" for a skill), with why — for the log, never the page
+    # (private, so it is no part of the schema the model is sent).
+    _dropped: dict[str, str] = PrivateAttr(default_factory=dict)
+
+    @property
+    def dropped(self) -> dict[str, str]:
+        return self._dropped
+
+    @model_validator(mode="after")
+    def _held_to_each_line(self, info: ValidationInfo) -> "ImproveReply":
+        ctx = info.context or {}
+        cv = ctx.get("cv")
+        if cv is None:
+            return self
+        allowed = [str(t) for t in ctx.get("allowed") or [] if str(t).strip()]
+        vocabulary = [str(t) for t in ctx.get("vocabulary") or [] if str(t).strip()]
+        keys = {normalise_term(t) for t in allowed}
+        gaps = [str(t) for t in ctx.get("gaps") or [] if str(t).strip() and normalise_term(str(t)) not in keys]
+        dropped: dict[str, str] = {}
+
+        if self.summary is not None:
+            if cv.summary is None:
+                dropped["summary"] = "the CV has no summary"
+                self.summary = None
+            else:
+                text, gained, why = improved_line(
+                    self.summary.text, cv.summary.text, allowed=allowed, vocabulary=vocabulary, gaps=gaps, bullet=False
+                )
+                if why:
+                    dropped[cv.summary.id] = why
+                self.summary = ImproveSummaryOut(text=text, keywords=gained) if text else None
+
+        owners = {b.id: (b.text, f"{r.title} {r.org}") for r in [*cv.experience, *cv.projects] for b in r.bullets}
+        kept: list[ImproveLineOut] = []
+        for line in self.lines:
+            key = line.id.strip()
+            if key not in owners or any(k.id == key for k in kept):
+                dropped[key or "?"] = "not a bullet on the CV" if key not in owners else "said twice"
+                continue
+            before, header = owners[key]
+            text, gained, why = improved_line(line.text, before, header=header, allowed=allowed, vocabulary=vocabulary, gaps=gaps)
+            if why:
+                dropped[key] = why
+            if text:
+                kept.append(ImproveLineOut(id=key, text=text, keywords=gained))
+        self.lines = kept
+
+        if self.skills is not None:
+            self.skills = self._tidied(cv, self.skills, allowed, dropped)
+        self._dropped = dropped
+        return self
+
+    @staticmethod
+    def _tidied(cv: Any, names: list[str], allowed: list[str], dropped: dict[str, str]) -> list[str]:
+        own: dict[str, str] = {}
+        for s in cv.skills:
+            own.setdefault(skill_key(s.name), s.name)
+        allowed_by = {normalise_term(k): k for k in allowed}
+        out: list[str] = []
+        placed: set[str] = set()
+        added = 0
+        for raw in names:
+            name = " ".join(str(raw).split()).strip(" .,;")
+            key = skill_key(name)
+            if not name or key in placed:
+                continue
+            if key in own:
+                out.append(name if len(name) <= IMPROVE_SKILL_LIMIT else own[key])
+                placed.add(key)
+                continue
+            term = allowed_by.get(normalise_term(name))
+            if term is None or _on_cv(term, cv) or added >= IMPROVE_MAX_ADDED_SKILLS:
+                dropped[f"skills:{name}"] = "not on the list and not an allowed keyword" if term is None else "listed already"
+                continue
+            out.append(term)
+            placed.add(skill_key(term))
+            added += 1
+        # Nothing comes off the list but a second spelling of a skill kept.
+        for s in cv.skills:
+            if (key := skill_key(s.name)) not in placed:
+                out.append(s.name)
+                placed.add(key)
+        return out
 
 
 # 4 Dec (M9): Luna's read of the CV-strength numbers (`cv.review`), shown at the top of the master CV.

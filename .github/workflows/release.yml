@@ -1,0 +1,70 @@
+# 15 Dec (M48): a `v*` tag builds the one WERA image and pushes it to GHCR, as ghcr.io/<owner>/wera:<tag>
+# (and :latest). Deploying it is a manual step on the AWS host: `scripts/deploy.sh <env-file> <tag>`
+# (docs/wiki/Deploying.md). Nothing here holds AWS credentials or reaches the host.
+#
+# Build args, from repository VARIABLES (Settings → Secrets and variables → Actions → Variables), not
+# secrets: next build inlines them into the browser bundle, so they are public by design.
+#   NEXT_PUBLIC_SUPABASE_URL              the Supabase project URL
+#   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY  its publishable key (never the service-role key)
+#   NEXT_PUBLIC_TURNSTILE_SITE_KEY        Cloudflare Turnstile's site key (optional)
+#   NEXT_PUBLIC_POSTHOG_KEY               PostHog's project key (optional)
+#   NEXT_PUBLIC_POSTHOG_HOST              PostHog's host (optional; empty means the EU host)
+# A staging image is a separate tag built with the staging project's variables: use an environment
+# (`staging`) with its own variables, or build it on the host with WERA_BUILD=1.
+#
+# The only token is the workflow's own GITHUB_TOKEN, allowed to write packages for this run.
+name: Release image
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Build and push to GHCR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image name (GHCR wants it lowercase)
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/wera" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=ref,event=tag
+            type=raw,value=latest
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            NEXT_PUBLIC_SUPABASE_URL=${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+            NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+            NEXT_PUBLIC_TURNSTILE_SITE_KEY=${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
+            NEXT_PUBLIC_POSTHOG_KEY=${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
+            NEXT_PUBLIC_POSTHOG_HOST=${{ vars.NEXT_PUBLIC_POSTHOG_HOST }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

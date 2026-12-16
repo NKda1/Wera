@@ -884,7 +884,8 @@ export function JobsScreen({
 }
 
 function Count({ children }: { children: React.ReactNode }) {
-  return <span className="font-normal tabular-nums opacity-70">{children}</span>;
+  // 15 Dec (M46): no opacity: at 70% the count failed contrast on the tabs (axe).
+  return <span className="font-normal tabular-nums">{children}</span>;
 }
 
 // Twelve cards first, then twelve more as the end of the list comes into view: a long shortlist

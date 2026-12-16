@@ -2,6 +2,8 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 import { localPath, publicUrl, supabaseConfig } from "@/lib/server/env";
+import { clientIp } from "@/lib/server/ratelimit";
+import { TURNSTILE_FIELD, verifyTurnstile } from "@/lib/server/turnstile";
 
 // Password sign-in and account creation (30 Nov). The sign-in form posts here, and so does the test
 // script (`scripts/sign-in.mjs`): the same route, the same cookies. The session cookies are written onto
@@ -45,6 +47,8 @@ export async function POST(request: NextRequest) {
       { status: 303 },
     );
   if (!EMAIL.test(email) || password.length < 8) return back("invalid");
+  // 15 Dec (M42): the bot check, on creating an account only (Turnstile; allowed when it isn't set up).
+  if (intent === "create" && !(await verifyTurnstile(String(form.get(TURNSTILE_FIELD) ?? ""), clientIp(request)))) return back("bot");
 
   const response = NextResponse.redirect(new URL(next, publicUrl()), { status: 303 });
   const { url, key } = supabaseConfig();

@@ -576,7 +576,11 @@ def weekly_limit(session: Session, saved: dict[str, Any]) -> float:
         from ..services.accounts import is_admin
 
         if not is_admin(session):
-            limit = min(limit, wera().weekly_budget_usd)
+            # 15 Dec (M42): or what an admin set for this account on /admin (`services.admin.set_budget`).
+            # 15 Dec (M47): both read through the account's plan (`services.plans`): an admin's figure, else the plan's.
+            from ..services.plans import plan_limits
+
+            limit = min(limit, plan_limits(session, saved=saved).weekly_budget_usd)
     return limit
 
 

@@ -335,6 +335,7 @@ def _run(
         rank = prefilter.lead_ranker(cv, profile.titles if profile else [], demo_mode=get_settings().wera_demo_mode)
         planning["ranker"] += _ms_since(step)
         credits_week = store.credits_this_week()
+        week_cap = store.firecrawl_week_cap()  # 15 Dec (M47): the plan's
     if not planned:
         out.errors.append(("NO_QUERIES", "Add a target title to your search profile to search."))
         return
@@ -361,7 +362,7 @@ def _run(
         f"queue and the rest {_secs(planning['other'])}",
     )
     meter = Guard(client, "serper")
-    _allowance(run_ids, bar, meter, credits_week)
+    _allowance(run_ids, bar, meter, credits_week, week_cap)
     serper = Serper(max_queries=caps.max_serper_queries, guard=meter)
     queue.retire_others()
     boards = sites()
@@ -1313,6 +1314,9 @@ def _why_short(serper: Serper, pending: list[int], spend: SearchOutcome) -> str:
         return "today's Google searches are spent — the rest of the day is kept for lookups"
     if serper.stopped == "account_share":
         return "your share of today's Google searches is used — the rest is kept for scheduled searches and lookups"
+    if serper.stopped == "plan_month":
+        # 15 Dec (M47): the plan's month, not handed to Firecrawl (`searcher`): the job APIs and the corpus still searched.
+        return "your plan's Google searches for this month are used — the job APIs and saved postings were still searched"
     if serper.stopped:
         return "Serper refused the key"
     if spend.capped:
@@ -1406,13 +1410,13 @@ def _rotation_note(turned: "rotation.Rotated") -> str:
     return f" · {', '.join(said)}" if said else ""
 
 
-def _allowance(run_ids: dict[str, str], bar: Bar, meter: Guard, credits_week: int) -> None:
+def _allowance(run_ids: dict[str, str], bar: Bar, meter: Guard, credits_week: int, week: int | None = None) -> None:
     """H4 (21 Nov): what is left of the providers' allowances as the search starts, as a line in
     its log — the Serper day every run and person shares (`guard.daily`, the share a search may
     use, and since 23 Nov the lookups' reserve past it), and the week's Firecrawl credits
     (`max_credits_per_week`). Said before anything is spent, so a short search can be read against
     what it had."""
-    week = wera().max_credits_per_week
+    week = wera().max_credits_per_week if week is None else week  # 15 Dec (M47): the plan's, when given
     parts = [f"Firecrawl credits left this week: {max(week - credits_week, 0)} of {week}"]
     if (left_of := meter.left_today()) is not None:
         google = f"Google searches left today: {left_of[0]} of {left_of[1]}"

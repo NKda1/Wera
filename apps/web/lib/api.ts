@@ -17,6 +17,7 @@ import type {
   CvReview,
   CvStrength,
   Estimate,
+  FeedbackSaved,
   FormatCheck,
   IntakeChannel,
   IntakeRun,
@@ -39,9 +40,12 @@ import type {
   UpskillsAiSummaryState,
   UpskillsLine,
   UpgradeProposal,
+  ImproveKeywords,
+  ImproveProposal,
   UpskillsVersion,
   WritingReport,
 } from "./types";
+import type { ImproveIn } from "./cvImprove";
 import type { UpgradeIn } from "./cvUpgrade";
 
 /** 4 Dec (M7): `POST /upskills/summary/line`'s body (the agent's `UpskillsLineIn`; request bodies
@@ -245,6 +249,11 @@ export const api = {
   /** 7 Dec (M26): "Upgrade your CV" — Luna's bullets and skills from the person's paragraph, for one
    *  role or project. A paid call that saves nothing: the page stages it and "Update CV" saves. */
   upgradeCv: (body: UpgradeIn) => call<UpgradeProposal>("/api/cv/upgrade", { method: "POST", body }),
+  /** 15 Dec (M49): "Improve with Luna", step one — the keywords the CV backs and the gaps. No model call. */
+  getImproveKeywords: () => call<ImproveKeywords>("/api/cv/improve/keywords"),
+  /** 15 Dec (M49): Luna's rewrite of the summary, every line and the skills list. A paid call that
+   *  saves nothing: the page stages the lines the person accepts and "Update CV" saves. */
+  improveCv: (body: ImproveIn) => call<ImproveProposal>("/api/cv/improve", { method: "POST", body }),
   /** CV text pasted in rather than uploaded — the way out when a PDF is a scan. */
   parseCv: (text: string) => call<CvProposal>("/api/cv/parse", { method: "POST", body: { text } }),
   /** 6 Dec: the master cover letter, or null when none is saved (it's optional). */
@@ -273,4 +282,7 @@ export const api = {
     call<SettingsResponse>("/api/settings", { method: "PUT", body: patch }),
   testProvider: (provider: "llm" | "firecrawl" | "inbox") =>
     call<{ ok: boolean; code?: string; message: string }>(`/api/settings/test/${provider}`, { method: "POST", body: {} }),
+  /** 15 Dec (M46): the Feedback button. A message (≤ 2000 characters), a 1–5 rating if given, and the page's path. */
+  sendFeedback: (body: { message: string; rating?: number; page?: string }) =>
+    call<FeedbackSaved>("/api/feedback", { method: "POST", body }),
 };

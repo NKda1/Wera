@@ -177,25 +177,73 @@ def _client() -> Any:
         return FirecrawlClient(api_key=key)
 
 
+# 15 Dec (M45): what a Firecrawl span names as its endpoint (the SDK's requests aren't traced on their own).
+SEARCH_ENDPOINT = "https://api.firecrawl.dev/v2/search"
+SCRAPE_ENDPOINT = "https://api.firecrawl.dev/v2/scrape"
+
+
 def _retrying(call: Any, what: str, errors: list[str]) -> Any | None:
     """SRCH-07: retry a rate limit or a server error, up to three tries, then give up on this
-    one piece of work rather than the whole run."""
-    for attempt in range(MAX_TRIES):
-        try:
-            return call()
-        except Exception as exc:  # noqa: BLE001 — the SDK raises its own hierarchy
-            name = type(exc).__name__
-            retryable = "RateLimit" in name or "InternalServer" in name or "Timeout" in name
-            if not retryable or attempt == MAX_TRIES - 1:
-                # The class name alone hid a rejected request behind a bare "ValidationError"
-                # for a whole channel. The message says what was wrong with it; it is redacted
-                # and truncated because it echoes the request back.
-                detail = redact(" ".join(str(exc).split()))[:200] or name
-                logfire.warn("Firecrawl {what} failed: {error}", what=what, error=detail)
-                errors.append(f"{what}: {detail}")
-                return None
-            time.sleep(BACKOFF_SECONDS[min(attempt, len(BACKOFF_SECONDS) - 1)])
+    one piece of work rather than the whole run.
+
+    15 Dec (M45): one span for the call, its retries included (`provider_telemetry.observed`: the endpoint,
+    the last status, latency, the platform meter's breaker and quota, the account hash), and refused at once
+    when an admin has switched Firecrawl off (`providers_off`)."""
+    from .provider_telemetry import observed
+
+    if _switched_off():
+        errors.append(f"{what}: Firecrawl is switched off by an admin")
+        return None
+    guard = _platform_guard()
+    endpoint = SEARCH_ENDPOINT if what.startswith(("search", "site discovery")) else SCRAPE_ENDPOINT
+    with observed("firecrawl", endpoint, guard=guard, span_name="provider firecrawl", what=what.split(" ", 1)[0]) as seen:
+        for attempt in range(MAX_TRIES):
+            try:
+                found = call()
+            except Exception as exc:  # noqa: BLE001 — the SDK raises its own hierarchy
+                name = type(exc).__name__
+                seen.sent(_status_of(exc))
+                retryable = "RateLimit" in name or "InternalServer" in name or "Timeout" in name
+                if not retryable or attempt == MAX_TRIES - 1:
+                    # The class name alone hid a rejected request behind a bare "ValidationError"
+                    # for a whole channel. The message says what was wrong with it; it is redacted
+                    # and truncated because it echoes the request back.
+                    detail = redact(" ".join(str(exc).split()))[:200] or name
+                    logfire.warn("Firecrawl {what} failed: {error}", what=what, error=detail)
+                    errors.append(f"{what}: {detail}")
+                    return None
+                time.sleep(BACKOFF_SECONDS[min(attempt, len(BACKOFF_SECONDS) - 1)])
+                continue
+            seen.sent(200)
+            return found
     return None
+
+
+def _status_of(exc: BaseException) -> int | str:
+    """15 Dec (M45): an SDK error as a span's status: its HTTP status when it carries one, 429 for a rate
+    limit, else the error's name."""
+    for holder in (exc, getattr(exc, "response", None)):
+        status = getattr(holder, "status_code", None)
+        if isinstance(status, int):
+            return status
+    return 429 if "RateLimit" in type(exc).__name__ else type(exc).__name__
+
+
+def _platform_guard() -> Any | None:
+    """15 Dec (M45): Firecrawl's platform guard, for a span's breaker and quota; None without Redis."""
+    from .provider_guard import Guard
+    from .targets import connect
+
+    try:
+        return Guard(connect(), "firecrawl")
+    except Exception:  # noqa: BLE001 — no Redis: the span goes without the meter's figures
+        return None
+
+
+def _switched_off() -> bool:
+    from ..services import kill
+
+    return kill.provider_off("firecrawl")
 
 
 def scrape_card(

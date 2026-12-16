@@ -94,8 +94,16 @@ return 0
 """
 
 TAKEN, REFUSED_DAILY, REFUSED_ACCOUNT = 0, 1, 2
+# 15 Dec (M45): a provider an admin switched off (`services.kill`): open this long, for this reason.
+OFF_SECONDS = 3600
+OFF_HOW = "switched off by an admin"
 # How a refusal reads in a run's summary (`refusal_text`), by the reason the script recorded.
-REFUSAL_WORDS = {"daily": "today's daily budget is spent", "account": "your share of the day is used"}
+REFUSAL_WORDS = {
+    "daily": "today's daily budget is spent",
+    "account": "your share of the day is used",
+    # 15 Dec (M47): the account's plan's month (`month_caps`).
+    "month": "your plan's searches for this month are used",
+}
 
 # 31 Nov: a scheduled search may use the whole of its share of the day; an interactive one stops short
 # of `scheduled_reserve` of it, so a person clicking through can't take the scheduled runs' part.
@@ -114,6 +122,37 @@ def scheduled_run() -> Iterator[None]:
 
 def is_scheduled() -> bool:
     return _scheduled.get()
+
+
+# 15 Dec (M47): the account's plan's month, per provider (only Serper so far): how many calls the account in
+# context may make in a calendar month (UTC). Set around a run by `services.plans.provider_caps`; unset
+# (self-hosted, the local account, a pooled run) there is no monthly cap.
+_month_caps: contextvars.ContextVar[dict[str, int] | None] = contextvars.ContextVar("wera_month_caps", default=None)
+# A month's count outlives its month by a few days, like a day's.
+MONTH_TTL_SECONDS = 35 * 24 * 60 * 60
+# The month's check and count, in one command. KEYS: the account's month meter, the refusals of the day.
+# ARGV: n, the cap, the refusal's field, the month meter's expiry, the refusals' expiry. 0 taken, 1 refused.
+MONTH_TAKE = """
+local n = tonumber(ARGV[1])
+if tonumber(redis.call('GET', KEYS[1]) or '0') + n > tonumber(ARGV[2]) then
+  redis.call('HINCRBY', KEYS[2], ARGV[3], 1)
+  redis.call('EXPIRE', KEYS[2], tonumber(ARGV[5]))
+  return 1
+end
+redis.call('INCRBY', KEYS[1], n)
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+return 0
+"""
+
+
+@contextlib.contextmanager
+def month_caps(caps: dict[str, int]) -> Iterator[None]:
+    """The work inside counts the account's calls to each named provider against a month's cap."""
+    token = _month_caps.set(dict(caps) or None)
+    try:
+        yield
+    finally:
+        _month_caps.reset(token)
 
 
 # A day's count is kept a little past its day, so yesterday's can still be read in the morning.
@@ -325,7 +364,11 @@ class Guard:
         9 Dec (M35): a miss is three Redis commands, not six — the answer and the lock in one step
         (`CONSULT`), the meter's (`take`, inside `fetch`), and the answer kept with the lock let go in
         one more (`KEEP`); a hit is one. With `breaker`, an open breaker is checked in the first step
-        too and answers (None, "breaker open Ns") — `feeds.call`'s check, without a command of its own."""
+        too and answers (None, "breaker open Ns") — `feeds.call`'s check, without a command of its own.
+        15 Dec (M45): and a provider an admin switched off (`off`) answers (None, "switched off by an admin")
+        before anything, a shared answer included."""
+        if breaker and self.off():
+            return None, OFF_HOW
         state, held = self._consult(key, breaker=breaker)
         if state == "open":
             return None, f"breaker open {held}s"
@@ -425,12 +468,24 @@ class Guard:
 
     # -- the breaker ----------------------------------------------------------------------------
 
+    def off(self) -> bool:
+        """15 Dec (M45): whether an admin switched this provider off (`providers_off`, `services.kill`). It
+        reads as a breaker that stays open (`open_for`), and `take` refuses it, with or without Redis."""
+        from ..services import kill
+
+        return kill.provider_off(self.provider)
+
     def open_for(self) -> int:
-        """Seconds until the breaker closes; 0 when it's closed."""
+        """Seconds until the breaker closes; 0 when it's closed. A provider switched off reads as open for
+        `OFF_SECONDS` (15 Dec, M45)."""
+        if self.off():
+            return OFF_SECONDS
         ttl = self._call("ttl", f"{METER}breaker:{self.provider}", default=-2)
         return max(int(ttl), 0) if isinstance(ttl, int) else 0
 
     def why_open(self) -> str | None:
+        if self.off():
+            return OFF_HOW
         return self._call("get", f"{METER}breaker:{self.provider}")
 
     def trip(self, why: str, seconds: int | None = None) -> None:
@@ -438,6 +493,8 @@ class Guard:
         self._call("set", f"{METER}breaker:{self.provider}", why, ex=seconds)
         self._call("delete", f"{METER}fails:{self.provider}")
         logfire.warn("{provider} breaker open for {seconds}s: {why}", provider=self.provider, seconds=seconds, why=why)
+        # 15 Dec (M45): the opening counted on the day's rollup (`breaker_trips`).
+        self._rollup(breaker_trips=1)
 
     def failed(self, why: str) -> bool:
         """One more failure inside the window. True when it opened the breaker."""
@@ -470,14 +527,21 @@ class Guard:
         active = self._active_set()
         self._call("sadd", active, self._owner())
         self._call("expire", active, METER_TTL_SECONDS)
+        if self._month_cap() is not None:  # 15 Dec (M47): and against the plan's month
+            self._call("incrby", self._month_meter(), n)
+            self._call("expire", self._month_meter(), MONTH_TTL_SECONDS)
         self._rollup(calls=n)
 
     def take(self, n: int = 1, *, lookups: bool = False) -> str:
         """Check the day and the account's share, and count `n` calls if both allow, in one atomic step
-        (31 Nov). Returns "ok", "daily_budget" or "account_share" — the refusal's reason, for a
+        (31 Nov). Returns "ok", "daily_budget", "account_share" or (M47) "plan_month" — the refusal's reason, for a
         summary. A lookup may use the whole of `daily`, and is not split between accounts. Without
         Redis, or on a Redis that can't run the script, the call goes ahead: the guard never stops
-        a search by failing."""
+        a search by failing. 15 Dec (M45): a provider an admin switched off is refused first ("provider_off"),
+        Redis or not."""
+        if self.off():
+            self._rollup(refusals=1)
+            return "provider_off"
         if self.redis is None:
             return "ok"
         daily = self.daily
@@ -485,6 +549,10 @@ class Guard:
         ceiling = -1 if daily is None else (daily if lookups else self._search_ceiling())
         # A pooled guard's calls are everyone's (9 Dec, M35): the day's ceiling bounds them, no account's share.
         account_ceiling = -1 if daily is None or lookups or self.pooled else ceiling
+        # 15 Dec (M47): the account's plan's month first ("plan_month"); refused there, the day isn't asked.
+        month = self._month_cap()
+        if month is not None and not self._take_month(n, month):
+            return "plan_month"
         try:
             script = _script(self.redis, TAKE)
             verdict = int(
@@ -503,6 +571,8 @@ class Guard:
         if verdict == TAKEN:
             self._rollup(calls=n)
             return "ok"
+        if month is not None:  # refused for the day: never sent, so not the month's either
+            self._call("decrby", self._month_meter(), n)
         if verdict == REFUSED_DAILY:
             self._rollup(refusals=1)
             logfire.warn(
@@ -519,7 +589,52 @@ class Guard:
             return
         self._call("decrby", f"{METER}used:{self.provider}:{self.today()}", n)
         self._call("decrby", self._account_meter(self.account), n)
+        if self._month_cap() is not None:
+            self._call("decrby", self._month_meter(), n)
         self._rollup(calls=-n)
+
+    # -- the plan's month (15 Dec, M47) ---------------------------------------------------------
+
+    def _month_cap(self) -> int | None:
+        """The account's monthly cap for this provider (`month_caps`), or None: no plan cap set, or a pooled
+        or platform guard, whose calls are no account's."""
+        from ..tenancy import PLATFORM
+
+        caps = _month_caps.get()
+        if not caps or self.pooled or self._owner() == PLATFORM:
+            return None
+        return caps.get(self.provider)
+
+    def _month_meter(self, account: str | None = None) -> str:
+        return f"{METER}month:{self.provider}:{self.today()[:7]}:{account or self._owner()}"
+
+    def _take_month(self, n: int, cap: int) -> bool:
+        """Check the month and count `n` against it, in one step. False, recorded as a "month" refusal, when it
+        would pass the cap. A Redis that can't run the check lets the call go, as `take` does."""
+        try:
+            refused = int(
+                _script(self.redis, MONTH_TAKE)(
+                    keys=[self._month_meter(), f"{METER}refused:{self.today()}"],
+                    args=[n, cap, f"{self.provider}|{self._owner()}|month", MONTH_TTL_SECONDS, METER_TTL_SECONDS],
+                )
+            )
+        except Exception:  # noqa: BLE001 — a Redis that can't run the check never stops a search
+            return True
+        if refused:
+            self._rollup(refusals=1)
+            logfire.warn(
+                "{provider}: the plan's {cap} a month are used by {owner}", provider=self.provider, cap=cap, owner=self._owner()
+            )
+            return False
+        return True
+
+    def used_this_month(self, account: str | None = None) -> int:
+        """The account's calls this calendar month (UTC), counted while a plan's cap applied."""
+        raw = self._call("get", self._month_meter(account))
+        try:
+            return int(raw or 0)
+        except ValueError:
+            return 0
 
     def refusals_today(self, account: str | None = None) -> dict[str, int]:
         """This account's refusals today, by provider and reason: `{"serper|daily": 3}`. A run reads
@@ -533,12 +648,13 @@ class Guard:
                 out[f"{provider}|{reason}"] = int(count)
         return out
 
-    def _rollup(self, *, calls: int = 0, refusals: int = 0) -> None:
+    def _rollup(self, **figures: int) -> None:
         """Written at each count (31 Nov, Phase 6): this account's row for the day, in `provider_calls_daily`.
-        A failure to write it is never a failed call."""
+        A failure to write it is never a failed call. 15 Dec (M45): any of `provider_rollups.record`'s
+        figures (`breaker_trips` from `trip`)."""
         from ..services import provider_rollups
 
-        provider_rollups.record(self.provider, self._owner(), self.today(), calls=calls, refusals=refusals)
+        provider_rollups.record(self.provider, self._owner(), self.today(), **figures)
 
     def _owner(self) -> str:
         from ..tenancy import current_user

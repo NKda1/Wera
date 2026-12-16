@@ -248,7 +248,8 @@ export function TrackerBoard({ apps: served }: { apps: ApplicationListItem[] }) 
                     {d.app.job.company} · {formatDate(d.at, { weekday: "short", day: "numeric", month: "short" })}
                     {d.kind === "interview" ? `, ${formatTime(d.at)}` : ""}
                   </span>
-                  <span className="opacity-75">{relDay(d.days)}</span>
+                  {/* 15 Dec (M46): full colour; at 75% opacity it failed contrast on the amber chip (axe). */}
+                  <span>{relDay(d.days)}</span>
                 </button>
               </li>
             ))}
@@ -294,7 +295,7 @@ export function TrackerBoard({ apps: served }: { apps: ApplicationListItem[] }) 
           </div>
 
           <details className={cn("group mt-3 rounded-card bg-mint-100/60", zoneTone("closed"))} {...zoneProps("closed")}>
-            <summary aria-label={`Closed, ${closed.length}`} className="flex min-h-11 cursor-pointer list-none items-center justify-between px-4 text-[14px] font-bold">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-4 text-[14px] font-bold">
               <span id="col-closed">
                 Closed <span className="font-normal text-ink-2">· rejected and withdrawn</span>
               </span>

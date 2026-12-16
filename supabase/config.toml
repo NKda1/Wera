@@ -43,6 +43,11 @@ content_path = "./supabase/templates/invite.html"
 
 # Resend as Supabase's custom SMTP. Uncomment, and set the sender to an address on the verified mail
 # subdomain. The password is the Resend API key, read from the environment, never written here.
+# 15 Dec (M48): this block is for the LOCAL stack (`supabase start`) and for `supabase config push`.
+# The hosted Wera Flow project is set in its dashboard (supabase/templates/README.md, "SMTP"); don't
+# `config push` this file at it without reading the diff, since a push replaces the dashboard's values.
+# Uncomment all eight lines together, export RESEND_API_KEY in the shell that runs `supabase start`, and
+# use an `admin_email` on the domain Resend shows as Verified (a sender on any other domain is refused).
 # [auth.email.smtp]
 # enabled = true
 # host = "smtp.resend.com"

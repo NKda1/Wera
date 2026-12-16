@@ -8,6 +8,7 @@ import { currentAccount } from "@/lib/server/account";
 import { hostedMode } from "@/lib/server/env";
 import { ButtonLink } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
+import { LegalLinks } from "@/lib/ui/LegalLinks";
 import { Logo } from "@/lib/ui/Logo";
 
 export const metadata: Metadata = { title: { absolute: "WERA · Find the roles your CV fits" } };
@@ -98,6 +99,11 @@ export default async function Landing() {
           <ButtonLink href="/login?mode=create">Create account</ButtonLink>
         </section>
       </main>
+
+      {/* 15 Dec (M43). */}
+      <footer className="mx-auto max-w-5xl border-t border-line px-4 py-6 sm:px-10">
+        <LegalLinks />
+      </footer>
     </div>
   );
 }

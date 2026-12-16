@@ -1,9 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import Script from "next/script";
 
 import { currentAccount } from "@/lib/server/account";
 import { localPath } from "@/lib/server/env";
+import { turnstileSiteKey } from "@/lib/server/turnstile";
+import { LegalLinks } from "@/lib/ui/LegalLinks";
 
 import { LoginForm, ResendForm } from "./LoginForm";
 
@@ -30,6 +34,8 @@ const MESSAGES: Record<string, string> = {
   "invalid-email": "Enter a valid email address.",
   "sent-link": "If an account exists for that email, a sign-in link is on its way. It works once.",
   magic: "Couldn't send the sign-in link. Try again in a few minutes.",
+  // 15 Dec (M42): the Turnstile check didn't pass (or wasn't done).
+  bot: "We couldn't confirm you're not a bot. Wait for the check above the button, then try again.",
 };
 
 export default async function LoginPage({
@@ -44,6 +50,10 @@ export default async function LoginPage({
   const creating = mode === "create";
   const resetting = mode === "reset";
   const linking = mode === "link";
+  // 15 Dec (M42): the bot check goes on creating an account and on asking for a sign-in link.
+  const checked = creating || linking;
+  const siteKey = turnstileSiteKey();
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   const heading = creating ? "Create your WERA account" : resetting ? "Reset your password" : linking ? "Email me a sign-in link" : "Sign in to WERA";
   return (
     <main className="mx-auto flex max-w-sm flex-col gap-6 px-4 py-16">
@@ -58,7 +68,13 @@ export default async function LoginPage({
         </p>
       ) : null}
       {error === "unconfirmed" || error === "confirm" ? <ResendForm /> : null}
-      <LoginForm next={safeNext} mode={creating ? "create" : resetting ? "reset" : linking ? "link" : "signin"} />
+      <LoginForm
+        next={safeNext}
+        mode={creating ? "create" : resetting ? "reset" : linking ? "link" : "signin"}
+        turnstileSiteKey={checked ? siteKey : null}
+      />
+      {/* 15 Dec (M42): Turnstile's loader, with this response's CSP nonce; only where the form asks for the check. */}
+      {checked && siteKey ? <Script src="https://challenges.cloudflare.com/turnstile/v0/api.js" strategy="afterInteractive" nonce={nonce} /> : null}
       <p className="text-small text-ink-2">
         {creating ? (
           <Link href={`/login?next=${encodeURIComponent(safeNext)}`} className="underline">
@@ -84,6 +100,8 @@ export default async function LoginPage({
           </>
         )}
       </p>
+      {/* 15 Dec (M43). */}
+      <LegalLinks className="border-t border-line pt-4" />
     </main>
   );
 }

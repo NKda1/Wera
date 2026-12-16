@@ -30,6 +30,10 @@ class InboxSettings(Model):
     last_checked_at: str | None
     emails_this_week: int
     senders: list[str]
+    # 15 Dec (M44): this account's own alerts address on the shared mailbox, `alerts+<tag>@domain`
+    # (`services.inbox_routing`), for the person to give the job sites. Absent when there is no mailbox,
+    # or when it is the `local` account's alone (self-hosted: every alert in it is theirs).
+    address: Opt[str] = None
 
 
 # SCH-01's scheduled search: off until the person turns it on, and then weekday mornings unless

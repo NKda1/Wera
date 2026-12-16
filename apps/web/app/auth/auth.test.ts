@@ -382,6 +382,46 @@ describe("auth routes", () => {
     });
   });
 
+  // 15 Dec (M42): Cloudflare Turnstile on creating an account and on asking for a sign-in link.
+  describe("the bot check", () => {
+    const create = { email: "new@example.com", password: "long-enough-1", intent: "create", next: "/jobs" };
+    afterEach(() => {
+      delete process.env.TURNSTILE_SECRET_KEY;
+      vi.unstubAllGlobals();
+    });
+
+    it("refuses a create or a sign-in link whose token Cloudflare doesn't pass, without asking Supabase", async () => {
+      process.env.TURNSTILE_SECRET_KEY = "secret-1";
+      const siteverify = vi.fn(async () => Response.json({ success: false }));
+      vi.stubGlobal("fetch", siteverify);
+      const signUp = vi.fn();
+      const signInWithOtp = vi.fn();
+      ssr.auth = { signUp, signInWithOtp };
+      const created = await password(post("/auth/password", { ...create, "cf-turnstile-response": "bad" }));
+      expect(where(created).searchParams.get("error")).toBe("bot");
+      const linked = await magic(post("/auth/magic", { email: "jane@example.com" }));
+      expect(where(linked).searchParams.get("error")).toBe("bot");
+      expect(signUp).not.toHaveBeenCalled();
+      expect(signInWithOtp).not.toHaveBeenCalled();
+      expect(siteverify).toHaveBeenCalledTimes(1); // the link form sent no token, so Cloudflare wasn't asked
+    });
+
+    it("lets a passed token through, and never checks a password sign-in", async () => {
+      process.env.TURNSTILE_SECRET_KEY = "secret-1";
+      const siteverify = vi.fn(async () => Response.json({ success: true }));
+      vi.stubGlobal("fetch", siteverify);
+      ssr.auth = {
+        signUp: vi.fn(async () => ({ data: { user: { identities: [{ id: "1" }] }, session: null }, error: null })),
+        signInWithPassword: vi.fn(async () => ({ data: {}, error: null })),
+      };
+      const created = await password(post("/auth/password", { ...create, "cf-turnstile-response": "good" }));
+      expect(where(created).searchParams.get("error")).toBe("confirm");
+      const signedIn = await password(post("/auth/password", { ...create, intent: "signin" }));
+      expect(where(signedIn).pathname).toBe("/jobs");
+      expect(siteverify).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("/auth/email", () => {
     const signedIn = (email: string) => vi.fn(async () => ({ data: { user: { email } }, error: null }));
 

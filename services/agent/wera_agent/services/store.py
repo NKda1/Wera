@@ -24,6 +24,7 @@ from sqlalchemy import Boolean, bindparam, func, inspect, literal_column, not_, 
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 
+from ..analytics_events import capture
 from ..clock import iso, now_ms, parse_ms
 from ..config import sites, wera
 from ..db import state
@@ -120,9 +121,10 @@ from ..sources import normalise
 from ..sources.ats_feeds import careers_url
 from ..sources.harvest import BATCH
 from ..tenancy import PLATFORM, acting_for
-from . import learning, providers
+from . import kill, learning, providers
 from .accounts import is_admin
 from .demo_data import DAY, MIN, first_run_seeds, fixture, seed_to_job
+from .plans import Limits
 
 # The order the graph drafts a pack in, which the review screen shows as progress (PERF-03).
 # Must match the nodes in `graphs/application.py` and `schemas.applications.DraftStep`. An
@@ -216,7 +218,11 @@ async def _as_account(account: str, make: Callable[[], Any]) -> Any:
 # `atsDiscoveredAt` (30 Nov) is the same kind of thing: the boards table is shared, so one
 # discovery pass serves every account, and its clock must be shared too. Otherwise each account
 # would search again on its own first run and overwrite the others' boards.
-PLATFORM_KEYS = frozenset({"counter", "atsDiscoveredAt"})
+# 15 Dec (M44): `inboxRouteLastUid` too — the scheduled inbox check reads the shared alerts mailbox once for
+# every account and routes each message by its plus-tag (`inbox_routing`), so its place in the mailbox is one.
+# 15 Dec (M45): `killSwitches` (an admin's override of the kill switches) and `providerBalances` (the last
+# balance check) are the platform's too: one for every account.
+PLATFORM_KEYS = frozenset({"counter", "atsDiscoveredAt", "inboxRouteLastUid", "killSwitches", "providerBalances"})
 
 
 def _kv_owner(session: Session, key: str) -> str:
@@ -794,15 +800,42 @@ class Store:
         return self._settings().get("showPreviewsOutsidePlaces") is not False
 
     def score_allowance(self) -> int | None:
-        """How many more jobs may be scored now, or None when the daily limit is switched off."""
+        """How many more jobs may be scored now, or None when the daily limit is switched off.
+        15 Dec (M45): 0 while an admin has scoring killed (`services.kill`), limit or no limit."""
+        if kill.killed("scoring"):
+            return 0
         if not self.daily_score_limit():
             return None
-        return max(wera().max_scored_per_day - self.scored_today(), 0)
+        # 15 Dec (M47): the plan's day (`services.plans`); self-hosted, `max_scored_per_day` as before.
+        return max(self.plan_limits().scores_per_day - self.scored_today(), 0)
+
+    def plan_limits(self) -> Limits:
+        """15 Dec (M47): this account's effective limits: its plan's, an admin's override, or self-hosted the
+        platform's (`services.plans.plan_limits`)."""
+        from .plans import plan_limits
+
+        return plan_limits(self.s, saved=self._settings())
+
+    def firecrawl_week_cap(self) -> int:
+        """15 Dec (M47): the Firecrawl credits this account may spend over any seven days: its plan's, or
+        self-hosted `max_credits_per_week`."""
+        return self.plan_limits().firecrawl_per_week
+
+    def _assert_score_room(self) -> None:
+        """A 429 `DAILY_CAP` when the day's scoring is used; 15 Dec (M45): a 503 `SCORING_PAUSED` while an admin
+        has scoring killed."""
+        if kill.killed("scoring"):
+            raise ApiError(503, "SCORING_PAUSED", kill.words("scoring"))
+        if self.score_allowance() == 0:
+            raise ApiError(429, "DAILY_CAP", self.score_cap_message())
 
     def score_cap_message(self) -> str:
         """Why scoring stopped, and when it can start again: the oldest score in the window ages
-        out 24 hours after it was made, so that is when the next one is allowed."""
-        limit = wera().max_scored_per_day
+        out 24 hours after it was made, so that is when the next one is allowed. 15 Dec (M45): or that an
+        admin paused it."""
+        if kill.killed("scoring"):
+            return kill.words("scoring")
+        limit = self.plan_limits().scores_per_day
         oldest = self.s.scalar(
             select(func.min(LlmCallRow.called_at)).where(
                 LlmCallRow.task.in_(SCORE_TASKS),
@@ -1180,8 +1213,7 @@ class Store:
             if preview.status == "new" and self.scored_or_none(preview) is not None:
                 return PreviewRead(job=self.scored(preview), original=False)  # read already
             raise ApiError(409, "NOT_A_PREVIEW", f"{preview.title} at {preview.company} has already been read.")
-        if self.score_allowance() == 0:
-            raise ApiError(429, "DAILY_CAP", self.score_cap_message())
+        self._assert_score_room()
         self._assert_budget()  # COST-01
 
         job, original = self._read_in_full(preview)
@@ -1218,10 +1250,14 @@ class Store:
             page = preview.model_copy(update={"description_md": seed["fullDescription"], "description_status": "full"})
             return previews.absorb(preview, page.model_copy(update={"status": "new"})), True
 
-        week_left = max(0, wera().max_credits_per_week - self.credits_this_week())
+        from .plans import provider_caps
+
+        week_left = max(0, self.firecrawl_week_cap() - self.credits_this_week())
         # No crawl cache on a click: it commits on its own connection, and the request's
         # transaction is open around this — on SQLite, a second writer waiting on the first.
-        got = preview_reads.read_live([preview], profile=self._profile(), week_left=week_left, now=self.now, cache=None)
+        # 15 Dec (M47): its Serper lookup counts against the plan's month too.
+        with provider_caps(self.s):
+            got = preview_reads.read_live([preview], profile=self._profile(), week_left=week_left, now=self.now, cache=None)
         if preview.id in got.unread:
             # 22 Nov: a hunted link's only "summary" is its text, so one that couldn't be read is
             # not scored on it. It stays a preview, and nothing was counted against the day.
@@ -1578,6 +1614,10 @@ class Store:
         self.s.flush()
         logfire.info("Gate 1 {action} on {job_id}", action=d.action, job_id=job_id, job_status=job.status)
         GATE1_DECISIONS.add(1, {"action": d.action})
+        if d.action == "approve":
+            # 15 Dec (M46): the fit total rounded, never the job itself.
+            total = round(before.fit.total) if before is not None else None
+            capture("job_shortlisted", {"fit": total, "scored": before is not None}, session=self.s)
         # A preview snoozed or rejected unread (21 Nov) has no fit to report: the job as it is.
         return self.scored(job) if owned(self.s, FitReportRow, job.id) is not None else job
 
@@ -1596,10 +1636,13 @@ class Store:
         tracked link is never requested (SRCH-32), and the demo makes no request (DEMO-02)."""
         if get_settings().wera_demo_mode or not job.title or not job.company:
             return None
-        week_left = max(0, wera().max_credits_per_week - self.credits_this_week())
+        from .plans import provider_caps
+
+        week_left = max(0, self.firecrawl_week_cap() - self.credits_this_week())
         # 6 Dec: still no crawl cache, as on a preview's click (`_read_in_full`): it commits on its
         # own connection while the approve's transaction is open around this lookup.
-        got = preview_reads.read_live([job], profile=self._profile(), week_left=week_left, now=self.now, cache=None)
+        with provider_caps(self.s):  # 15 Dec (M47): the plan's Serper month
+            got = preview_reads.read_live([job], profile=self._profile(), week_left=week_left, now=self.now, cache=None)
         if not got.originals or not got.jobs or got.jobs[0].description_status != "full":
             return None
         return got.jobs[0]  # under the job's own id and key (`previews.absorb`)
@@ -2002,8 +2045,11 @@ class Store:
     def mark_ready(self, app_id: str | None) -> None:
         """The pack is drafted and Gate 2 is waiting on a person."""
         app = self._app_row(_required(app_id))
+        # 15 Dec (M46): a redraft (Request changes) is counted apart from a first pack.
+        redraft = app.status == "changes_requested" or bool(app.change_note)
         app.status, app.draft_step, app.change_note = "ready_for_review", None, None
         self.s.flush()
+        capture("pack_generated", {"redraft": redraft}, session=self.s)
 
     def clear_draft_step(self, app_id: str | None) -> None:
         self._app_row(_required(app_id)).draft_step = None
@@ -2766,6 +2812,9 @@ class Store:
                 applied = _applied_ms(patch.submitted_at, self.now) if patch.submitted_at else self.now
                 app.submitted_at = iso(applied)
                 app.follow_up_at = app.follow_up_at or iso(applied + 7 * DAY)
+                # 15 Dec (M46): days from the pack's start to the person saying they applied.
+                started = parse_ms(app.created_at) if app.created_at else applied
+                capture("applied", {"days_to_apply": max(0, round((applied - started) / DAY, 1))}, session=self.s)
             app.status = patch.status
         elif patch.submitted_at:
             # A correction to the applied date, on an application that has one.
@@ -3209,17 +3258,36 @@ class Store:
         """What the route returns: just the ids."""
         return RunIds(run_ids=list(self._start_runs(channels, scheduled=False).values()))
 
+    def _search_refusal(self) -> ApiError | None:
+        from .plans import search_refusal
+
+        return search_refusal(self.s, self.now)
+
+    def enabled_channels(self, channels: list[str]) -> list[str]:
+        """Those of `channels` the search profile has on. 15 Dec (M44): asked by the scheduler before it
+        starts a run, so an account with its inbox off is skipped instead of refused (`NO_CHANNELS`)."""
+        on = self._profile().channels
+        return [
+            c for c in channels if (on.board_search if c == "board_search" else on.inbox if c == "email_alert" else on.watchlist)
+        ]
+
     def _start_runs(self, channels: list[str], *, scheduled: bool) -> dict[str, str]:
+        # 15 Dec (M45): no new search or intake run while an admin has searching killed (`services.kill`).
+        if kill.killed("search"):
+            raise ApiError(503, "SEARCH_PAUSED", kill.words("search"))
         self.settle()
         active = self.s.scalars(select(IntakeRunRow.channel).where(IntakeRunRow.status == "running")).first()
         if active is not None:
             raise ApiError(409, "RUN_ACTIVE", f"{_run_name(active)} already running. Wait for it to finish or cancel it.")
-        on = self._profile().channels
-        enabled = [
-            c for c in channels if (on.board_search if c == "board_search" else on.inbox if c == "email_alert" else on.watchlist)
-        ]
+        enabled = self.enabled_channels(channels)
         if not enabled:
             raise ApiError(422, "NO_CHANNELS", "Turn on at least one channel in your search profile.")
+        if "board_search" in enabled and (refused := self._search_refusal()) is not None:
+            # 15 Dec (M47): the plan's searches a day, scheduled and manual alike. A person's click is
+            # refused; a schedule leaves the search out and still runs the free channels.
+            enabled = [c for c in enabled if c != "board_search"]
+            if not scheduled or not enabled:
+                raise refused
         if not scheduled:
             self._assert_budget()
         ids: dict[str, str] = {}
@@ -3245,6 +3313,8 @@ class Store:
             self.s.add(run)
             ids[channel] = run.id
         self.s.flush()
+        # 15 Dec (M46): sent when the runs' rows commit.
+        capture("search_started", {"channels": len(ids), "scheduled": scheduled}, session=self.s)
         return ids
 
     def start_rescore_if_idle(self, scope: str = "board") -> str | None:
@@ -3289,8 +3359,7 @@ class Store:
             raise ApiError(409, "RUN_ACTIVE", f"{_run_name(active)} already running. Wait for it to finish or cancel it.")
         if not self.jobs_needing_score(cv_version=self.cv().version, model=self.scoring_model(), scope=scope):
             raise ApiError(409, "NOTHING_TO_SCORE", "Every job here already has an up-to-date score.")
-        if self.score_allowance() == 0:
-            raise ApiError(429, "DAILY_CAP", self.score_cap_message())
+        self._assert_score_room()
         self._assert_budget()  # COST-01
         return RunIds(run_ids=[self._start_scoring_run("rescore")])
 
@@ -3312,8 +3381,7 @@ class Store:
             cv_version=self.cv().version, model=self.scoring_model()
         ):
             raise ApiError(409, "NOTHING_TO_SCORE", "Every job on your list has an up-to-date score. Run a search to find more.")
-        if self.score_allowance() == 0:
-            raise ApiError(429, "DAILY_CAP", self.score_cap_message())
+        self._assert_score_room()
         self._assert_budget()  # COST-01
         if self._searches_used_up():
             near = self.count_near_misses()
@@ -3446,8 +3514,7 @@ class Store:
             ids = [j.id for j in self.list_previews(limit=body.best)]
         if not ids:
             raise ApiError(409, "NOTHING_TO_READ", "Those have all been read or decided on already.")
-        if self.score_allowance() == 0:
-            raise ApiError(429, "DAILY_CAP", self.score_cap_message())
+        self._assert_score_room()
         self._assert_budget()  # COST-01
         run_id = self._start_scoring_run("read_previews", phase="harvesting", total=len(ids))
         set_kv(self.s, preview_reads.tally_key(run_id), PreviewReadTally().model_dump(mode="json"))
@@ -4767,7 +4834,7 @@ class Store:
                     **schedule,
                     "nextRunAt": None if env.wera_demo_mode else next_search_at(schedule),
                     "creditsThisWeek": self.credits_this_week(),
-                    "weeklyCreditCap": wera().max_credits_per_week,
+                    "weeklyCreditCap": self.firecrawl_week_cap(),  # 15 Dec (M47): the plan's
                     **_google_left(env.wera_demo_mode),
                 },
                 # SET-06: the real figure, from the rows the gateway writes (not a stored number).
@@ -4776,13 +4843,23 @@ class Store:
                 "secrets": SecretsStatus.model_validate(env.secret_status()).model_dump(),
                 "llmProvider": llm_provider_name(data["baseUrl"]),
                 "allowClearJobs": wera().allow_clear_jobs,
-                "maxScoredPerDay": wera().max_scored_per_day,
+                "maxScoredPerDay": self.plan_limits().scores_per_day,  # 15 Dec (M47): the plan's
                 "scheduledIntake": bool(data.get("scheduledIntake", False)),
                 "learnedRanking": data.get("learnedRanking") is not False,
                 "dailyScoreLimit": self.daily_score_limit(),
                 "showPreviewsOutsidePlaces": self.previews_outside_places(),
+                "inbox": {**data["inbox"], "address": self._inbox_address()},
             }
         )
+
+    def _inbox_address(self) -> str | None:
+        """15 Dec (M44): this account's alerts address (`inbox_routing`), its tag made on first asking.
+        None without a mailbox, or when the mailbox is the `local` account's alone."""
+        from . import inbox_routing
+
+        if not inbox_routing.has_mailbox() or inbox_routing.single_mailbox():
+            return None
+        return inbox_routing.address_for(inbox_routing.tag_for(self.s))
 
     def put_settings(self, patch: SettingsPatch) -> SettingsResponse:
         data = dict(self._settings())

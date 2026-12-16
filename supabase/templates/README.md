@@ -28,11 +28,41 @@ uv run --project services/agent python -m wera_agent.email.auth_templates
 
 `services/agent/tests/test_email.py` fails if the files and the generator disagree.
 
+## DNS for the mail subdomain: SPF, DKIM, DMARC (15 Dec, M48)
+
+Send from a subdomain (`mail.yourdomain.com`), not the root domain: its reputation is then WERA's
+alone, and the root domain's own mail (and its SPF record) is left as it is. In Resend → *Domains* →
+*Add domain* → `mail.yourdomain.com`, pick the region (*eu-west-1*, Ireland, next to Supabase), and
+Resend shows the exact records to add. Their shape, with placeholders:
+
+| Purpose | Type | Name (host) | Value | Notes |
+| --- | --- | --- | --- | --- |
+| DKIM | TXT | `resend._domainkey.mail` | `p=MIGfMA0GCSqGSIb3DQEB…` (the key Resend shows) | Copy the whole value; one key per domain |
+| SPF (bounce domain) | MX | `send.mail` | `feedback-smtp.eu-west-1.amazonses.com` | Priority `10`; the region in the host must match the one picked |
+| SPF (bounce domain) | TXT | `send.mail` | `v=spf1 include:amazonses.com ~all` | On `send.mail`, not on `mail` or the root |
+| DMARC | TXT | `_dmarc` | `v=DMARC1; p=none; rua=mailto:dmarc@yourdomain.com` | On the ROOT domain (covers subdomains); not added by Resend |
+
+Names are relative to `yourdomain.com`; a DNS host that wants full names takes
+`resend._domainkey.mail.yourdomain.com` and so on. Use exactly what Resend's page shows: the region
+and the DKIM key differ per account.
+
+- **SPF.** Resend sends through Amazon SES with the `send.mail` subdomain as the envelope sender
+  (the return path), so SPF passes on `send.mail.yourdomain.com` and aligns with `mail.yourdomain.com`
+  under DMARC's relaxed alignment. Don't add `include:amazonses.com` to the root domain's own SPF.
+- **DKIM.** Signs every email as `mail.yourdomain.com`; this is the record DMARC mostly relies on.
+- **DMARC.** Start with `p=none` and a `rua` mailbox you read (or a free DMARC report service) for two
+  weeks. When the reports show only Resend (and your own mail provider) passing, tighten to
+  `p=quarantine; pct=100`, later `p=reject`. Gmail and Yahoo require a DMARC record for bulk senders;
+  `p=none` meets that. If the root domain already has a `_dmarc` record, keep it and don't add a second.
+- **Check.** Resend → *Domains* shows each record *Verified* (DNS can take up to a day). Then send a
+  password reset to a Gmail address and use *Show original*: `SPF: PASS`, `DKIM: PASS`, `DMARC: PASS`.
+
 ## Set it up in the Supabase dashboard
 
 1. **Resend first.** In Resend, the mail subdomain (e.g. `mail.yourdomain.com`) must show as
-   *Verified* (its SPF, DKIM and MX records added at your DNS host). Create an API key with
-   *Sending access* for that domain.
+   *Verified* (its SPF, DKIM and MX records added at your DNS host, above). Create an API key with
+   *Sending access* for that domain only. One key may serve both Supabase's SMTP and the agent
+   (`RESEND_API_KEY`); two keys let you rotate one without the other.
 2. **SMTP.** Supabase → the project → *Authentication* → *Emails* → *SMTP Settings* → turn on
    *Enable custom SMTP*:
    - Sender email: an address on the verified subdomain, e.g. `no-reply@mail.yourdomain.com`
@@ -53,7 +83,17 @@ uv run --project services/agent python -m wera_agent.email.auth_templates
    WERA's sign-in page with your own address: the email should arrive from your sender, in WERA's
    look, and its button should land on the new-password form.
 
-## The agent's own email (the new-jobs digest)
+The local stack's equivalent is the commented `[auth.email.smtp]` block in `supabase/config.toml`; the
+hosted project is set here in the dashboard only (step 2), never by pushing that file.
+
+## The agent's own emails (the new-jobs digest, the welcome email)
+
+15 Dec (M48): the welcome email goes once to a new hosted account on its first sign-in with a confirmed
+address (`services/email_welcome.py`, template `email/welcome.py`), through the same Resend API and the
+same `RESEND_API_KEY` / `EMAIL_FROM` as the digest. It isn't sent in demo mode, self-hosted, or without
+those two; it is remembered per account (kv `welcome_sent`), and an account more than a week old when its
+address is first confirmed doesn't get it.
+
 
 Not sent by Supabase: the agent sends it through Resend's API after a scheduled search, when the
 person turns on *Email me the best new jobs after a scheduled search* in Settings. It needs, in the

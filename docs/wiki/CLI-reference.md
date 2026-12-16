@@ -15,7 +15,10 @@ Every `wera` command and its arguments. Run them from `services/agent/` as `uv r
 | [`wera migrate`](#wera-migrate) | apply database migrations |
 | [`wera db`](#wera-db) | the Postgres database: move an SQLite install in, back it up (REL-04, REL-05) |
 | [`wera db import-sqlite`](#wera-db-import-sqlite) | copy an SQLite install's rows and gate threads into Postgres |
-| [`wera db backup`](#wera-db-backup) | pg_dump the database to data/backups/ and keep the last 14 days |
+| [`wera db backup`](#wera-db-backup) | pg_dump the database to data/backups/ (14 days kept) and copy it to S3 if set |
+| [`wera backup`](#wera-backup) | the database backups on this host and in S3 (M48) |
+| [`wera backup list`](#wera-backup-list) | list the dumps in data/backups/ and in s3://$WERA_BACKUP_BUCKET/$WERA_BACKUP_PREFIX/ |
+| [`wera backup restore`](#wera-backup-restore) | pg_restore --no-owner a dump into another database (never the live one) |
 | [`wera telemetry`](#wera-telemetry) | the Logfire archive in Postgres: telemetry.records (OBS-01) |
 | [`wera telemetry archive`](#wera-telemetry-archive) | copy what Logfire holds since the last archive into Postgres |
 | [`wera telemetry status`](#wera-telemetry-status) | how much is archived, from when, and when the archive last ran |
@@ -150,11 +153,45 @@ usage: wera db import-sqlite [-h] [--graph GRAPH] [--dry-run] path
 
 ## `wera db backup`
 
-Pg_dump the database to data/backups/ and keep the last 14 days.
+Pg_dump the database to data/backups/ (14 days kept) and copy it to S3 if set.
 
 ```
 usage: wera db backup [-h]
 ```
+
+## `wera backup`
+
+The database backups on this host and in S3 (M48).
+
+```
+usage: wera backup [-h] {list,restore} ...
+```
+
+Subcommands: [`list`](#wera-backup-list), [`restore`](#wera-backup-restore).
+
+## `wera backup list`
+
+List the dumps in data/backups/ and in s3://$WERA_BACKUP_BUCKET/$WERA_BACKUP_PREFIX/.
+
+```
+usage: wera backup list [-h]
+```
+
+## `wera backup restore`
+
+Pg_restore --no-owner a dump into another database (never the live one).
+
+```
+usage: wera backup restore [-h] --from SOURCE --to URL [--schema SCHEMA] [--yes] [--i-know]
+```
+
+| Argument | Meaning | Default |
+|---|---|---|
+| `--from SOURCE` | a local .dump path, an S3 key, s3://bucket/key, or a day (YYYY-MM-DD) in the configured bucket (required) |  |
+| `--to URL` | the postgresql:// URL to restore into (required) |  |
+| `--schema SCHEMA` | restore only this schema (repeatable; e.g. public) (repeatable) | `[]` |
+| `--yes` | skip typing the database name to confirm |  |
+| `--i-know` | allow a target that is DATABASE_URL itself |  |
 
 ## `wera telemetry`
 

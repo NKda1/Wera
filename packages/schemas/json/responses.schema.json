@@ -1,5 +1,33 @@
 {
   "$defs": {
+    "AccountErased": {
+      "description": "What `DELETE /account` removed: rows by table, Redis keys and entries, graph threads, and\nwhether the Supabase sign-in went too (false self-hosted, where there is none).",
+      "properties": {
+        "authUser": {
+          "type": "boolean"
+        },
+        "redisKeys": {
+          "type": "integer"
+        },
+        "rows": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "threads": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rows",
+        "redisKeys",
+        "threads",
+        "authUser"
+      ],
+      "title": "AccountErased",
+      "type": "object"
+    },
     "Achievement": {
       "description": "A line that states a number, with the numbers isolated from it.",
       "properties": {
@@ -22,6 +50,246 @@
         "metrics"
       ],
       "title": "Achievement",
+      "type": "object"
+    },
+    "AdminAccount": {
+      "properties": {
+        "adminBudgetUsd": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lastRunAt": {
+          "type": "string"
+        },
+        "plan": {
+          "$ref": "#/$defs/PlanName",
+          "default": "beta"
+        },
+        "role": {
+          "enum": [
+            "user",
+            "admin"
+          ],
+          "type": "string"
+        },
+        "spentThisWeekUsd": {
+          "type": "number"
+        },
+        "weeklyBudgetUsd": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "createdAt",
+        "spentThisWeekUsd",
+        "weeklyBudgetUsd",
+        "plan"
+      ],
+      "title": "AdminAccount",
+      "type": "object"
+    },
+    "AdminAudit": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "detail": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "at",
+        "actor",
+        "action",
+        "detail"
+      ],
+      "title": "AdminAudit",
+      "type": "object"
+    },
+    "AdminBalances": {
+      "properties": {
+        "alerted": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "checkedAt": {
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/BalanceRow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "checkedAt",
+        "rows",
+        "alerted"
+      ],
+      "title": "AdminBalances",
+      "type": "object"
+    },
+    "AdminFeedback": {
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "page": {
+          "type": "string"
+        },
+        "rating": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "at",
+        "account",
+        "message"
+      ],
+      "title": "AdminFeedback",
+      "type": "object"
+    },
+    "AdminFeedbackList": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/AdminFeedback"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "title": "AdminFeedbackList",
+      "type": "object"
+    },
+    "AdminForecast": {
+      "properties": {
+        "balances": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdminBalances"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/ForecastRow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows",
+        "balances"
+      ],
+      "title": "AdminForecast",
+      "type": "object"
+    },
+    "AdminOverview": {
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/AdminAccount"
+          },
+          "type": "array"
+        },
+        "audit": {
+          "items": {
+            "$ref": "#/$defs/AdminAudit"
+          },
+          "type": "array"
+        },
+        "providers": {
+          "items": {
+            "$ref": "#/$defs/AdminProvider"
+          },
+          "type": "array"
+        },
+        "providersNote": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "accounts",
+        "audit"
+      ],
+      "title": "AdminOverview",
+      "type": "object"
+    },
+    "AdminProvider": {
+      "description": "One provider's row from `wera providers status` (SRCH-33).",
+      "properties": {
+        "answers": {
+          "type": "integer"
+        },
+        "daily": {
+          "type": "integer"
+        },
+        "openFor": {
+          "type": "integer"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "usedToday": {
+          "type": "integer"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "openFor",
+        "usedToday",
+        "answers"
+      ],
+      "title": "AdminProvider",
       "type": "object"
     },
     "AnswerItem": {
@@ -595,6 +863,97 @@
         "end"
       ],
       "title": "AtsSpan",
+      "type": "object"
+    },
+    "BalanceRow": {
+      "description": "One balance from the six-hourly check (`services.balances`).",
+      "properties": {
+        "daysLeft": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fractionLeft": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "left": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "low": {
+          "type": "boolean"
+        },
+        "name": {
+          "enum": [
+            "openrouter",
+            "firecrawl",
+            "serper",
+            "database"
+          ],
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unit": {
+          "enum": [
+            "usd",
+            "credits",
+            "mb"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "unit",
+        "ok",
+        "left",
+        "total",
+        "fractionLeft",
+        "daysLeft",
+        "low",
+        "note"
+      ],
+      "title": "BalanceRow",
       "type": "object"
     },
     "BriefItem": {
@@ -2084,6 +2443,22 @@
       "title": "FamilyShare",
       "type": "object"
     },
+    "FeedbackSaved": {
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "at"
+      ],
+      "title": "FeedbackSaved",
+      "type": "object"
+    },
     "FitEvidence": {
       "description": "Sub-scores as produced by the scoring model. The total is never model output (MATCH-04).",
       "properties": {
@@ -2276,6 +2651,91 @@
         "freshness"
       ],
       "title": "FitWeights",
+      "type": "object"
+    },
+    "ForecastRow": {
+      "description": "One provider's month: Serper and Firecrawl in credits (against `guard.monthly`), the models in\ndollars (against the OpenRouter key's credit, from the last balance check).",
+      "properties": {
+        "avgDaily7D": {
+          "type": "number"
+        },
+        "daysLeft": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "daysToReset": {
+          "type": "integer"
+        },
+        "left": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "low": {
+          "type": "boolean"
+        },
+        "monthToDate": {
+          "type": "number"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provider": {
+          "type": "string"
+        },
+        "unit": {
+          "enum": [
+            "credits",
+            "usd"
+          ],
+          "type": "string"
+        },
+        "used7D": {
+          "type": "number"
+        },
+        "weeklyBudgetUsd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "unit",
+        "used7D",
+        "avgDaily7D",
+        "monthToDate",
+        "plan",
+        "left",
+        "daysLeft",
+        "daysToReset",
+        "weeklyBudgetUsd",
+        "low"
+      ],
+      "title": "ForecastRow",
       "type": "object"
     },
     "FormatCheck": {
@@ -2476,8 +2936,202 @@
       "title": "ImpliedAchievement",
       "type": "object"
     },
+    "ImproveGap": {
+      "description": "A keyword the jobs ask for that the CV doesn't show anywhere: worked in only when ticked.",
+      "properties": {
+        "jobs": {
+          "type": "integer"
+        },
+        "term": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "term",
+        "jobs"
+      ],
+      "title": "ImproveGap",
+      "type": "object"
+    },
+    "ImproveKeywords": {
+      "description": "`GET /cv/improve/keywords`: what Luna may work into the CV \u2014 the backed terms, offered by\ndefault \u2014 and the gaps, offered as a checklist the person ticks only where they're true.",
+      "properties": {
+        "backed": {
+          "items": {
+            "$ref": "#/$defs/ImproveTerm"
+          },
+          "type": "array"
+        },
+        "gaps": {
+          "items": {
+            "$ref": "#/$defs/ImproveGap"
+          },
+          "type": "array"
+        },
+        "jobs": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "jobs",
+        "backed",
+        "gaps"
+      ],
+      "title": "ImproveKeywords",
+      "type": "object"
+    },
+    "ImproveLine": {
+      "description": "One bullet Luna changed, by its id (CV-04: the id stays), with the role or project it's under.",
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "before": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "keywords": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roleId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "roleId",
+        "before",
+        "after",
+        "keywords"
+      ],
+      "title": "ImproveLine",
+      "type": "object"
+    },
+    "ImproveProposal": {
+      "description": "What Luna changed, line by line; unchanged lines are left out. `unused` are the keywords she\nwas allowed and didn't work in anywhere. Saves nothing: the page stages the accepted lines.",
+      "properties": {
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/ImproveLine"
+          },
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "skills": {
+          "$ref": "#/$defs/ImproveSkills"
+        },
+        "summary": {
+          "$ref": "#/$defs/ImproveSummary"
+        },
+        "unused": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "lines",
+        "unused",
+        "model"
+      ],
+      "title": "ImproveProposal",
+      "type": "object"
+    },
+    "ImproveSkills": {
+      "description": "The skills list tidied: deduplicated, cased and ordered, with any keywords `added`. Every name\nin `after` is a skill in `before` (the same name up to case, spaces, dots and hyphens) or in `added`.",
+      "properties": {
+        "added": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "after": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "before": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "before",
+        "after",
+        "added"
+      ],
+      "title": "ImproveSkills",
+      "type": "object"
+    },
+    "ImproveSummary": {
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "before": {
+          "type": "string"
+        },
+        "keywords": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "before",
+        "after",
+        "keywords"
+      ],
+      "title": "ImproveSummary",
+      "type": "object"
+    },
+    "ImproveTerm": {
+      "description": "A keyword the jobs ask for that the CV backs: a quick win (a line shows it, the skills list\ndoesn't) or a skill the list names. `where` is the line or list that shows it.",
+      "properties": {
+        "jobs": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "quick_win",
+            "listed"
+          ],
+          "type": "string"
+        },
+        "term": {
+          "type": "string"
+        },
+        "where": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "term",
+        "jobs",
+        "where",
+        "status"
+      ],
+      "title": "ImproveTerm",
+      "type": "object"
+    },
     "InboxSettings": {
       "properties": {
+        "address": {
+          "type": "string"
+        },
         "emailsThisWeek": {
           "type": "integer"
         },
@@ -3250,6 +3904,67 @@
         "softSkillsAndCulture"
       ],
       "title": "KeywordMatrix",
+      "type": "object"
+    },
+    "KillSwitches": {
+      "description": "The switches in force: config/wera.yaml's, with an admin's override over them (`services.kill`).",
+      "properties": {
+        "crawler": {
+          "type": "boolean"
+        },
+        "harvest": {
+          "type": "boolean"
+        },
+        "providers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "providersOff": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scoring": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "boolean"
+        },
+        "setAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "setBy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "crawler",
+        "scoring",
+        "harvest",
+        "search",
+        "providersOff",
+        "providers",
+        "setAt",
+        "setBy"
+      ],
+      "title": "KillSwitches",
       "type": "object"
     },
     "Language": {
@@ -4111,6 +4826,76 @@
         "searched"
       ],
       "title": "PlaceOption",
+      "type": "object"
+    },
+    "PlanName": {
+      "enum": [
+        "beta",
+        "standard",
+        "pro"
+      ],
+      "type": "string"
+    },
+    "PlanUsage": {
+      "description": "The account's plan, its effective limits (`services.plans.plan_limits`) and what it has used.\n`applies` is false self-hosted (and for the local account): then the limits are the platform's, and\nthe searches and Serper caps are None (none).",
+      "properties": {
+        "adminBudget": {
+          "default": false,
+          "type": "boolean"
+        },
+        "applies": {
+          "type": "boolean"
+        },
+        "changedAt": {
+          "type": "string"
+        },
+        "firecrawlPerWeek": {
+          "type": "integer"
+        },
+        "firecrawlThisWeek": {
+          "type": "integer"
+        },
+        "plan": {
+          "$ref": "#/$defs/PlanName"
+        },
+        "scoresPerDay": {
+          "type": "integer"
+        },
+        "scoresToday": {
+          "type": "integer"
+        },
+        "searchesPerDay": {
+          "type": "integer"
+        },
+        "searchesToday": {
+          "type": "integer"
+        },
+        "serperPerMonth": {
+          "type": "integer"
+        },
+        "serperThisMonth": {
+          "type": "integer"
+        },
+        "spentThisWeekUsd": {
+          "type": "number"
+        },
+        "weeklyBudgetUsd": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "plan",
+        "applies",
+        "scoresPerDay",
+        "scoresToday",
+        "searchesToday",
+        "weeklyBudgetUsd",
+        "spentThisWeekUsd",
+        "firecrawlPerWeek",
+        "firecrawlThisWeek",
+        "adminBudget"
+      ],
+      "title": "PlanUsage",
       "type": "object"
     },
     "PlannedQuery": {

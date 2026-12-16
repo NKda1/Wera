@@ -187,7 +187,13 @@ class TestScheduledWorkIsPerAccount:
 
 class TestTheAdminClaim:
     def request_as(self, client, account: str, email: str):
-        headers = {"Authorization": f"Bearer {TOKEN}", "x-wera-user": account, "x-wera-email": email}
+        # 15 Dec (M42): the address grants admin only when the sign-in says it is confirmed.
+        headers = {
+            "Authorization": f"Bearer {TOKEN}",
+            "x-wera-user": account,
+            "x-wera-email": email,
+            "x-wera-email-verified": "true",
+        }
         return client.request("GET", "/settings", headers=headers)
 
     def test_a_configured_admin_email_is_admin_on_first_sign_in(self, client, monkeypatch):
@@ -197,7 +203,7 @@ class TestTheAdminClaim:
             self.request_as(client, "ana", "owner@example.com")
             with transaction(LOCAL) as session:
                 row = session.get(UserRow, "ana")  # the admin's own account, not the local one (1 Dec)
-                assert (row.is_admin, row.email) == (True, "owner@example.com")
+                assert (row.role, row.is_admin, row.email) == ("admin", True, "owner@example.com")
         finally:
             get_settings.cache_clear()
 
@@ -213,7 +219,12 @@ class TestTheAdminClaim:
 
 
 class TestAnAdminSignInIsTheLocalAccountOnlyWhenAsked:
-    HEADERS = {"Authorization": f"Bearer {TOKEN}", "x-wera-user": "supabase-uuid-123", "x-wera-email": "owner@example.com"}
+    HEADERS = {
+        "Authorization": f"Bearer {TOKEN}",
+        "x-wera-user": "supabase-uuid-123",
+        "x-wera-email": "owner@example.com",
+        "x-wera-email-verified": "true",
+    }
 
     def test_with_the_switch_the_admin_sees_the_data_already_in_the_local_account(self, client, monkeypatch):
         monkeypatch.setenv("ADMIN_EMAILS", "owner@example.com")

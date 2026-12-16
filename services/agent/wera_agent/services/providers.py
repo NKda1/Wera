@@ -10,6 +10,7 @@ one of WERA's codes and a sentence written here.
 
 import imaplib
 from contextlib import suppress
+from typing import Any
 
 import httpx
 
@@ -17,6 +18,8 @@ from ..errors import ApiError
 from ..http import TIMEOUT
 from ..schemas.api import TestResult
 from ..settings import Settings, llm_provider_name
+
+FIRECRAWL_CREDITS_URL = "https://api.firecrawl.dev/v2/team/credit-usage"
 
 
 def _code(prefix: str, exc: BaseException) -> tuple[str, str]:
@@ -41,19 +44,51 @@ def _money(value: object) -> str | None:
     return f"${float(value):.2f}" if isinstance(value, int | float) else None
 
 
+def _get_json(url: str, key: str) -> Any:
+    """One GET with the key as a bearer token, its JSON body (or {}). Raises what httpx raises."""
+    with httpx.Client(timeout=TIMEOUT, headers={"user-agent": "WERA/0.1"}) as client:
+        res = client.get(url, headers={"authorization": f"Bearer {key}"})
+        res.raise_for_status()
+        return res.json() if res.content else {}
+
+
+def llm_key_balance(env: Settings) -> tuple[float | None, float | None]:
+    """15 Dec (M45): the OpenRouter key's credit left and its limit, in dollars, for the balance check
+    (`services.balances`); (None, None) for a key with no limit. Raises on a failed call, and `ValueError`
+    for an endpoint that isn't OpenRouter's (only it says what a key has left)."""
+    base = env.llm_base_url.rstrip("/")
+    if "openrouter.ai" not in base:
+        raise ValueError("only OpenRouter reports a key's credit")
+    body = _get_json(f"{base}/key", env.llm_api_key.get_secret_value() if env.llm_api_key else "")
+    data = body.get("data") or {} if isinstance(body, dict) else {}
+    limit = data.get("limit")
+    if not isinstance(limit, int | float):
+        return None, None
+    return max(0.0, float(limit) - float(data.get("usage") or 0)), float(limit)
+
+
+def firecrawl_balance(env: Settings) -> tuple[float | None, float | None]:
+    """15 Dec (M45): Firecrawl's credits left and the plan's credits for the billing period, for the balance
+    check. Either is None when Firecrawl doesn't say. Raises on a failed call."""
+    key = env.firecrawl_api_key.get_secret_value() if env.firecrawl_api_key else ""
+    body = _get_json(FIRECRAWL_CREDITS_URL, key)
+    data = body.get("data") or {} if isinstance(body, dict) else {}
+    left, plan = data.get("remainingCredits"), data.get("planCredits")
+    return (
+        float(left) if isinstance(left, int | float) else None,
+        float(plan) if isinstance(plan, int | float) else None,
+    )
+
+
 def check_llm(env: Settings) -> TestResult:
     """OpenRouter exposes the key's own limit and usage; any other endpoint gets /models."""
     base = env.llm_base_url.rstrip("/")
     key = env.llm_api_key.get_secret_value() if env.llm_api_key else ""
-    headers = {"authorization": f"Bearer {key}"}
     provider = llm_provider_name(env.llm_base_url)
     openrouter = "openrouter.ai" in base
     url = f"{base}/key" if openrouter else f"{base}/models"
     try:
-        with httpx.Client(timeout=TIMEOUT, headers={"user-agent": "WERA/0.1"}) as client:
-            res = client.get(url, headers=headers)
-            res.raise_for_status()
-            body = res.json() if res.content else {}
+        body = _get_json(url, key)
     except Exception as exc:  # noqa: BLE001 — every failure becomes a WERA code
         code, message = _code("LLM", exc)
         return TestResult(ok=False, code=code, message=f"{provider}: {message}")
@@ -83,10 +118,7 @@ def check_llm(env: Settings) -> TestResult:
 def check_firecrawl(env: Settings) -> TestResult:
     key = env.firecrawl_api_key.get_secret_value() if env.firecrawl_api_key else ""
     try:
-        with httpx.Client(timeout=TIMEOUT, headers={"user-agent": "WERA/0.1"}) as client:
-            res = client.get("https://api.firecrawl.dev/v2/team/credit-usage", headers={"authorization": f"Bearer {key}"})
-            res.raise_for_status()
-            body = res.json() if res.content else {}
+        body = _get_json(FIRECRAWL_CREDITS_URL, key)
     except Exception as exc:  # noqa: BLE001
         code, message = _code("FIRECRAWL", exc)
         return TestResult(ok=False, code=code, message=f"Firecrawl: {message}")

@@ -2,7 +2,9 @@ import { LogOut } from "lucide-react";
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { hostedMode } from "../server/env";
+import { AnalyticsIdentitySlot } from "./AnalyticsIdentitySlot";
 import { AppNav } from "./AppNav";
+import { FeedbackButton } from "./FeedbackButton";
 import { Logo, LogoMark } from "./Logo";
 import { DemoBadgeSlot, loadShellStatus, NavWithCounts, NO_COUNTS, ShellNotices } from "./ShellStatus";
 import { ThemeToggle } from "./ThemeToggle";
@@ -36,6 +38,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Suspense fallback={null}>
               <DemoBadgeSlot status={status} />
             </Suspense>
+            {/* 15 Dec (M46): feedback to the WERA team (the admin page lists it). */}
+            <FeedbackButton />
             <ThemeToggle />
             {hostedMode() ? (
               <form action="/auth/signout" method="post">
@@ -59,6 +63,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Suspense fallback={<AppNav counts={NO_COUNTS} layout="bar" />}>
           <NavWithCounts status={status} layout="bar" />
         </Suspense>
+        {/* 15 Dec (M46): feedback, as an icon; `ml-1` clears the nav's bleed as Sign out's does. */}
+        <div className="ml-1 shrink-0">
+          <FeedbackButton compact />
+        </div>
         {/* Sign out on phones too (3 Dec): the sidebar's link is hidden below 1024 px, so there was
             no way out on a narrow screen. Last in the row; `ml-1` clears the nav's bleed (-mr-4). */}
         {hostedMode() ? (
@@ -78,6 +86,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       <main id="main" className="min-w-0 px-4 pt-8 pb-24 sm:px-10 lg:px-16 lg:pt-14">
         <Suspense fallback={null}>
           <ShellNotices status={status} />
+        </Suspense>
+        <Suspense fallback={null}>
+          <AnalyticsIdentitySlot />
         </Suspense>
         {children}
       </main>

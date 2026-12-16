@@ -149,11 +149,11 @@ class TestWeeklyBudget:
         monkeypatch.setattr(get_settings(), "wera_hosted", True)
 
     def test_a_hosted_account_cant_raise_it_past_the_platform(self, store, hosted):
-        store.s.get(UserRow, account_of(store.s)).is_admin = False
+        store.s.get(UserRow, account_of(store.s)).role = "user"
         assert weekly_limit(store.s, {"weeklyBudgetUsd": 5}) == wera().weekly_budget_usd
 
     def test_an_admin_still_can(self, store, hosted):
-        store.s.get(UserRow, account_of(store.s)).is_admin = True
+        store.s.get(UserRow, account_of(store.s)).role = "admin"
         assert weekly_limit(store.s, {"weeklyBudgetUsd": 5}) == 5
 
     def test_self_hosted_it_is_what_was_saved(self, store):

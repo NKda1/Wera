@@ -422,6 +422,94 @@ def open_folder(host: str, user: str, password: str, folder: str) -> Iterator[An
             client.logout()
 
 
+@dataclass
+class Fetched:
+    """15 Dec (M44): the new messages in the folder, read once: (uid, raw) pairs, oldest first."""
+
+    messages: list[tuple[int, bytes]] = field(default_factory=list)
+    checked: int = 0
+    skipped_too_large: int = 0
+    errors: list[str] = field(default_factory=list)
+    last_uid: int | None = None
+
+
+def fetch_new(
+    *, host: str, user: str, password: str, folder: str, last_uid: int | None, now: datetime, limit: int = 200
+) -> Fetched:
+    """15 Dec (M44): the messages newer than `last_uid`, downloaded but not read. Split out of `check` so
+    the platform's inbox job can read the mailbox once and route each message to its account by its
+    plus-tag (`plus_tag`); the same refusals hold (read-only, size first, `BODY.PEEK`)."""
+    out = Fetched(last_uid=last_uid)
+    try:
+        with open_folder(host, user, password, folder) as client:
+            uids = client.search(search_criteria(last_uid, now))[:limit]
+            if not uids:
+                return out
+            # RFC822.SIZE first, so an oversized message is skipped without downloading it.
+            sizes = client.fetch(uids, ["RFC822.SIZE"])
+            for uid in sorted(uids):
+                size = (sizes.get(uid) or {}).get(b"RFC822.SIZE", 0)
+                out.checked += 1
+                out.last_uid = max(out.last_uid or 0, int(uid))
+                if size and size > MAX_BYTES:  # MAIL-10
+                    out.skipped_too_large += 1
+                    logfire.info("Skipped an alert of {size} bytes", size=size)
+                    continue
+                # BODY.PEEK[] — the whole message without setting \\Seen.
+                fetched = client.fetch([uid], ["BODY.PEEK[]"])
+                raw = (fetched.get(uid) or {}).get(b"BODY[]")
+                if raw:
+                    out.messages.append((int(uid), raw))
+    except Exception as exc:  # noqa: BLE001 — a mailbox that won't open costs this channel only
+        logfire.warn("The alert inbox check failed: {error}", error=type(exc).__name__)
+        out.errors.append(f"inbox: {type(exc).__name__}")
+    return out
+
+
+def read_all(
+    messages: list[tuple[int, bytes]], senders: list[Sender], *, extract: Any = None, result: InboxResult | None = None
+) -> InboxResult:
+    """15 Dec (M44): cards from messages already downloaded (`fetch_new`), each through `read_message`."""
+    result = result or InboxResult()
+    for uid, raw in messages:
+        cards, reason = read_message(raw, int(uid), senders, extract=extract)
+        if reason == "rejected_unauthenticated":
+            result.rejected_unauthenticated += 1
+        elif reason == "too_large":
+            result.skipped_too_large += 1
+        result.cards.extend(cards)
+    return result
+
+
+# 15 Dec (M44): the headers a plus-address can arrive in. `To`/`Cc` as the alert site wrote them; the
+# others as the receiving server stamped them (Gmail's `Delivered-To`, Fastmail's `X-Original-To`).
+ROUTING_HEADERS = ("Delivered-To", "X-Original-To", "Envelope-To", "X-Forwarded-To", "To", "Cc")
+TAG_PATTERN = re.compile(r"^[a-z0-9]{6,32}$")
+
+
+def plus_tag(raw: bytes, mailbox: str) -> str | None:
+    """15 Dec (M44): the plus-tag a message was addressed to, `alerts+<tag>@domain` for the platform's
+    mailbox `alerts@domain`, or None. Only the headers are parsed; an address at another mailbox or
+    domain never counts, so a stranger can't route mail by writing someone's tag into another address."""
+    from email.parser import BytesHeaderParser
+    from email.utils import getaddresses
+
+    local, _, domain = mailbox.strip().lower().rpartition("@")
+    if not local or not domain:
+        return None
+    local = local.split("+", 1)[0]
+    headers = BytesHeaderParser().parsebytes(raw)
+    values = [str(value) for name in ROUTING_HEADERS for value in (headers.get_all(name) or [])]
+    for _name, address in getaddresses(values):
+        at_local, _, at_domain = address.strip().lower().rpartition("@")
+        if at_domain != domain or not at_local.startswith(local + "+"):
+            continue
+        tag = at_local[len(local) + 1 :]
+        if TAG_PATTERN.match(tag):
+            return tag
+    return None
+
+
 def check(
     *,
     host: str,
@@ -433,36 +521,21 @@ def check(
     now: datetime,
     extract: Any = None,
     limit: int = 200,
+    only_tag: str | None = None,
 ) -> InboxResult:
-    """One pass over the alerts folder. Returns cards and counts; stores no bodies (MAIL-08)."""
-    result = InboxResult(last_uid=last_uid)
-    try:
-        with open_folder(host, user, password, folder) as client:
-            uids = client.search(search_criteria(last_uid, now))[:limit]
-            if not uids:
-                return result
-            # RFC822.SIZE first, so an oversized message is skipped without downloading it.
-            sizes = client.fetch(uids, ["RFC822.SIZE"])
-            for uid in sorted(uids):
-                size = (sizes.get(uid) or {}).get(b"RFC822.SIZE", 0)
-                result.checked += 1
-                result.last_uid = max(result.last_uid or 0, int(uid))
-                if size and size > MAX_BYTES:  # MAIL-10
-                    result.skipped_too_large += 1
-                    logfire.info("Skipped an alert of {size} bytes", size=size)
-                    continue
-                # BODY.PEEK[] — the whole message without setting \\Seen.
-                fetched = client.fetch([uid], ["BODY.PEEK[]"])
-                raw = (fetched.get(uid) or {}).get(b"BODY[]")
-                if not raw:
-                    continue
-                cards, reason = read_message(raw, int(uid), senders, extract=extract)
-                if reason == "rejected_unauthenticated":
-                    result.rejected_unauthenticated += 1
-                elif reason == "too_large":
-                    result.skipped_too_large += 1
-                result.cards.extend(cards)
-    except Exception as exc:  # noqa: BLE001 — a mailbox that won't open costs this channel only
-        logfire.warn("The alert inbox check failed: {error}", error=type(exc).__name__)
-        result.errors.append(f"inbox: {type(exc).__name__}")
-    return result
+    """One pass over the alerts folder. Returns cards and counts; stores no bodies (MAIL-08).
+
+    15 Dec (M44): `only_tag` keeps only the messages addressed to that plus-tag (`plus_tag`), so one
+    account's "Check now" on the shared mailbox never reads another account's alerts. `last_uid` still
+    moves past the messages left out."""
+    fetched = fetch_new(host=host, user=user, password=password, folder=folder, last_uid=last_uid, now=now, limit=limit)
+    result = InboxResult(
+        last_uid=fetched.last_uid,
+        checked=fetched.checked,
+        skipped_too_large=fetched.skipped_too_large,
+        errors=list(fetched.errors),
+    )
+    messages = fetched.messages
+    if only_tag is not None:
+        messages = [(uid, raw) for uid, raw in messages if plus_tag(raw, user) == only_tag]
+    return read_all(messages, senders, extract=extract, result=result)

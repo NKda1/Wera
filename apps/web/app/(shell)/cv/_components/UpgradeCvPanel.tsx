@@ -1,7 +1,8 @@
 "use client";
 
-import { Briefcase, Eye, FolderOpen, FolderPlus, ListPlus, type LucideIcon } from "lucide-react";
-import { stagedSummary, type StagedChange } from "@/lib/cvUpgrade";
+import { Briefcase, Eye, FolderOpen, FolderPlus, ListPlus, type LucideIcon, Sparkles } from "lucide-react";
+import { hasLines } from "@/lib/cvImprove";
+import { changeKey, stagedSummary, type StagedChange } from "@/lib/cvUpgrade";
 import type { MasterCV, UpgradeKind } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { cn } from "@/lib/ui/cn";
@@ -16,7 +17,9 @@ const STARTS: { kind: UpgradeKind; label: string; hint: string; icon: LucideIcon
 
 /** 7 Dec (M26): the main way to change the master CV. Four starts, each a paragraph in the person's
  *  own words that Luna writes up as lines (`UpgradeDialog`); what's staged in the draft, each with a
- *  remove; and the page's two actions — Preview CV, and Update CV (the editor's one save). */
+ *  remove; and the page's two actions — Preview CV, and Update CV (the editor's one save).
+ *  15 Dec (M49): and "Improve with Luna" beside them — every line shorter and stronger, with the
+ *  keywords the person's jobs ask for (`ImproveDialog`). */
 export function UpgradeCvPanel({
   cv,
   changes,
@@ -24,6 +27,7 @@ export function UpgradeCvPanel({
   saving,
   status,
   onStart,
+  onImprove,
   onRemove,
   onPreview,
   onUpdate,
@@ -34,10 +38,12 @@ export function UpgradeCvPanel({
   saving: boolean;
   status: string;
   onStart: (kind: UpgradeKind) => void;
+  onImprove: () => void;
   onRemove: (index: number) => void;
   onPreview: () => void;
   onUpdate: () => void;
 }) {
+  const improvable = hasLines(cv);
   const none: Partial<Record<UpgradeKind, string>> = {
     ...(cv.experience.length ? {} : { add_to_role: "No roles on your CV yet" }),
     ...(cv.projects.length ? {} : { add_to_project: "No projects on your CV yet" }),
@@ -81,12 +87,34 @@ export function UpgradeCvPanel({
         })}
       </ul>
 
+      <div className="mt-3">
+        <button
+          type="button"
+          disabled={!improvable}
+          onClick={onImprove}
+          aria-describedby="improve-hint"
+          className={cn(
+            "flex min-h-11 w-full items-start gap-3 rounded-control border border-forest-700 bg-mint-50 px-4 py-3 text-left transition-colors sm:w-auto sm:min-w-[24rem]",
+            "hover:bg-mint-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-700",
+            "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-mint-50",
+          )}
+        >
+          <Sparkles className="mt-0.5 size-5 shrink-0 text-forest-700" aria-hidden="true" />
+          <span className="min-w-0">
+            <span className="block text-[15px] font-semibold text-forest-900">Improve with Luna</span>
+            <span id="improve-hint" className="block text-small text-ink-2">
+              {improvable ? "Shorter, stronger lines with the keywords your jobs ask for" : "Add a summary or a line first"}
+            </span>
+          </span>
+        </button>
+      </div>
+
       {changes.length ? (
         <div className="mt-5 border-t border-line pt-4">
           <h3 className="text-[15px] font-semibold">Ready to save</h3>
           <ul className="mt-1 divide-y divide-line" aria-label="Staged changes">
             {changes.map((c, i) => (
-              <li key={`${c.roleId}-${c.bulletIds[0] ?? c.skills[0] ?? i}`} className="flex items-center justify-between gap-3 py-1">
+              <li key={changeKey(c, i)} className="flex items-center justify-between gap-3 py-1">
                 <span className="min-w-0 text-[15px] [overflow-wrap:anywhere]">{stagedSummary(c)}</span>
                 <IconButton label={`Remove: ${stagedSummary(c)}`} onClick={() => onRemove(i)} />
               </li>

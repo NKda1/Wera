@@ -22,12 +22,15 @@ The product spec is `WERA system/SPEC.md` (requirement ids such as `SRCH-20` or 
 | [How a search works](How-a-search-works.md) | The board search pipeline: plan, job APIs, Google tiers, reading, filters, scoring, progress |
 | [The watchlist](The-watchlist.md) | Employers' ATS boards: discovery, adoption, the morning pass, closing, the 07:20 sweep, retirement, the shared corpus and the matcher |
 | [Scoring](Scoring.md) | `fit.score` and `fit.rough`, totals in code, weights, the score cache, limits, provider routing |
-| [Packs and letters](Packs-and-letters.md) | Drafting a pack, the citation guard, letters, the ATS optimiser, the master letter, Upgrade CV |
+| [Packs and letters](Packs-and-letters.md) | Drafting a pack, the citation guard, letters, the ATS optimiser, the master letter, Upgrade CV, Improve with Luna |
 | [Sources](Sources.md) | Every job API, ATS vendor, Serper, Firecrawl, international organisations, and the terms gate |
 | [Caching and limits](Caching-and-limits.md) | The provider guard (shared answers, locks, breakers, meters), crawl cache, board cache, embeddings |
 | [Database and migrations](Database-and-migrations.md) | Supabase versus SQLite in tests, Alembic, writing a migration, RLS, account scoping, backups |
 | [Telemetry](Telemetry.md) | Logfire, OpenRouter broadcast, the local archive, useful queries, dashboards |
+| [Privacy and data](Privacy-and-data.md) | What is stored where, account erase and export, the Redis keys per account, cookies and consent, the legal review checklist |
+| [Security and admin](Security-and-admin.md) | Request limits, cross-site requests, security headers and the CSP, the Turnstile bot check, admin roles, two-step sign-in, the admin audit |
 | [Evals](Evals.md) | The golden eval, letter evals, search latency, the scale simulation |
+| [Deploying](Deploying.md) | Environments (local, staging, production), the release image, `scripts/deploy.sh`, migrations, rollback, backups to S3 and the restore drill, secrets, email DNS |
 | [Runbooks](Runbooks.md) | Known failures and their fixes |
 | [Glossary](Glossary.md) | WERA's own words: pack, near miss, preview, fit bar, tier, board, watch, corpus… |
 | [Decision log](Decision-log.md) | The major decisions from the SPEC changelog, newest first |

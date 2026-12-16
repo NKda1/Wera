@@ -16,6 +16,25 @@ and `fetch_html` returns `None` when it isn't there. The ladder simply skips thi
 2 and 4 are plain HTTP and parsing — so a person who never runs `playwright install chromium`
 gets a working, cheaper-than-before scraper, and one who does gets the JS-rendered boards too.
 That is also why nothing here raises: a renderer that isn't installed is not an error.
+
+**Every request the page makes is checked** (M41, 15 Dec). Chromium resolves names and follows
+redirects itself, out of `netguard`'s reach, so a page could otherwise send the browser to
+`169.254.169.254` and WERA would read the answer as a job. A route handler sees every request:
+
+* each one's URL goes through `http.check` first, and a refused one is aborted;
+* a **document** (the page, or a frame in it) isn't fetched by Chromium at all. `http.fetch`
+  reads it — pinned to the checked address, redirects followed by hand and each hop checked —
+  and the handler hands Chromium the answer. The page's own redirects are followed before the
+  browser is pointed anywhere, and it is sent to where they ended: a redirect handed to Chromium
+  is followed by Chromium, unrouted (tried on 15 Dec), so none ever is. A single-page app routes
+  on the address bar, which this keeps right.
+
+What's left: a script's own requests (`fetch`, XHR) are checked by URL but connected by Chromium,
+so a name that rebinds between the check and the connect, or a redirect the script's request
+follows, isn't caught. The page can't read such an answer — another origin's response is opaque
+to it without CORS headers, which an internal service doesn't send — and only the DOM is read
+back, so the exposure is a blind request, not a leak. Service workers are blocked, so none can
+answer for the network.
 """
 
 from collections.abc import Callable, Iterator
@@ -24,12 +43,21 @@ from typing import Any
 
 import logfire
 
-from ..http import check
+from ..http import Fetched, check, fetch
 from ..settings import get_settings
 
 # A job page is text. Blocking the rest cuts a render from seconds to under one on a board that
 # loads a tracker, three fonts and a hero image — and WERA has no use for any of them.
 BLOCKED_RESOURCES = ("image", "media", "font", "stylesheet")
+
+# A document read for the browser (M41): the same ceiling `extract.MAX_HTML_BYTES` puts on a page
+# read over plain HTTP. A frame or page past it is cut there, which a job page never is.
+MAX_DOCUMENT_BYTES = 3_000_000
+
+# Headers that describe the body as it came over the wire. `fetch` has already decoded and capped
+# it, so passing these on would have Chromium decode it twice or wait for bytes that never come.
+# `location` too: Chromium would follow it itself, unrouted.
+_WIRE_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding", "connection", "keep-alive", "location"})
 
 # Per page. Generous enough for a slow ATS behind a cold CDN, short enough that thirty of them
 # can't become a quarter of an hour.
@@ -108,15 +136,22 @@ class _LazyBrowser:
         except Exception:  # noqa: BLE001 — a refusal is a decision, not a page
             return None
 
+        # 15 Dec (M41): the document first, over `http.fetch`, before a browser is started for it.
+        try:
+            document = _fetch_document(url)
+        except Exception:  # noqa: BLE001 — refused on the way, or unreachable: nothing to render
+            return None
+
         browser = self._ensure()
         if browser is None:
             return None
 
         page = None
         try:
-            page = browser.new_page(user_agent="WERA/0.1")
-            page.route("**/*", _skip_heavy_assets)
-            page.goto(url, timeout=PAGE_TIMEOUT_MS, wait_until="load")
+            page = browser.new_page(user_agent="WERA/0.1", service_workers="block")
+            fetched = {document.url: document}
+            page.route("**/*", lambda route: _route(route, fetched))
+            page.goto(document.url, timeout=PAGE_TIMEOUT_MS, wait_until="load")
             page.wait_for_timeout(SETTLE_MS)
             return page.content()
         except Exception:  # noqa: BLE001 — a page that won't render is an answer, not an error
@@ -169,14 +204,36 @@ class _LazyBrowser:
             self._play = None
 
 
-def _skip_heavy_assets(route: Any) -> None:
+def _fetch_document(url: str) -> Fetched:
+    return fetch(url, max_bytes=MAX_DOCUMENT_BYTES, headers={"user-agent": "WERA/0.1"})
+
+
+def _route(route: Any, fetched: dict[str, Fetched] | None = None) -> None:
+    """Every request a page makes: refused ones aborted, heavy assets skipped, documents read by
+    `http.fetch` (see the module docstring). `fetched` holds a document already read for this
+    page, so the one `fetch_html` read isn't read twice. Anything that goes wrong here aborts
+    the request — the one answer that can't send the browser somewhere unchecked."""
     try:
-        if route.request.resource_type in BLOCKED_RESOURCES:
+        request = route.request
+        url = request.url
+        if url.startswith(("data:", "blob:")):
+            route.continue_()  # already in the page; nothing goes over the network
+            return
+        try:
+            check(url)
+        except Exception:  # noqa: BLE001 — LinkedIn, a private address, a port: all a no
+            route.abort("blockedbyclient")
+            return
+        if request.resource_type in BLOCKED_RESOURCES:
             route.abort()
+        elif request.resource_type == "document" and request.method == "GET":
+            document = (fetched or {}).pop(url, None) or _fetch_document(url)
+            headers = {k: v for k, v in document.headers.items() if k.lower() not in _WIRE_HEADERS}
+            route.fulfill(status=document.status_code, headers=headers, body=document.content)
         else:
             route.continue_()
     except Exception:  # noqa: BLE001 — a routing decision is never worth failing a page over
-        _quietly(route.continue_)
+        _quietly(route.abort)
 
 
 def _quietly(fn: Callable[[], Any]) -> None:

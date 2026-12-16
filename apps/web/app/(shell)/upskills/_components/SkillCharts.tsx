@@ -367,7 +367,6 @@ export function CategoryBars({
                 type="button"
                 onClick={() => onCategory(r.category)}
                 aria-pressed={picked}
-                aria-label={`${name}: ${summary}, ${STATUSES.map((s) => `${STATUS[s].short} ${pct(shareOf(r, [s], weight))}%`).join(", ")}. ${picked ? "Show every kind." : "Show only this kind."}`}
                 className={cn(
                   "block w-full border border-transparent p-1.5 text-left outline-none transition-opacity hover:bg-mint-100 focus-visible:border-forest-700",
                   picked && "border-forest-700 bg-mint-100",
@@ -393,6 +392,11 @@ export function CategoryBars({
                       style={{ width: `${(p.w / total) * 100}%`, ...fill(p.s, p.near) }}
                     />
                   ))}
+                </span>
+                {/* 15 Dec (M46): the breakdown as hidden text after the visible label, not an aria-label in
+                    its place, so the button's name starts with what it shows (axe: label-content-name-mismatch). */}
+                <span className="sr-only">
+                  {`, ${STATUSES.map((s) => `${STATUS[s].short} ${pct(shareOf(r, [s], weight))}%`).join(", ")}. ${picked ? "Show every kind." : "Show only this kind."}`}
                 </span>
               </button>
             );
@@ -519,8 +523,10 @@ export function DemandBars({
               return (
                 <li key={d.term}>
                   {target ? (
-                    <button type="button" className={cls} aria-label={label} onClick={() => onSkill(d)} {...on(tip)}>
+                    <button type="button" className={cls} onClick={() => onSkill(d)} {...on(tip)}>
                       {body}
+                      {/* 15 Dec (M46): the detail after the visible text rather than an aria-label over it. */}
+                      <span className="sr-only">{`: ${label.slice(d.term.length + 2)}`}</span>
                     </button>
                   ) : (
                     <div className={cls} tabIndex={0} role="img" aria-label={label} {...on(tip)}>

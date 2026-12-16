@@ -2,6 +2,8 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 import { localPath, publicUrl, supabaseConfig } from "@/lib/server/env";
+import { clientIp } from "@/lib/server/ratelimit";
+import { TURNSTILE_FIELD, verifyTurnstile } from "@/lib/server/turnstile";
 
 // Sign in with an emailed link instead of a password (5 Dec). The link (`supabase/templates/
 // magic-link.html`) goes through /auth/confirm like every other emailed link, and on to the jobs.
@@ -25,6 +27,8 @@ export async function POST(request: NextRequest) {
 
   const back = (error: string) => NextResponse.redirect(new URL(`/login?mode=link&error=${error}`, publicUrl()), { status: 303 });
   if (!EMAIL.test(email)) return back("invalid-email");
+  // 15 Dec (M42): the bot check (Turnstile; allowed when it isn't set up), before any email is sent.
+  if (!(await verifyTurnstile(String(form.get(TURNSTILE_FIELD) ?? ""), clientIp(request)))) return back("bot");
 
   const response = back("sent-link");
   const { url, key } = supabaseConfig();

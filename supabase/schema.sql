@@ -11,6 +11,17 @@
 
 create extension if not exists vector;
 
+CREATE TABLE IF NOT EXISTS admin_audit (
+	id SERIAL NOT NULL,
+	at VARCHAR(32) NOT NULL,
+	actor VARCHAR(64) NOT NULL,
+	action VARCHAR(64) NOT NULL,
+	target VARCHAR(320),
+	detail JSONB NOT NULL,
+	PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS ix_admin_audit_at ON admin_audit (at);
+
 CREATE TABLE IF NOT EXISTS companies (
 	vendor VARCHAR(16) NOT NULL,
 	token VARCHAR(128) NOT NULL,
@@ -76,6 +87,18 @@ CREATE TABLE IF NOT EXISTS decisions (
 CREATE INDEX IF NOT EXISTS ix_decisions_job_id ON decisions (job_id);
 CREATE INDEX IF NOT EXISTS ix_decisions_user_id ON decisions (user_id);
 
+CREATE TABLE IF NOT EXISTS feedback (
+	id SERIAL NOT NULL,
+	at VARCHAR(32) NOT NULL,
+	account VARCHAR(64) NOT NULL,
+	page VARCHAR(200),
+	rating INTEGER,
+	message TEXT NOT NULL,
+	PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS ix_feedback_account ON feedback (account);
+CREATE INDEX IF NOT EXISTS ix_feedback_at ON feedback (at);
+
 CREATE TABLE IF NOT EXISTS intake_runs (
 	id VARCHAR(64) NOT NULL,
 	user_id VARCHAR(64) NOT NULL,
@@ -113,6 +136,19 @@ CREATE TABLE IF NOT EXISTS job_preferences (
 	updated_at VARCHAR(32) NOT NULL,
 	PRIMARY KEY (user_id)
 );
+
+CREATE TABLE IF NOT EXISTS job_runs (
+	id SERIAL NOT NULL,
+	job VARCHAR(120) NOT NULL,
+	account VARCHAR(64),
+	started_at VARCHAR(32) NOT NULL,
+	finished_at VARCHAR(32),
+	status VARCHAR(16) NOT NULL,
+	error TEXT,
+	detail JSONB NOT NULL,
+	PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS ix_job_runs_job_started ON job_runs (job, started_at);
 
 CREATE TABLE IF NOT EXISTS job_signals (
 	user_id VARCHAR(64) NOT NULL,
@@ -253,11 +289,16 @@ CREATE TABLE IF NOT EXISTS provider_calls_daily (
 	account VARCHAR(64),
 	calls INTEGER NOT NULL,
 	refusals INTEGER NOT NULL,
+	failures INTEGER DEFAULT '0' NOT NULL,
+	rate_limited INTEGER DEFAULT '0' NOT NULL,
+	latency_ms_sum INTEGER DEFAULT '0' NOT NULL,
+	breaker_trips INTEGER DEFAULT '0' NOT NULL,
 	PRIMARY KEY (id)
 );
 CREATE INDEX IF NOT EXISTS ix_provider_calls_daily_account ON provider_calls_daily (account);
 CREATE INDEX IF NOT EXISTS ix_provider_calls_daily_day ON provider_calls_daily (day);
 CREATE INDEX IF NOT EXISTS ix_provider_calls_daily_provider ON provider_calls_daily (provider);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_provider_calls_daily_key ON provider_calls_daily (day, provider, coalesce(account, ''));
 
 CREATE TABLE IF NOT EXISTS search_profile (
 	user_id VARCHAR(64) NOT NULL,
@@ -290,6 +331,10 @@ CREATE TABLE IF NOT EXISTS users (
 	email VARCHAR(320),
 	is_admin BOOLEAN NOT NULL,
 	created_at VARCHAR(32) NOT NULL,
+	role VARCHAR(16) NOT NULL,
+	email_verified BOOLEAN NOT NULL,
+	plan VARCHAR(32) NOT NULL,
+	plan_changed_at VARCHAR(32),
 	PRIMARY KEY (id)
 );
 
@@ -387,12 +432,15 @@ create index if not exists job_embeddings_vector
 -- The agent connects with the service role, which bypasses RLS. When WERA becomes multi-user
 -- (ARCHITECTURE §5, phase 3), add `user_id uuid references auth.users` to each table and a
 -- policy per table -- do not relax this in the meantime.
+alter table admin_audit enable row level security;
 alter table companies enable row level security;
 alter table contact enable row level security;
 alter table crawl_cache enable row level security;
 alter table decisions enable row level security;
+alter table feedback enable row level security;
 alter table intake_runs enable row level security;
 alter table job_preferences enable row level security;
+alter table job_runs enable row level security;
 alter table job_signals enable row level security;
 alter table jobs enable row level security;
 alter table kv enable row level security;

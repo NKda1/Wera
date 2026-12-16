@@ -18,10 +18,9 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
 import logfire
 
-from ..http import check
+from ..http import check, fetch
 
 # A real browser's user agent, naming WERA too: honest about being automated without being the
 # one string every bot rule matches on.
@@ -30,6 +29,8 @@ USER_AGENT = (
 )
 # The product token a robots.txt group would name WERA by. A group for it is obeyed over `*`.
 PRODUCT = "wera"
+# Google reads the first 500 KiB of a robots.txt and ignores the rest; so does WERA (M41, 15 Dec).
+MAX_ROBOTS_BYTES = 500 * 1024
 
 
 @dataclass
@@ -106,16 +107,19 @@ class Robots:
     @staticmethod
     def _read(host: str) -> Rules | None:
         """Redirects followed within the same site — `example.com/robots.txt` commonly sends you
-        to `www.example.com/robots.txt`, and refusing to follow it would read as "don't"."""
+        to `www.example.com/robots.txt`, and refusing to follow it would read as "don't".
+
+        15 Dec (M41): read through `http.fetch`, not a client of its own, so every hop is checked
+        by `netguard` like any other request (a redirect into a private address is unreadable),
+        and the file is read only up to `MAX_ROBOTS_BYTES`."""
         url = f"https://{host}/robots.txt"
         check(url)
         site = host.lower().removeprefix("www.")
         try:
-            with httpx.Client(timeout=15, follow_redirects=True, headers={"user-agent": USER_AGENT}) as client:
-                response = client.get(url)
-        except Exception:  # noqa: BLE001 — unreachable is a "don't", not a crash
+            response = fetch(url, max_bytes=MAX_ROBOTS_BYTES, headers={"user-agent": USER_AGENT}, timeout=15)
+        except Exception:  # noqa: BLE001 — unreachable, or refused on the way, is a "don't", not a crash
             return None
-        final = (response.url.host or "").lower().removeprefix("www.")
+        final = (urlparse(response.url).hostname or "").lower().removeprefix("www.")
         if final != site and not final.endswith(f".{site}"):
             return None
         if response.status_code == 404:

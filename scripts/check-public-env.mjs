@@ -6,8 +6,10 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-// A publishable key is public by design (Supabase's browser key), so it is the one KEY that may be prefixed.
-const BAD = /\bNEXT_PUBLIC_(?![A-Z0-9_]*PUBLISHABLE_KEY\b)[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*/g;
+// A publishable key is public by design (Supabase's browser key), and so is a site key (Turnstile's, which
+// the widget shows in the page; 15 Dec, M42), and PostHog's project key (15 Dec, M46: posthog-js sends it
+// with every event, and it can only write events, never read): the three KEYs that may be prefixed.
+const BAD = /\bNEXT_PUBLIC_(?![A-Z0-9_]*(?:PUBLISHABLE|SITE|POSTHOG)_KEY\b)[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*/g;
 const SELF = "scripts/check-public-env.mjs";
 
 const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { encoding: "utf8" })

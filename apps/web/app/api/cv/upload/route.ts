@@ -1,5 +1,5 @@
 import { forward } from "@/lib/server/agent";
-import { extractCvText } from "@/lib/server/cv-upload";
+import { extractCvText, uploadedFile } from "@/lib/server/cv-upload";
 import { ApiError } from "@/lib/server/http";
 
 /**
@@ -15,17 +15,13 @@ import { ApiError } from "@/lib/server/http";
  * `{ cv }` shape, with no contact (a WERA export carries none), so the caller reads one shape.
  */
 export async function POST(req: Request) {
-  let file: File | null = null;
+  // 15 Dec (M41): the size is checked before the form is read, and the read itself is capped.
+  let file: File;
   try {
-    const form = await req.formData();
-    const value = form.get("file");
-    file = value instanceof File ? value : null;
-  } catch {
+    file = await uploadedFile(req);
+  } catch (err) {
+    if (err instanceof ApiError) return Response.json({ error: { code: err.code, message: err.message } }, { status: err.status });
     return Response.json({ error: { code: "BAD_REQUEST", message: "That upload couldn't be read. Try choosing the file again." } }, { status: 400 });
-  }
-
-  if (!file || !file.name) {
-    return Response.json({ error: { code: "VALIDATION", message: "Choose a file to upload." } }, { status: 422 });
   }
 
   let kind: string;

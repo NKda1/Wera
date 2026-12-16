@@ -1,6 +1,18 @@
+import { TurnstileWidget } from "./TurnstileWidget";
+
 // Sign in, create an account, ask for a reset link, or ask for a sign-in link (5 Dec). A plain form: it
 // posts to the matching route, which sets the session and redirects (no client script needed).
-export function LoginForm({ next, mode }: { next: string; mode: "signin" | "create" | "reset" | "link" }) {
+// 15 Dec (M42): `turnstileSiteKey` puts Cloudflare's bot check above the button (create and link only); its
+// script (loaded by the page) fills a hidden `cf-turnstile-response` field the route verifies.
+export function LoginForm({
+  next,
+  mode,
+  turnstileSiteKey = null,
+}: {
+  next: string;
+  mode: "signin" | "create" | "reset" | "link";
+  turnstileSiteKey?: string | null;
+}) {
   const creating = mode === "create";
   const resetting = mode === "reset";
   const linking = mode === "link";
@@ -29,6 +41,7 @@ export function LoginForm({ next, mode }: { next: string; mode: "signin" | "crea
           />
         </>
       )}
+      {turnstileSiteKey ? <TurnstileWidget siteKey={turnstileSiteKey} /> : null}
       <button type="submit" className="min-h-11 bg-forest-700 px-4 font-semibold text-white">
         {creating ? "Create account" : resetting ? "Send reset link" : linking ? "Send sign-in link" : "Sign in"}
       </button>

@@ -29,7 +29,7 @@ def checked_account(raw: str) -> str:
     return raw
 
 
-def ensure_account(session: Session, account: str, *, email: str | None = None) -> UserRow:
+def ensure_account(session: Session, account: str, *, email: str | None = None, email_verified: bool = False) -> UserRow:
     """The account's row, created the first time it is seen.
 
     A new account gets an empty contact row and default settings, so its screens load; it has no
@@ -38,19 +38,101 @@ def ensure_account(session: Session, account: str, *, email: str | None = None) 
     """
     row = session.get(UserRow, account)
     if row is None:
-        row = UserRow(id=account, email=email, is_admin=account == LOCAL, created_at=iso(now_ms()))
+        local = account == LOCAL
+        from ..config import wera
+
+        # 15 Dec (M47): every new account starts on the default plan (`beta` during the beta).
+        row = UserRow(
+            id=account,
+            email=email,
+            is_admin=local,
+            role="admin" if local else "user",
+            created_at=iso(now_ms()),
+            plan=wera().default_plan,
+        )
         session.add(row)
         session.flush()
         if account != LOCAL:
             _provision(session, account)
-    # The configured admins are admins: the claim is made by the sign-in, which verified the address.
-    if email and email.lower() in admin_emails() and not row.is_admin:
-        row.is_admin = True
+            # 15 Dec (M46): the funnel's first step, sent once this row commits.
+            from ..analytics_events import capture
+
+            capture("signup", account=account, session=session)
     # The sign-in's address, kept current (5 Dec): an email change confirmed in Supabase arrives here as
     # the new address, and the new-jobs email goes to `users.email`.
     if email and row.email != email:
         row.email = email
+    # 15 Dec (M42): the configured admins are admins, and only while they are configured — and only on
+    # an address the sign-in says is confirmed (`x-wera-email-verified`), so an account that merely
+    # typed an admin's address at sign-up gets nothing. A request with no address (the email's off
+    # switch) leaves the role as it was.
+    if email:
+        confirmed_now = email_verified and not row.email_verified
+        row.email_verified = email_verified
+        set_role(session, row, wanted_role(row), via="sign-in")
+        # 15 Dec (M48): the welcome email, on the first confirmed sign-in of a new account (`email_welcome`;
+        # once per account, after this commits, off the request). "New" is a week old at most, so the
+        # accounts made before `email_verified` existed aren't welcomed at their next sign-in.
+        if confirmed_now and account != LOCAL and _is_new(row):
+            from .email_welcome import after_sign_in
+
+            after_sign_in(session, account, email)
     return row
+
+
+# 15 Dec (M48): how old an account can be and still get the welcome email.
+WELCOME_WITHIN_MS = 7 * 24 * 60 * 60 * 1000
+
+
+def _is_new(row: UserRow) -> bool:
+    from ..clock import parse_ms
+
+    try:
+        return now_ms() - parse_ms(row.created_at) <= WELCOME_WITHIN_MS
+    except (TypeError, ValueError):
+        return False
+
+
+def wanted_role(row: UserRow) -> str:
+    """What `ADMIN_EMAILS` says an account is. The local account is always the admin of its install."""
+    if row.id == LOCAL:
+        return "admin"
+    admin = bool(row.email_verified and row.email and row.email.strip().lower() in admin_emails())
+    return "admin" if admin else "user"
+
+
+def set_role(session: Session, row: UserRow, role: str, *, via: str, actor: str = "system") -> bool:
+    """Grant or revoke, keeping `is_admin` in step, and audit a change. True when something changed."""
+    if row.role == role and row.is_admin == (role == "admin"):
+        return False
+    before = row.role
+    row.role, row.is_admin = role, role == "admin"
+    if before != role:
+        from .admin import audit
+
+        audit(
+            session,
+            actor,
+            "role.grant" if role == "admin" else "role.revoke",
+            target=row.id,
+            detail={"from": before, "to": role, "via": via},
+        )
+    return True
+
+
+def sync_admin_roles() -> int:
+    """15 Dec (M42): on start, every account's role from `ADMIN_EMAILS` — granted *and revoked*, so an
+    address taken out of the list stops being an admin at the next start rather than never. Returns how
+    many roles changed."""
+    from sqlalchemy import select
+
+    from ..db.session import transaction
+
+    changed = 0
+    with transaction(LOCAL) as session:
+        for row in session.scalars(select(UserRow)):
+            changed += set_role(session, row, wanted_role(row), via="start")
+    return changed
 
 
 def admin_emails() -> set[str]:
@@ -120,6 +202,7 @@ def scheduled_for(account: str, key: str) -> bool:
 
 
 def is_admin(session: Session) -> bool:
-    """Whether the session's account may do what only an admin may (clearing jobs)."""
+    """Whether the session's account may do what only an admin may (clearing jobs). 15 Dec (M42): the
+    role, which the start-up sync can revoke; `is_admin` only follows it."""
     row: Any = session.get(UserRow, account_of(session))
-    return bool(row is not None and row.is_admin)
+    return bool(row is not None and row.role == "admin")

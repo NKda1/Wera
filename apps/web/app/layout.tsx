@@ -1,5 +1,10 @@
 import type { Metadata, Viewport } from "next";
 import { Instrument_Sans, JetBrains_Mono } from "next/font/google";
+import { headers } from "next/headers";
+import { posthogSettings } from "@/lib/server/analytics";
+import { hostedMode } from "@/lib/server/env";
+import { Analytics } from "@/lib/ui/Analytics";
+import { CookieBanner } from "@/lib/ui/CookieBanner";
 import { THEME_SCRIPT } from "@/lib/ui/ThemeToggle";
 import { ToastProvider } from "@/lib/ui/Toast";
 import "./globals.css";
@@ -28,17 +33,24 @@ export const viewport: Viewport = {
 // Every screen reads live demo state; nothing is prerendered.
 export const dynamic = "force-dynamic";
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // 15 Dec (M42): this response's CSP nonce (`proxy.ts`), for the one inline script Next.js doesn't add.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  // 15 Dec (M46): PostHog, hosted and with a project key only; cookieless until consent (`lib/analytics.ts`).
+  const posthog = posthogSettings();
   return (
     // `suppressHydrationWarning`: the theme script sets `class="dark"` before React hydrates.
     <html lang="en-GB" className={`${instrument.variable} ${jetbrains.variable}`} suppressHydrationWarning>
       <head>
         {/* Before first paint, so a dark page never flashes light. */}
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
       <body>
         <ToastProvider>
           {children}
+          {/* 15 Dec (M43): the cookie choice, hosted only (self-hosted WERA sets no analytics cookie). */}
+          {hostedMode() ? <CookieBanner /> : null}
+          {posthog ? <Analytics apiKey={posthog.key} host={posthog.host} /> : null}
         </ToastProvider>
       </body>
     </html>

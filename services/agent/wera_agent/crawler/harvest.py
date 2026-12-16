@@ -48,6 +48,7 @@ from ..domain.filters import DAY_MS
 from ..http import host_of
 from ..schemas.jobs import Job
 from ..schemas.profile import SearchProfile
+from ..services import kill
 from ..sources import ats_feeds, feeds
 from ..sources.feeds import arbeitnow, himalayas, reed, usajobs
 from ..sources.harvest import _checked, _from_api
@@ -520,6 +521,14 @@ def run(
     """`wera harvest`, and the daily job: each API harvested in turn (or `only` one), inside the
     scheduled reserve and at each host's pace. `dry_run` asks nothing and writes nothing: it says what
     would be asked."""
+    # 15 Dec (M45): an admin's kill switch (`services.kill`): every API skipped, nothing asked, and the
+    # scheduled run recorded as skipped.
+    if not dry_run and kill.killed("harvest"):
+        from ..services import job_runs
+
+        if (tracked := job_runs.current()) is not None:
+            tracked.skip(kill.words("harvest"))
+        return [FeedRun(feed_id, skipped=kill.words("harvest")) for feed_id in ([only] if only else HARVESTED)]
     cfg = config or wera().harvest
     redis = ats_feeds.shared_redis() if redis is _UNSET else redis
     at = now_ms() if now is None else now

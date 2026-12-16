@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 
+from ..analytics_events import capture
 from ..db import state
 from ..db.session import transaction
 from ..email import links as email_links
@@ -14,6 +15,7 @@ from ..errors import ApiError, FullAdNeeded, error_body
 from ..graphs.application import advance
 from ..graphs.intake import run_intake, run_rescore
 from ..llm.gateway import flush_unrecorded
+from ..schemas.account import AccountDeleteIn, AccountErased
 from ..schemas.api import (
     ApplicationList,
     ApplicationPatchIn,
@@ -44,7 +46,17 @@ from ..schemas.api import (
     TestResult,
 )
 from ..schemas.applications import ApplicationWithJob
-from ..schemas.cv import Contact, CvLine, CvProposal, MasterCV, UpgradeIn, UpgradeProposal
+from ..schemas.cv import (
+    Contact,
+    CvLine,
+    CvProposal,
+    ImproveIn,
+    ImproveKeywords,
+    ImproveProposal,
+    MasterCV,
+    UpgradeIn,
+    UpgradeProposal,
+)
 from ..schemas.cv_file import CvFile, CvFileIn, CvPreview
 from ..schemas.cv_insights import CvInsights, MasterCvPreview
 from ..schemas.cv_profile import CvProfile
@@ -54,6 +66,7 @@ from ..schemas.learning import SuggestionList
 from ..schemas.letter import MasterLetter, MasterLetterIn, MasterLetterParseIn
 from ..schemas.pack import AtsCompare, AtsReport, WritingReport
 from ..schemas.persona import JobPreferences, PersonaOptions
+from ..schemas.plans import PlanUsage
 from ..schemas.profile import SavedProfile, SearchProfile
 from ..schemas.runs import Estimate, IntakeRun, RunIds
 from ..schemas.settings import SettingsPatch, SettingsResponse
@@ -67,11 +80,13 @@ from ..schemas.upskills import (
     UpskillsVersion,
 )
 from ..services.accounts import ensure_account
+from ..services.admin import audit as admin_audit
 from ..services.store import Store
 
 # Aliased: this module already has a `get_settings` *route*, which would shadow it.
 from ..settings import get_settings as environment
 from ..tasks import spawn
+from .admin import Admin
 
 router = APIRouter()
 
@@ -89,7 +104,12 @@ def store(request: Request) -> Iterator[Store]:
         # The account's row is created in its own transaction, so a request that then fails (a
         # missing CV, say) cannot roll the new account back with it (M2).
         with transaction(account) as session:
-            ensure_account(session, account, email=request.state.email if hasattr(request.state, "email") else None)
+            ensure_account(
+                session,
+                account,
+                email=getattr(request.state, "email", None),
+                email_verified=getattr(request.state, "email_verified", False),
+            )
         # The session is the request's account's (set by the middleware, `main.create_app`).
         with transaction(account) as session:
             s = Store(session)
@@ -186,18 +206,21 @@ def import_job(s: S, body: Annotated[ImportUrlIn | ImportTextIn, Body()]) -> Sco
 
 
 @router.get("/jobs/clear")
-def clear_preview(s: S) -> JobsCleared:
+def clear_preview(_admin: Admin, s: S) -> JobsCleared:
     """SRCH-27: what "Clear jobs" would remove, for the confirm to name. Gated like the clear."""
     return s.clear_preview()
 
 
 @router.post("/jobs/clear")
-def clear_jobs(s: S) -> JobsCleared:
+def clear_jobs(actor: Admin, s: S) -> JobsCleared:
     """SRCH-27: delete every job, application and pack, so the next search starts from nothing.
 
     A testing control (`allow_clear_jobs`). The CV, profile, settings and both spend ledgers stay.
+    15 Dec (M42): an admin action (`require_admin`: the role, and aal2 when hosted), audited.
     """
-    return s.clear_jobs()
+    cleared = s.clear_jobs()
+    admin_audit(s.s, actor, "jobs.clear", target=actor, detail=cleared.model_dump(by_alias=True))
+    return cleared
 
 
 @router.get("/jobs/{job_id}")
@@ -673,6 +696,9 @@ def put_cv(s: S, body: MasterCV, replace: bool = False, fresh: bool | None = Non
     """An edit by default, which never deletes anything. `replace` is a new CV from an upload or
     import, where `fresh` chooses between keeping the jobs (re-scored) and starting over (18 Nov)."""
     version = s.put_cv(body, replace=replace, fresh=fresh)
+    if replace:
+        # 15 Dec (M46): a new CV from an upload or import; an edit isn't a funnel step.
+        capture("cv_uploaded", {"version": version, "fresh": bool(fresh)}, session=s.s)
     return CvVersion(version=version, cleared_jobs=s.cleared_jobs)
 
 
@@ -729,6 +755,29 @@ def upgrade_cv(s: S, body: UpgradeIn) -> UpgradeProposal:
     from ..services import cv_upgrade
 
     return cv_upgrade.propose(s.s, s.cv(), body)
+
+
+@router.get("/cv/improve/keywords")
+def improve_keywords(s: S) -> ImproveKeywords:
+    """15 Dec (M49): "Improve with Luna", step one — the keywords the person's jobs ask for that the CV
+    backs (offered by default) and the gaps (ticked only where true). From the Upskills report; no
+    model call."""
+    from ..services import cv_improve
+
+    return cv_improve.keywords(s.s, s.cv(), s.get_profile(), s.now)
+
+
+@router.post("/cv/improve")
+def improve_cv(s: S, body: ImproveIn) -> ImproveProposal:
+    """15 Dec (M49): "Improve with Luna" — the summary, every bullet and the skills list rewritten
+    shorter and stronger with the allowed keywords (one `cv.improve` call, each line held to its
+    original). Saves nothing: the page stages the lines the person accepts, and "Update CV" saves.
+    422 before any call for a CV with no lines, or a ticked gap that isn't on the list now."""
+    from ..services import cv_improve
+
+    cv, profile = s.cv(), s.get_profile()
+    offered = cv_improve.keywords(s.s, cv, profile, s.now)
+    return cv_improve.propose(s.s, cv, body, offered=offered, titles=list(profile.titles))
 
 
 @router.get("/cv/lines")
@@ -789,6 +838,12 @@ def get_profile(s: S) -> SearchProfile:
 @router.put("/profile")
 def put_profile(s: S, body: SearchProfile) -> SavedProfile:
     saved = s.put_profile(body)
+    # 15 Dec (M46): counts only, never the titles or places themselves.
+    capture(
+        "profile_saved",
+        {"titles": len(saved.titles), "countries": len(saved.countries), "moved": s.where_change is not None},
+        session=s.s,
+    )
     return SavedProfile(**saved.model_dump(), refiltered=s.where_change)
 
 
@@ -896,3 +951,39 @@ def email_unsubscribe(body: EmailOffIn, request: Request) -> Response:
 @router.post("/settings/test/{provider}")
 def test_provider(s: S, provider: str) -> TestResult:
     return s.test_provider(provider)
+
+
+# ---- account (15 Dec, M43) ----
+
+
+@router.delete("/account")
+def delete_account(body: AccountDeleteIn, request: Request) -> AccountErased:
+    """Erase the account and everything WERA keeps for it (`services/erase.py`), its Supabase sign-in
+    included. The body is the typed confirmation. No `Store` dependency: that would hold a transaction
+    open on the rows being deleted, and create the account again first. The local account is refused."""
+    from ..services import erase
+
+    done = erase.erase_account(request.state.account)
+    return AccountErased(rows=done.rows, redis_keys=done.redis_keys, threads=done.threads, auth_user=done.auth_user)
+
+
+@router.get("/account/plan")
+def account_plan(s: S) -> PlanUsage:
+    """15 Dec (M47): the account's plan, its limits and what it has used of each, for Settings' "Your plan"."""
+    from ..services import plans
+
+    return plans.usage(s)
+
+
+@router.get("/account/export")
+def export_account(request: Request) -> Response:
+    """Everything WERA keeps for the account, as a zip of JSON: one file per table, its rows only."""
+    from ..services import erase
+
+    account = request.state.account
+    body = erase.export_zip(account)
+    return Response(
+        body,
+        media_type="application/zip",
+        headers={"content-disposition": 'attachment; filename="wera-data.zip"', "cache-control": "no-store"},
+    )

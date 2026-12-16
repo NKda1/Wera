@@ -60,7 +60,7 @@ import logfire
 from ..domain import dedupe, places
 from ..domain.dedupe import canonical_url
 from ..errors import ApiError
-from ..http import host_of, is_denied, request
+from ..http import check, fetch, host_of, is_denied
 from ..tenancy import carried
 from . import ats_tenants, firecrawl_search, normalise
 from .postings import links_from_urls, next_page, posting_links
@@ -90,20 +90,24 @@ class Refused(Exception):
 def fetch_page(url: str) -> str | None:
     """The page over plain HTTP: its HTML on a 200, None otherwise (unreachable, a 404, a 500).
     Raises `Refused` when the site says no. A 200 is what earns a page a render, so nothing else
-    may come back as HTML."""
+    may come back as HTML.
+
+    15 Dec (M41): redirects are followed by `http.fetch`, which checks every hop, and the body is
+    read only up to `MAX_PAGE_BYTES`. The address asked for is checked first and its refusal
+    raised, as before; a hop refused on the way (LinkedIn, a private address) reads nothing."""
+    check(url)
     try:
-        response = request("GET", url, follow_redirects=True, headers={"user-agent": USER_AGENT})
+        response = fetch(url, max_bytes=MAX_PAGE_BYTES, headers={"user-agent": USER_AGENT})
     except ApiError:
-        raise
+        return None  # a redirect to somewhere WERA doesn't go
     except Exception:  # noqa: BLE001 — an unreachable page is one fewer page of links, nothing more
         return None
-    html = response.content[:MAX_PAGE_BYTES].decode(response.encoding or "utf-8", errors="replace")
+    html = response.text
     title = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
     why = refusal(response.status_code, title.group(1) if title else "")
     if why:
         raise Refused(why)
-    # A redirect is followed by httpx, past `http.check`: one that lands on LinkedIn read nothing.
-    if is_denied(str(response.url)):
+    if is_denied(response.url):
         return None
     return html if response.status_code == 200 else None
 

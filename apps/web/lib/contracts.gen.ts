@@ -60,6 +60,7 @@ export type Liveness = "open" | "unverified" | "unreachable" | "gone";
 export type Urgency = "today" | "this_week" | "two_weeks" | "older" | "unknown";
 export type MoveKind = "qualification" | "tool" | "skill";
 export type SkillStatus = "covered" | "quick_win" | "missing";
+export type PlanName = "beta" | "standard" | "pro";
 export type PostedPrecision = "exact" | "approximate" | "unknown";
 export type Recency = "24h" | "7d" | "21d";
 export type SecretStatus = "set" | "missing" | "invalid";
@@ -67,12 +68,114 @@ export type SuggestionKind = "exclude_term" | "remove_title" | "add_title" | "ad
 export type UpgradeKind = "new_role" | "add_to_role" | "new_project" | "add_to_project";
 
 /**
+ * What `DELETE /account` removed: rows by table, Redis keys and entries, graph threads, and
+ * whether the Supabase sign-in went too (false self-hosted, where there is none).
+ */
+export interface AccountErased {
+  authUser: boolean;
+  redisKeys: number;
+  rows: {
+    [k: string]: number;
+  };
+  threads: number;
+}
+/**
  * A line that states a number, with the numbers isolated from it.
  */
 export interface Achievement {
   bulletId: string;
   metrics: string[];
   text: string;
+}
+export interface AdminAccount {
+  adminBudgetUsd?: number;
+  createdAt: string;
+  email?: string;
+  id: string;
+  lastRunAt?: string;
+  plan: "beta" | "standard" | "pro";
+  role: "user" | "admin";
+  spentThisWeekUsd: number;
+  weeklyBudgetUsd: number;
+}
+export interface AdminAudit {
+  action: string;
+  actor: string;
+  at: string;
+  detail: {
+    [k: string]: unknown;
+  };
+  id: number;
+  target?: string;
+}
+export interface AdminBalances {
+  alerted: string[];
+  checkedAt: string;
+  rows: BalanceRow[];
+}
+/**
+ * One balance from the six-hourly check (`services.balances`).
+ */
+export interface BalanceRow {
+  daysLeft: number | null;
+  fractionLeft: number | null;
+  left: number | null;
+  low: boolean;
+  name: "openrouter" | "firecrawl" | "serper" | "database";
+  note: string | null;
+  ok: boolean;
+  total: number | null;
+  unit: "usd" | "credits" | "mb";
+}
+export interface AdminFeedback {
+  account: string;
+  at: string;
+  email?: string;
+  id: number;
+  message: string;
+  page?: string;
+  rating?: number;
+}
+export interface AdminFeedbackList {
+  items: AdminFeedback[];
+}
+export interface AdminForecast {
+  balances: AdminBalances | null;
+  rows: ForecastRow[];
+}
+/**
+ * One provider's month: Serper and Firecrawl in credits (against `guard.monthly`), the models in
+ * dollars (against the OpenRouter key's credit, from the last balance check).
+ */
+export interface ForecastRow {
+  avgDaily7D: number;
+  daysLeft: number | null;
+  daysToReset: number;
+  left: number | null;
+  low: boolean;
+  monthToDate: number;
+  plan: number | null;
+  provider: string;
+  unit: "credits" | "usd";
+  used7D: number;
+  weeklyBudgetUsd: number | null;
+}
+export interface AdminOverview {
+  accounts: AdminAccount[];
+  audit: AdminAudit[];
+  providers?: AdminProvider[];
+  providersNote?: string;
+}
+/**
+ * One provider's row from `wera providers status` (SRCH-33).
+ */
+export interface AdminProvider {
+  answers: number;
+  daily?: number;
+  openFor: number;
+  provider: string;
+  usedToday: number;
+  why?: string;
 }
 export interface AnswerItem {
   answer: string | null;
@@ -989,6 +1092,10 @@ export interface FamilyShare {
   label: string;
   nearMisses: number;
 }
+export interface FeedbackSaved {
+  at: string;
+  id: number;
+}
 /**
  * Sub-scores as produced by the scoring model. The total is never model output (MATCH-04).
  */
@@ -1073,7 +1180,69 @@ export interface FoundOn {
   page?: string;
   site: string;
 }
+/**
+ * A keyword the jobs ask for that the CV doesn't show anywhere: worked in only when ticked.
+ */
+export interface ImproveGap {
+  jobs: number;
+  term: string;
+}
+/**
+ * `GET /cv/improve/keywords`: what Luna may work into the CV — the backed terms, offered by
+ * default — and the gaps, offered as a checklist the person ticks only where they're true.
+ */
+export interface ImproveKeywords {
+  backed: ImproveTerm[];
+  gaps: ImproveGap[];
+  jobs: number;
+}
+/**
+ * A keyword the jobs ask for that the CV backs: a quick win (a line shows it, the skills list
+ * doesn't) or a skill the list names. `where` is the line or list that shows it.
+ */
+export interface ImproveTerm {
+  jobs: number;
+  status: "quick_win" | "listed";
+  term: string;
+  where: string;
+}
+/**
+ * One bullet Luna changed, by its id (CV-04: the id stays), with the role or project it's under.
+ */
+export interface ImproveLine {
+  after: string;
+  before: string;
+  id: string;
+  keywords: string[];
+  roleId: string;
+}
+/**
+ * What Luna changed, line by line; unchanged lines are left out. `unused` are the keywords she
+ * was allowed and didn't work in anywhere. Saves nothing: the page stages the accepted lines.
+ */
+export interface ImproveProposal {
+  lines: ImproveLine[];
+  model: string;
+  skills?: ImproveSkills;
+  summary?: ImproveSummary;
+  unused: string[];
+}
+/**
+ * The skills list tidied: deduplicated, cased and ordered, with any keywords `added`. Every name
+ * in `after` is a skill in `before` (the same name up to case, spaces, dots and hyphens) or in `added`.
+ */
+export interface ImproveSkills {
+  added: string[];
+  after: string[];
+  before: string[];
+}
+export interface ImproveSummary {
+  after: string;
+  before: string;
+  keywords: string[];
+}
 export interface InboxSettings {
+  address?: string;
   emailsThisWeek: number;
   folder: string;
   label: string;
@@ -1324,6 +1493,19 @@ export interface JobsCleared {
   jobs: number;
 }
 /**
+ * The switches in force: config/wera.yaml's, with an admin's override over them (`services.kill`).
+ */
+export interface KillSwitches {
+  crawler: boolean;
+  harvest: boolean;
+  providers: string[];
+  providersOff: string[];
+  scoring: boolean;
+  search: boolean;
+  setAt: string | null;
+  setBy: string | null;
+}
+/**
  * What a regenerated profile would do to one list field (PRF-04).
  */
 export interface ListDiff {
@@ -1522,6 +1704,27 @@ export interface PlaceOption {
   name: string;
   region: string;
   searched: boolean;
+}
+/**
+ * The account's plan, its effective limits (`services.plans.plan_limits`) and what it has used.
+ * `applies` is false self-hosted (and for the local account): then the limits are the platform's, and
+ * the searches and Serper caps are None (none).
+ */
+export interface PlanUsage {
+  adminBudget: boolean;
+  applies: boolean;
+  changedAt?: string;
+  firecrawlPerWeek: number;
+  firecrawlThisWeek: number;
+  plan: PlanName;
+  scoresPerDay: number;
+  scoresToday: number;
+  searchesPerDay?: number;
+  searchesToday: number;
+  serperPerMonth?: number;
+  serperThisMonth?: number;
+  spentThisWeekUsd: number;
+  weeklyBudgetUsd: number;
 }
 /**
  * One search the Strategist will send (SRCH-20, stage 1). Built in code from the parsed CV and

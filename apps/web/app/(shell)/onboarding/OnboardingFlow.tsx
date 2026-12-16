@@ -9,9 +9,11 @@ import { countryName } from "@/lib/regions";
 import type { CvProposal, JobPreferences, PersonaOptions, SearchProfile, SiteOption } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { ContactFound } from "@/lib/ui/ContactFound";
+import { useToast } from "@/lib/ui/Toast";
 
 import { MasterLetterCard } from "../cv/_components/MasterLetterCard";
 import { JobPreferencesForm } from "./_components/JobPreferencesForm";
+import { startFirstSearch } from "./_lib/firstSearch";
 import { fromPersona, questionErrors, toPersona, unanswered } from "./_lib/persona";
 import { nextStep, type Step, STEP_LABELS, STEPS } from "./_lib/steps";
 
@@ -23,6 +25,7 @@ import { nextStep, type Step, STEP_LABELS, STEPS } from "./_lib/steps";
 // which every pack's letter is adapted from; skipping it saves nothing and the gate never asks for it.
 export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[]; options: PersonaOptions; persona: JobPreferences | null }) {
   const router = useRouter();
+  const toast = useToast();
   const [step, setStep] = useState<Step>("qa");
   const [answers, setAnswers] = useState(() => fromPersona(persona));
   const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
@@ -85,7 +88,13 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
   const saveProfile = () =>
     run(async () => {
       if (!proposal) return;
-      await api.putProfile(proposal);
+      const saved = await api.putProfile(proposal);
+      // 15 Dec (M46): the first search starts here, so /jobs opens on its progress rather than an empty
+      // list and a button to find. Not if one is already running; a search that can't start is a note.
+      const first = await startFirstSearch(saved, api.startRun);
+      if (first.started === false && first.message) {
+        toast({ tone: "attention", message: `${first.message} Start a search from Jobs when you're ready.` });
+      }
       router.replace("/jobs");
       router.refresh();
     });

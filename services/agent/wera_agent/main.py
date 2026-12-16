@@ -10,8 +10,11 @@ import logfire
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import errors, tasks, watchdog
+from . import errors, ratelimit, tasks, watchdog
 from .api import scheduler
+from .api.admin import router as admin_router
+from .api.admin_ops import router as admin_ops_router
+from .api.feedback import router as feedback_router
 from .api.routes import router
 from .clock import now_ms
 from .code_version import code_version
@@ -19,7 +22,7 @@ from .db.session import transaction
 from .errors import ApiError
 from .logging import configure as configure_logging
 from .observability import configure as configure_observability
-from .services.accounts import admin_emails, checked_account
+from .services.accounts import admin_emails, checked_account, sync_admin_roles
 from .services.seed import is_seeded, seed
 from .settings import get_settings
 from .tenancy import LOCAL, acting_for
@@ -42,6 +45,11 @@ def ensure_database() -> int:
     with transaction() as session:
         if not is_seeded(session):
             seed(session, now_ms())
+    # 15 Dec (M42): admin roles from ADMIN_EMAILS, granted and revoked, so a removed address stops being
+    # an admin at this start.
+    changed = sync_admin_roles()
+    if changed:
+        logfire.info("Admin roles brought in line with ADMIN_EMAILS: {count} changed", count=changed)
     return settle_orphaned_runs()
 
 
@@ -187,7 +195,8 @@ def create_app(*, manage_database: bool = True) -> FastAPI:
 
     @app.middleware("http")
     async def require_token(request: Request, call_next):
-        if request.url.path == "/healthz":
+        # 15 Dec (M45): `/readyz` too — an uptime pinger has no token, and it answers only true/false and ages.
+        if request.url.path in ("/healthz", "/readyz"):
             return await call_next(request)
         expected = get_settings().agent_token
         given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
@@ -205,18 +214,55 @@ def create_app(*, manage_database: bool = True) -> FastAPI:
         except ApiError as refused:
             return JSONResponse(errors.error_body(refused.code, refused.message), status_code=refused.status)
         email = request.headers.get("x-wera-email")
+        # 15 Dec (M42): whether the sign-in says the address is confirmed, and the session's assurance level
+        # (`aal2` after a second factor). Believed for the same reason as the account: the service token.
+        verified = request.headers.get("x-wera-email-verified", "").strip().lower() == "true"
         # An admin's sign-in can open the local account, where a self-hosted install already has its data.
         # Only when asked (`WERA_ADMIN_LOCAL_ACCOUNT`): on Supabase the admin's data is under their own id (1 Dec).
-        if get_settings().wera_admin_local_account and email and email.strip().lower() in admin_emails():
+        # 15 Dec (M42): and only for a confirmed address.
+        if get_settings().wera_admin_local_account and verified and email and email.strip().lower() in admin_emails():
             account = LOCAL
+        # 15 Dec (M42): a per-account limit behind the web app's (`ratelimit`); passes when Redis can't count.
+        wait = ratelimit.check(account)
+        if wait is not None:
+            return JSONResponse(
+                errors.error_body("RATE_LIMITED", "Too many requests just now. Try again in a minute."),
+                status_code=429,
+                headers={"Retry-After": str(wait)},
+            )
         request.state.account = account
         request.state.email = email
+        request.state.email_verified = verified
+        request.state.aal = request.headers.get("x-wera-aal")
         with acting_for(account):
             return await call_next(request)
 
-    @app.get("/healthz")
-    def healthz() -> dict:
-        return {"ok": True, "demoMode": get_settings().wera_demo_mode, "codeVersion": started_with}
+    @app.get("/healthz", response_model=None)
+    def healthz(deep: bool = False) -> dict | JSONResponse:
+        if not deep:
+            return {"ok": True, "demoMode": get_settings().wera_demo_mode, "codeVersion": started_with}
+        # 15 Dec (M44): `?deep=1` adds the database, Redis and the scheduler's heartbeat, and answers 503
+        # when any fails. Plain `/healthz` stays as it was: the container's check is "the process is up".
+        from .services.job_runs import deep_health
+
+        ok, checks = deep_health()
+        body = {"ok": ok, "demoMode": get_settings().wera_demo_mode, "codeVersion": started_with, "checks": checks}
+        return body if ok else JSONResponse(body, status_code=503)
+
+    @app.get("/readyz", response_model=None)
+    def readyz() -> JSONResponse:
+        """15 Dec (M45): ready to serve — the database answers `select 1`, Redis a ping, and the scheduler's
+        heartbeat is fresh (`job_runs.deep_health`). 200 or 503, for an uptime pinger (docs/wiki/Runbooks.md).
+        No token, like `/healthz`."""
+        from .services.job_runs import deep_health
+
+        ok, checks = deep_health()
+        return JSONResponse({"ok": ok, "checks": checks}, status_code=200 if ok else 503)
 
     app.include_router(router)
+    app.include_router(admin_router)
+    # 15 Dec (M45): the admin page's forecast and kill switches.
+    app.include_router(admin_ops_router)
+    # 15 Dec (M46): the Feedback button, and the admin page's list of it.
+    app.include_router(feedback_router)
     return app

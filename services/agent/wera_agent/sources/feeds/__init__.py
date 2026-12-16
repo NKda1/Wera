@@ -39,7 +39,8 @@ from ...config import FeedConfig, wera
 from ...domain.places import COUNTRIES
 from ...http import request
 from ...settings import get_settings
-from ..provider_guard import Guard, answer_key
+from ..provider_guard import OFF_HOW, Guard, answer_key
+from ..provider_telemetry import Call, observed
 
 if TYPE_CHECKING:
     from ...schemas.profile import SearchProfile
@@ -58,6 +59,8 @@ REFUSED_HOW = {
     "account_share": "your share of the day is used",
     # 9 Dec (M35): a harvest or pre-warm call its host's rate limiter gave no turn (`paced`).
     "throttled": "no turn from its rate limiter",
+    # 15 Dec (M45): a provider an admin switched off (`services.kill`).
+    "provider_off": "switched off by an admin",
 }
 # Level words a job title carries, kept apart from the role so an API can be asked for both the
 # way it searches best ("graduate" in the title, "software engineer" anywhere).
@@ -253,6 +256,8 @@ def call(
         feed_id, key_url or url, sorted((key_params if key_params is not None else params).items()), kwargs.get("json")
     )
     refused: list[str] = []
+    # 15 Dec (M45): what the span says came of the call (`provider_telemetry.observed`).
+    seen = Call()
 
     def fetch() -> Any | None:
         # 9 Dec (M35): a harvest's or pre-warm's turn from the crawler's rate limiter comes first, so a
@@ -278,23 +283,29 @@ def call(
                 if attempt < JOB_API_RETRIES:
                     guard.sleep(JOB_API_BACKOFF_SECONDS[attempt])
                     continue
-                guard.failed(type(exc).__name__)
+                if seen is not None:
+                    seen.sent(type(exc).__name__)
+                _opened(seen, guard.failed(type(exc).__name__))
                 return None
+            if seen is not None:
+                seen.sent(response.status_code)
             if response.status_code >= 500 and attempt < JOB_API_RETRIES:
                 guard.sleep(JOB_API_BACKOFF_SECONDS[attempt])
                 continue
             break
         if response.status_code == 429:
             guard.trip("HTTP 429")
+            _opened(seen, True)
             return None
         if response.status_code in (401, 403):
             # 9 Dec: a refusal of WERA itself — a key, or the server's address not registered
             # (Careerjet's) — doesn't clear in a minute. On 10 Dec Careerjet answered 403 to every
             # one of a search's calls; its breaker stays open an hour instead, for every search.
             guard.trip(f"HTTP {response.status_code}: WERA was refused", seconds=REFUSED_SECONDS)
+            _opened(seen, True)
             return None
         if response.status_code >= 500:
-            guard.failed(f"HTTP {response.status_code}")
+            _opened(seen, guard.failed(f"HTTP {response.status_code}"))
             return None
         if response.status_code != 200:
             logfire.warn("{feed} answered HTTP {status}", feed=feed_id, status=response.status_code, body=response.text[:200])
@@ -304,7 +315,9 @@ def call(
         except json.JSONDecodeError:
             return None
 
-    with logfire.span("provider {feed}", feed=feed_id) as span:
+    # 15 Dec (M45): the span carries the provider, endpoint, status, latency, breaker, quota and account hash,
+    # and the call is counted in `provider.calls`/`provider.latency` and the day's rollup (`provider_telemetry`).
+    with observed(feed_id, url, guard=guard, span_name="provider {feed}", call=seen, feed=feed_id):
         if remember:
             value, how = guard.shared(key, fetch, breaker=True)
         elif seconds := guard.open_for():
@@ -312,11 +325,29 @@ def call(
         else:
             value = fetch()
             how = "fetched" if value is not None else "failed"
-        span.set_attribute("how", how)
+        seen.span.set_attribute("how", how)
+        if not seen.went:
+            seen.status = _unsent(how, refused)
     if value is None and refused:
         # The reason a run's summary shows (31 Nov), in the words the guard gave for it.
-        return None, REFUSED_HOW[refused[0]]
+        return None, REFUSED_HOW.get(refused[0], refused[0])
     return value, how
+
+
+def _opened(seen: Call | None, opened: bool) -> None:
+    """15 Dec (M45): this call opened the breaker, for its span's `breaker_state`."""
+    if seen is not None and opened:
+        seen.breaker = "open"
+
+
+def _unsent(how: str, refused: list[str]) -> str:
+    """15 Dec (M45): a call that sent nothing, as its span's status: a shared answer, a breaker (or an admin's
+    switch) that held it back, or a refusal of the meter's or the pacer's."""
+    if how in ("cached", "coalesced"):
+        return "cached"
+    if how.startswith("breaker open") or how == OFF_HOW:
+        return "breaker_open"
+    return "refused" if refused else how
 
 
 # 9 Dec (M35): the turn a harvest's or pre-warm's calls wait for (`paced`), by the URL about to be asked.

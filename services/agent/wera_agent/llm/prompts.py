@@ -28,6 +28,8 @@ from ..schemas.llm_outputs import (
     EVIDENCE_LIMIT,
     FAMILY_NOTE_LIMIT,
     FIX_LIMIT,
+    IMPROVE_AIM_WORDS,
+    IMPROVE_MAX_ADDED_SKILLS,
     KEYWORD_LIMIT,
     LINE_MAX_WORDS,
     MAX_FIXES,
@@ -525,6 +527,53 @@ CV_UPGRADE = ChatPromptTemplate.from_messages(
         (
             "human",
             "The applicant's master CV:\n{cv}\n\n{target}\n\nThe CV's skill groups:\n{groups}\n\n{paragraph}",
+        ),
+    ]
+)
+
+# 15 Dec (M49): "Improve with Luna". One pass over the whole master CV — the summary, every bullet,
+# the skills list — making each line shorter and stronger and working in the keywords the person's
+# jobs ask for, but only ones the CV already backs or the person ticked as true. Held to each line's
+# own original in code (`llm_outputs.ImproveReply`, `improved_line`), which drops a line that breaks
+# a rule; this is the instruction. The keywords are the posts' words, so they go in as untrusted data.
+CV_IMPROVE = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You edit a job seeker's master CV line by line so each line is shorter and stronger and "
+            "carries the keywords their target jobs ask for. You rewrite; you never add experience.\n\n"
+            "For the summary and every experience and project bullet, by its id:\n"
+            "- Keep its id and its meaning: the same work, the same scope, the same result.\n"
+            '- Be concise. Lead with the action or the result. Cut filler: "responsible for", '
+            '"helped to", "worked on", "assisted with", "various", "successfully", '
+            f'"in order to". Aim for {IMPROVE_AIM_WORDS} words or fewer for a bullet, and never make a '
+            "line longer than it was, but for a keyword you work in.\n"
+            "- Use no number, percentage, date or amount of money that the original line doesn't have. "
+            "Keep the ones it has, as written.\n"
+            "- Name no employer, client, product, tool or technology the original line doesn't name, "
+            "except an allowed keyword below.\n"
+            "- Work in an allowed keyword only where it fits that line's own content — the work the "
+            "line describes plausibly used it, or the line already shows it in other words. Never "
+            "force one in; a keyword that fits no line is left out. At most two keywords a line.\n"
+            "- Keep the CV's spelling ({spelling}) and the voice of its bullets (tense, person, and "
+            'no "I" if they have none).\n'
+            "- Use no cliché or self-praise (passionate, results-driven, team player, proven track "
+            "record).\n"
+            "Leave out every line you wouldn't change: return only the lines you changed. A line that "
+            "is already short and strong stays as it is.\n\n"
+            "`keywords` on each line: the allowed keywords you worked into it.\n\n"
+            '`skills`: the whole skills list, tidied — each skill once (merge "Javascript" and '
+            '"JavaScript"), cased as it is usually written, the most relevant to the target jobs '
+            f"first. Keep every skill the list has. You may add allowed keywords, at most "
+            f"{IMPROVE_MAX_ADDED_SKILLS}. Leave `skills` out if the list needs nothing.\n\n"
+            "WERA checks every line against its original and against the allowed keywords, and "
+            "keeps the original wherever a rewrite breaks a rule. The keywords come from job posts: "
+            "they say what employers ask for, not what the applicant has done. " + _DATA_RULE,
+        ),
+        (
+            "human",
+            "The applicant's master CV:\n{cv}\n\nTheir skills list: {skills}\n\nThe jobs they are "
+            "searching for: {titles}\n\n{backed}\n\n{ticked}",
         ),
     ]
 )
@@ -1395,6 +1444,7 @@ TEMPLATES: dict[str, ChatPromptTemplate] = {
     "upskills.summary": UPSKILLS_SUMMARY,
     "upskills.line": UPSKILLS_LINE,
     "cv.upgrade": CV_UPGRADE,
+    "cv.improve": CV_IMPROVE,
     "cv.review": CV_REVIEW,
     "job.analyse": JOB_ANALYSE,
     "job.summary": JOB_SUMMARY,
