@@ -1788,10 +1788,19 @@
         },
         "cv": {
           "$ref": "#/$defs/MasterCV"
+        },
+        "readBy": {
+          "default": "model",
+          "enum": [
+            "model",
+            "rules"
+          ],
+          "type": "string"
         }
       },
       "required": [
-        "cv"
+        "cv",
+        "readBy"
       ],
       "title": "CvProposal",
       "type": "object"
@@ -2443,6 +2452,34 @@
       "title": "FamilyShare",
       "type": "object"
     },
+    "FamilySuggestion": {
+      "description": "19 Dec: a role family the CV points to, for onboarding's \"Roles you fit\" (`role_family.suggest`).\n`evidence` is the CV lines that back it (role, project and degree titles), in CV order.",
+      "properties": {
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "family": {
+          "$ref": "#/$defs/RoleFamily"
+        },
+        "fit": {
+          "$ref": "#/$defs/Fit"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "family",
+        "label",
+        "fit",
+        "evidence"
+      ],
+      "title": "FamilySuggestion",
+      "type": "object"
+    },
     "FeedbackSaved": {
       "properties": {
         "at": {
@@ -2458,6 +2495,14 @@
       ],
       "title": "FeedbackSaved",
       "type": "object"
+    },
+    "Fit": {
+      "enum": [
+        "strong",
+        "good",
+        "stretch"
+      ],
+      "type": "string"
     },
     "FitEvidence": {
       "description": "Sub-scores as produced by the scoring model. The total is never model output (MATCH-04).",
@@ -3375,6 +3420,10 @@
         "dedupeKey": {
           "type": "string"
         },
+        "descriptionClipped": {
+          "default": false,
+          "type": "boolean"
+        },
         "descriptionMd": {
           "anyOf": [
             {
@@ -3521,6 +3570,7 @@
         "firstSeen",
         "lastSeen",
         "status",
+        "descriptionClipped",
         "employerNamed"
       ],
       "title": "Job",
@@ -5614,6 +5664,10 @@
         "dedupeKey": {
           "type": "string"
         },
+        "descriptionClipped": {
+          "default": false,
+          "type": "boolean"
+        },
         "descriptionMd": {
           "anyOf": [
             {
@@ -5783,6 +5837,7 @@
         "firstSeen",
         "lastSeen",
         "status",
+        "descriptionClipped",
         "fit",
         "urgency",
         "liveness",
@@ -6196,6 +6251,29 @@
         "maxScoredPerDay"
       ],
       "title": "SettingsResponse",
+      "type": "object"
+    },
+    "ShortlistHead": {
+      "description": "21 Dec (page speed): what the Jobs screen needs above its list \u2014 the searches running and the\nchannels \u2014 read in a few statements, so the list needn't wait for the whole `ShortlistMeta`.",
+      "properties": {
+        "activeRunIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "channels": {
+          "items": {
+            "$ref": "#/$defs/ChannelSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "activeRunIds",
+        "channels"
+      ],
+      "title": "ShortlistHead",
       "type": "object"
     },
     "ShortlistMeta": {

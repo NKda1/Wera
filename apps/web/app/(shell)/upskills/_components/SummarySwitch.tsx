@@ -13,7 +13,7 @@ export function SummarySwitch({ on, onChange, disabled }: { on: boolean; onChang
       aria-label="AI summary"
       disabled={disabled}
       onClick={() => onChange(!on)}
-      className="inline-flex items-center gap-2 text-small font-semibold text-ink disabled:opacity-60 pointer-coarse:min-h-10"
+      className="inline-flex items-center gap-2 text-small font-semibold text-ink disabled:cursor-not-allowed disabled:text-ink-2 pointer-coarse:min-h-10"
     >
       <span
         aria-hidden="true"

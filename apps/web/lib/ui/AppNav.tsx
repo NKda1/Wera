@@ -28,7 +28,13 @@ export function AppNav({ counts, layout }: { counts: NavCounts; layout: "sidebar
   }, [bar, pathname]);
   return (
     <nav aria-label="Main" className={cn(bar && "min-w-0 flex-1")}>
-      <ul ref={list} style={bar ? fade : undefined} className={cn(bar ? "scrollbar-none -mr-4 flex gap-1 overflow-x-auto pr-4" : "flex flex-col gap-1")}>
+      {/* `relative` keeps the counts' screen-reader text (absolutely placed) inside the scrolling list,
+          where it would otherwise widen the page on a phone. */}
+      <ul
+        ref={list}
+        style={bar ? fade : undefined}
+        className={cn(bar ? "scrollbar-none relative -mr-4 flex gap-1.5 overflow-x-auto pr-4 pb-1.5" : "flex flex-col gap-1.5 pr-1")}
+      >
         {items.map((item) => {
           const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
           const n = item.count ? counts[item.count] : 0;
@@ -39,12 +45,11 @@ export function AppNav({ counts, layout }: { counts: NavCounts; layout: "sidebar
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "flex min-h-11 items-center justify-between gap-3 rounded-control px-3 text-[15px] transition-colors duration-150",
-                  // A hairline of accent marks where you are — down the left in the sidebar, along
-                  // the bottom in the bar, where a left edge reads as a divider between tabs. The
-                  // rest stays quiet until hovered.
-                  active
-                    ? cn("bg-mint-100 font-semibold text-forest-900", bar ? "shadow-[inset_0_-2px_0_var(--color-forest-700)]" : "shadow-[inset_2px_0_0_var(--color-forest-700)]")
-                    : "text-ink-2 hover:bg-mint-50 hover:text-ink",
+                  // 19 Dec (launch look): where you are is outlined on a green hard shadow, in the
+                  // sidebar and the phone bar alike. The rest stays quiet (a transparent outline
+                  // keeps every item the same size) until hovered.
+                  "border-2",
+                  active ? "border-edge bg-surface font-semibold text-forest-900 shadow-hard-accent" : "border-transparent text-ink-2 hover:bg-mint-50 hover:text-ink",
                 )}
               >
                 {item.label}
@@ -52,7 +57,7 @@ export function AppNav({ counts, layout }: { counts: NavCounts; layout: "sidebar
                   <span
                     className={cn(
                       "min-w-6 rounded-none px-1.5 py-0.5 text-center text-[12px] font-semibold tabular-nums",
-                      active ? "bg-accent-strong text-white" : "bg-mint-100 text-forest-900",
+                      active ? "bg-ink text-surface" : "bg-mint-100 text-forest-900",
                     )}
                   >
                     {n}

@@ -100,10 +100,12 @@ class TestKeywordMatrix:
         assert not {c.casefold() for c in culture} & {k.term.casefold() for k in keywords}
 
     def test_a_long_extraction_is_kept_not_refused(self):
-        """14 Nov: 34 terms used to refuse the whole reply and leave the job unscored. The caps
-        are `keywords_for`'s, per bucket, so the extraction itself takes them all."""
+        """14 Nov: 34 terms used to refuse the whole reply and leave the job unscored. 20 Dec: still
+        never refused — a reply over the schema's cap keeps its first `KEYWORDS_SENT` terms."""
+        from wera_agent.schemas.llm_outputs import KEYWORDS_SENT
+
         raw = {"keywords": [{"term": f"T{i}", "weight": "nice", "category": "tool"} for i in range(40)]}
-        assert len(KeywordList.model_validate(raw).keywords) == 40
+        assert len(KeywordList.model_validate(raw).keywords) == KEYWORDS_SENT
 
     def test_the_matrix_groups_keywords_by_category(self):
         evidence = _evidence(

@@ -167,6 +167,28 @@ describe("auth routes", () => {
       expect(where(response).searchParams.get("error")).toBe("confirm");
     });
 
+    // 19 Dec: "What did you study?" from the landing page rides into onboarding. WERA's confirmation email
+    // links to /onboarding itself (`email/auth_templates.py`), so the field is kept on the user as well.
+    it("carries a known study field through the confirmation link, and drops an unknown one", async () => {
+      const signUp = vi.fn(async () => ({ data: { user: { identities: [{ id: "1" }] }, session: null }, error: null }));
+      ssr.auth = { signUp };
+      await password(post("/auth/password", { ...create, field: "law" }));
+      expect(signUp).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          options: { emailRedirectTo: "https://wera.test/auth/confirm?next=%2Fonboarding%3Ffield%3Dlaw", data: { study_field: "law" } },
+        }),
+      );
+      await password(post("/auth/password", { ...create, field: "../x" }));
+      expect(signUp).toHaveBeenLastCalledWith(expect.objectContaining({ options: { emailRedirectTo: "https://wera.test/auth/confirm?next=%2Fonboarding" } }));
+    });
+
+    it("keeps the email and the study field when a sign-up goes back to the form", async () => {
+      ssr.auth = { signUp: vi.fn(async () => ({ data: { user: null, session: null }, error: authError("weak_password") })) };
+      const back = where(await password(post("/auth/password", { ...create, field: "law" })));
+      expect(back.searchParams.get("email")).toBe("new@example.com");
+      expect(back.searchParams.get("field")).toBe("law");
+    });
+
     it("says when the email already has an account", async () => {
       ssr.auth = { signUp: vi.fn(async () => ({ data: { user: { identities: [] }, session: null }, error: null })) };
       const response = await password(post("/auth/password", create));

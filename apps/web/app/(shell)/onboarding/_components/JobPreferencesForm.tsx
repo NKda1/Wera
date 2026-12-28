@@ -6,10 +6,11 @@
 
 import { useId } from "react";
 
-import { countriesByRegion, countryName, regionName } from "@/lib/regions";
-import type { PersonaOptions, SiteOption } from "@/lib/types";
+import { placesByRegion, countryName, regionName } from "@/lib/regions";
+import type { PersonaOptions, PlaceOption } from "@/lib/types";
 import { ChipInput } from "@/lib/ui/ChipInput";
-import { Checkbox, FieldError, Help, Label, Select } from "@/lib/ui/Field";
+import { ChoiceChip } from "@/lib/ui/Chip";
+import { FieldError, Help, Label, Select } from "@/lib/ui/Field";
 
 import {
   EMPLOYMENT_TYPES,
@@ -26,17 +27,20 @@ export function JobPreferencesForm({
   value,
   onChange,
   options,
-  sites,
+  places,
   errors = {},
   headingLevel = 2,
+  hideFamilies = false,
 }: {
   value: PersonaForm;
   onChange: (next: PersonaForm) => void;
   options: PersonaOptions;
-  sites: SiteOption[];
+  places: PlaceOption[];
   errors?: Record<string, string>;
   /** 3 inside a card that has its own heading (Settings), so the outline stays in order. */
   headingLevel?: 2 | 3;
+  /** 19 Dec: onboarding asks the families in its own "Roles you fit" step, so its QA leaves them out. */
+  hideFamilies?: boolean;
 }) {
   const id = useId();
   const set = <K extends keyof PersonaForm>(k: K, v: PersonaForm[K]) => onChange({ ...value, [k]: v });
@@ -45,12 +49,14 @@ export function JobPreferencesForm({
     <div className="flex flex-col gap-8">
       <Group title="The work" level={headingLevel}>
         {/* 4 Dec (M15): several families, not one. None ticked means "not sure yet". */}
-        <fieldset>
+        <fieldset hidden={hideFamilies}>
           <legend className={legend}>Job families</legend>
           <Help className="mt-0">Tick every kind of role you'd take. Leave them all empty if you're not sure yet.</Help>
-          <div className="grid gap-x-3 sm:grid-cols-2">
+          <div className="flex flex-wrap gap-2">
             {options.families.map((f) => (
-              <Checkbox key={f.key} label={f.label} checked={value.families.includes(f.key)} onChange={() => set("families", toggle(value.families, f.key))} />
+              <ChoiceChip key={f.key} checked={value.families.includes(f.key)} onChange={() => set("families", toggle(value.families, f.key))}>
+                {f.label}
+              </ChoiceChip>
             ))}
           </div>
           <FieldError>{errors.families ?? errors.family}</FieldError>
@@ -58,23 +64,22 @@ export function JobPreferencesForm({
 
         <fieldset>
           <legend className={legend}>Kind of contract</legend>
-          <div className="grid gap-x-3 sm:grid-cols-2">
+          <div className="flex flex-wrap gap-2">
             {EMPLOYMENT_TYPES.map((t) => (
-              <Checkbox
-                key={t.id}
-                label={t.label}
-                checked={value.employmentTypes.includes(t.id)}
-                onChange={() => set("employmentTypes", toggle(value.employmentTypes, t.id))}
-              />
+              <ChoiceChip key={t.id} checked={value.employmentTypes.includes(t.id)} onChange={() => set("employmentTypes", toggle(value.employmentTypes, t.id))}>
+                {t.label}
+              </ChoiceChip>
             ))}
           </div>
         </fieldset>
 
         <fieldset>
           <legend className={legend}>Level</legend>
-          <div className="grid grid-cols-2 gap-x-3 sm:grid-cols-4">
+          <div className="flex flex-wrap gap-2">
             {SENIORITY_LEVELS.map((s) => (
-              <Checkbox key={s.id} label={s.label} checked={value.seniority.includes(s.id)} onChange={() => set("seniority", toggle(value.seniority, s.id))} />
+              <ChoiceChip key={s.id} checked={value.seniority.includes(s.id)} onChange={() => set("seniority", toggle(value.seniority, s.id))}>
+                {s.label}
+              </ChoiceChip>
             ))}
           </div>
         </fieldset>
@@ -82,9 +87,11 @@ export function JobPreferencesForm({
         <fieldset>
           <legend className={legend}>Industries</legend>
           <Help className="mt-0">Jobs in these industries rank a little higher. None is hidden for its industry.</Help>
-          <div className="grid gap-x-3 sm:grid-cols-2">
+          <div className="flex flex-wrap gap-2">
             {options.industries.map((i) => (
-              <Checkbox key={i.code} label={i.label} checked={value.industries.includes(i.code)} onChange={() => set("industries", toggle(value.industries, i.code))} />
+              <ChoiceChip key={i.code} checked={value.industries.includes(i.code)} onChange={() => set("industries", toggle(value.industries, i.code))}>
+                {i.label}
+              </ChoiceChip>
             ))}
           </div>
           <FieldError>{errors.industries}</FieldError>
@@ -107,15 +114,14 @@ export function JobPreferencesForm({
         <div className="flex flex-col gap-3">
           <p className={legend}>Countries</p>
           <Help className="mt-0">Leave them all empty and WERA searches everywhere it covers.</Help>
-          {countriesByRegion(sites).map((group) => (
+          {placesByRegion(places).map((group) => (
             <fieldset key={group.region} className="flex flex-col gap-2">
               <legend className="text-small font-semibold">{regionName(group.region)}</legend>
               <div className="flex flex-wrap gap-2">
                 {group.codes.map((code) => (
-                  <label key={code} className="flex min-h-11 items-center gap-2 border border-line bg-surface px-3 text-[15px]">
-                    <input type="checkbox" checked={value.countries.includes(code)} onChange={() => set("countries", toggle(value.countries, code))} />
+                  <ChoiceChip key={code} checked={value.countries.includes(code)} onChange={() => set("countries", toggle(value.countries, code))}>
                     {countryName(code)}
-                  </label>
+                  </ChoiceChip>
                 ))}
               </div>
             </fieldset>
@@ -125,7 +131,7 @@ export function JobPreferencesForm({
 
         <fieldset>
           <legend className={legend}>Open to relocating?</legend>
-          <div className="flex flex-wrap gap-x-5">
+          <div className="flex flex-wrap gap-2">
             {(
               [
                 ["yes", "Yes"],
@@ -133,10 +139,9 @@ export function JobPreferencesForm({
                 ["", "Not sure"],
               ] as const
             ).map(([v, label]) => (
-              <label key={v || "unsure"} className="flex min-h-11 items-center gap-2 text-[15px]">
-                <input type="radio" name={`${id}-relocate`} checked={value.relocate === v} onChange={() => set("relocate", v)} />
+              <ChoiceChip key={v || "unsure"} type="radio" name={`${id}-relocate`} checked={value.relocate === v} onChange={() => set("relocate", v)}>
                 {label}
-              </label>
+              </ChoiceChip>
             ))}
           </div>
         </fieldset>

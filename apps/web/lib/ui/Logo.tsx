@@ -13,7 +13,8 @@ export function LogoMark({ className = "size-9" }: { className?: string }) {
 export function Logo() {
   return (
     <span className="flex items-center gap-2.5">
-      <LogoMark />
+      {/* 19 Dec (launch look): the mark outlined on a small hard shadow in headers. */}
+      <LogoMark className="size-9 border-2 border-edge shadow-hard-sm" />
       <span className="text-[22px] font-bold tracking-[0.02em] text-forest-900">WERA</span>
     </span>
   );

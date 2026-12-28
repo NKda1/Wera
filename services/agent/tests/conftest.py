@@ -82,6 +82,17 @@ def isolated(tmp_path, monkeypatch) -> Iterator[None]:
     from wera_agent import netguard
 
     monkeypatch.setattr(netguard, "resolver", lambda _host, _port: ["93.184.215.14"])
+    # The corpus starts off, whatever config/wera.yaml says (21 Dec: it ships on for every account): the
+    # suite was written against the per-account fetch, and the corpus tests switch it on themselves.
+    monkeypatch.setattr(wera().matcher, "mode", "legacy")
+    monkeypatch.setattr(wera().search, "corpus_first", False)
+    monkeypatch.delenv("WERA_MATCHER", raising=False)
+    # `cli.small_pool` (run by the crawler and scheduler commands' tests) sets these in the process's
+    # environment; set-then-delete makes monkeypatch remove whatever a test leaves, so the next test's
+    # engine isn't built with a background process's pool.
+    for name in ("DB_POOL_SIZE", "DB_MAX_OVERFLOW", "DB_POOL_TIMEOUT"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     # Every job API starts switched on and unreviewed, whatever config/wera.yaml says (22 Nov): the
     # user's own review dates there would otherwise switch APIs on in tests that mock only the ones
     # they test — Arbeitnow needs no key, so nothing else would stop a real call — and their on/off

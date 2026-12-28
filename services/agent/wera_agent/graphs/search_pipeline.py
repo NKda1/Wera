@@ -306,6 +306,10 @@ def _run(
         logfire.info("Search surfaced {surfaced} job(s) from the corpus alone", surfaced=out.surfaced, corpus=out.corpus)
         return
 
+    # 21 Dec: Redis holds this search's queue, so it is checked before the Strategist plans (a model call)
+    # rather than after: a Redis that won't take a write stops the search here, saying why.
+    targets.connect()
+
     # Stage 1: the plan, and its queries.
     started = time.monotonic()
     # 3 Dec, timing only: planning's parts, for one line in the run's log. On 2 Dec planning was

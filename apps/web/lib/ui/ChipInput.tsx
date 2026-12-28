@@ -53,9 +53,9 @@ export function ChipInput({
       </div>
       <div
         className={cn(
-          "flex flex-wrap items-center gap-1.5 rounded-control border bg-surface px-2 focus-within:border-forest-700 focus-within:ring-2 focus-within:ring-forest-700/20",
+          "flex flex-wrap items-center gap-1.5 rounded-control border-2 bg-surface px-2 focus-within:shadow-hard-sm-accent",
           compact ? "min-h-9 py-1" : "min-h-11 py-1.5",
-          error ? "border-red-700" : "border-line",
+          error ? "border-red-700" : "border-edge",
         )}
       >
         {value.map((v) => (
@@ -63,7 +63,7 @@ export function ChipInput({
             key={v}
             className={cn(
               "inline-flex max-w-full items-center gap-1 rounded-none py-0.5 pr-1 pl-2.5 text-small [overflow-wrap:anywhere]",
-              variant === "mint" ? "bg-mint-100 text-ink" : "border border-line bg-surface text-ink-2",
+              variant === "mint" ? "border-2 border-edge bg-mint-100 text-ink" : "border-2 border-edge bg-surface text-ink-2",
             )}
           >
             {v}

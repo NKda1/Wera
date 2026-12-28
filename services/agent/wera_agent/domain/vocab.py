@@ -402,11 +402,18 @@ def _proper_noun_re(alias: str) -> re.Pattern[str]:
     return re.compile(rf"(^|[^A-Za-z0-9]){re.escape(CASE_SENSITIVE_ALIASES[alias])}($|[^A-Za-z0-9])")
 
 
+@lru_cache(maxsize=256)
+def haystack(text: str) -> str:
+    """A text as `text_has_term` searches it: normalised, lower-cased, in one spelling. 21 Dec (page speed):
+    kept per text, since a post is asked about each of its keywords in turn — it was re-spelled for each."""
+    return _one_spelling(normalise_text(text).lower())
+
+
 def text_has_term(text: str, term: str) -> bool:
     """Whole-word match of a term or any of its synonyms, case-insensitive except where an alias
     is also an ordinary word (`CASE_SENSITIVE_ALIASES`, `AMBIGUOUS_ALIASES`)."""
+    hay = haystack(text)
     text = normalise_text(text)
-    haystack = _one_spelling(text.lower())
     own = set(_reductions(normalise_term(term))[:2])
     for alias in aliases_for(term):
         if alias in AMBIGUOUS_ALIASES and alias not in own:
@@ -414,7 +421,7 @@ def text_has_term(text: str, term: str) -> bool:
         if alias in CASE_SENSITIVE_ALIASES:
             if _proper_noun_re(alias).search(text):
                 return True
-        elif _alias_re(alias).search(haystack):
+        elif _alias_re(alias).search(hay):
             return True
     return False
 

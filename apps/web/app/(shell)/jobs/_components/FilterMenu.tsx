@@ -121,7 +121,7 @@ export function FilterMenu({
           aria-label={`${group} filters`}
           onKeyDown={onPopKey}
           style={{ left: shift }}
-          className="absolute top-full z-30 mt-1.5 w-[min(320px,calc(100vw-32px))] animate-fade-in rounded-control border border-line bg-surface shadow-pop"
+          className="absolute top-full z-30 mt-1.5 w-[min(320px,calc(100vw-32px))] animate-fade-in border-2 border-edge bg-surface shadow-pop"
         >
           {searchable ? (
             <div className="p-2">

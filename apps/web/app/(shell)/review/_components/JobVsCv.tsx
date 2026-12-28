@@ -10,14 +10,10 @@ import type { AtsCompare, AtsReport } from "@/lib/types";
 import { Card } from "@/lib/ui/Card";
 import { cn } from "@/lib/ui/cn";
 import { useAdTranslation } from "@/lib/ui/TranslateToggle";
-import { backingNote, compareStats, explained, keywordLabel, markTitle, matchBand, segments, type Mark } from "./highlight";
+import { backingNote, compareStats, explained, keywordLabel, markStyle, markTitle, matchBand, segments, type Mark } from "./highlight";
 
 // The three marks, styled apart by fill *and* underline, so they read without colour too.
-const MARK: Record<Mark, { label: string; className: string }> = {
-  matched: { label: "On your CV", className: "bg-mint-100 text-forest-900 underline decoration-forest-700 decoration-2 underline-offset-2" },
-  in_cv: { label: "In your master CV, not this pack", className: "bg-amber-50 text-amber-700 underline decoration-amber-500 decoration-dashed decoration-2 underline-offset-2" },
-  missing: { label: "Not in your CV", className: "bg-red-50 text-red-700 underline decoration-red-700 decoration-dotted decoration-2 underline-offset-2" },
-};
+const MARK = markStyle;
 
 const BAND = { good: "text-forest-700", fair: "text-amber-700", poor: "text-red-700" } as const;
 const BAR = { good: "bg-accent", fair: "bg-amber-500", poor: "bg-red-700" } as const;
@@ -67,7 +63,7 @@ export function JobVsCv({ appId, ats }: { appId: string; ats: AtsReport }) {
               {NOT_MEASURED}
             </p>
           ) : (
-            <p className={cn("text-[34px] leading-none font-bold tabular-nums", BAND[band])}>
+            <p className={cn("font-mono text-[34px] leading-none", BAND[band])}>
               {stats.percent}%<span className="ml-1.5 text-[14px] font-semibold text-ink-2">match</span>
             </p>
           )}
@@ -75,7 +71,7 @@ export function JobVsCv({ appId, ats }: { appId: string; ats: AtsReport }) {
         {unmeasured ? (
           <p className="mt-2 text-small text-ink-2">{unmeasured}</p>
         ) : (
-          <div className="mt-3 h-2 overflow-hidden rounded-none bg-mint-100" role="progressbar" aria-label="Keyword match" aria-valuemin={0} aria-valuemax={100} aria-valuenow={stats.percent}>
+          <div className="mt-3 h-3.5 overflow-hidden border-2 border-edge bg-surface bg-dots-soft" role="progressbar" aria-label="Keyword match" aria-valuemin={0} aria-valuemax={100} aria-valuenow={stats.percent}>
             <div className={cn("h-full rounded-none", BAR[band])} style={{ width: `${stats.percent}%` }} />
           </div>
         )}

@@ -8,6 +8,7 @@ lists — and that a re-sighting writes only `lastSeen`/`lastConfirmedAt`, in pl
 
 import json
 import os
+import random
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -284,3 +285,20 @@ class TestTheJobsList:
             meta = store.shortlist_meta()
         assert meta.previews_total == len(store.list_previews())
         assert sum(1 for sql, params in sent if sql.startswith("SELECT jobs.") and '"preview"' in params) == 1
+
+
+class TestCopiesAtScale:
+    def test_700_new_jobs_against_2000_saved_for_one_employer_saves_under_5s(self, store):
+        """20 Dec (Phase 2, Task 5): `_copy_of` normalised both titles for every saved job of the
+        employer, per new job, and loaded and rebuilt each candidate row one at a time. Titles from ten
+        words make nearly every pair a candidate (the worst case); this took 9+ s, ~2.5–3 s now."""
+        import time
+
+        words = ["analyst", "engineer", "graduate", "junior", "data", "finance", "risk", "ops", "platform", "client"]
+        rnd = random.Random(3)
+        title = lambda i: " ".join(rnd.sample(words, 4)) + f" {i}"  # noqa: E731
+        store.upsert_jobs([job(f"saved-{i}", title=title(i), company="Monzo") for i in range(2000)])
+        fresh = [job(f"new-{i}", title=title(10_000 + i), company="Monzo") for i in range(700)]
+        started = time.perf_counter()
+        store.upsert_jobs(fresh)
+        assert time.perf_counter() - started < 5.0

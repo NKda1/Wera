@@ -118,20 +118,28 @@ def current_model(session: Session, job: Job, row_model: str | None, scoring_mod
     return row_model == scoring_model or row_model == judge_for(session, job, scoring_model)[1]
 
 
-def cached_evidence(session: Session, job: Job, *, cv_version: int, model: str, cv_hash: str | None = None) -> FitEvidence | None:
-    """A score already paid for, if it is still the right score (COST-04, SCH-02).
+def score_is_current(session: Session, job: Job, *, cv_version: int, model: str, cv_hash: str | None = None) -> bool:
+    """Whether a score already paid for is still the right score (COST-04, SCH-02).
 
     Judged by the CV's scoring fingerprint when both the score and the caller have one, else by
     the CV version — the rule for scores written before fingerprints existed (18 Nov). `model` is
     the scoring tier's; a rough job's score from the fast tier counts too (`current_model`).
+    21 Dec: a yes or no of its own, so asking it (`jobs_needing_score`, on every Jobs read) no longer
+    runs the keyword filter over each post, which was half a second on a 48-job list.
     """
     row = owned(session, FitReportRow, job.id)
     if row is None or not current_model(session, job, row.model, model):
-        return None
+        return False
     if not scored_for_cv(row.cv_hash, row.cv_version, cv_hash=cv_hash, cv_version=cv_version):
+        return False
+    return (row.job_hash or "") == job_hash(job) and current_rubric(row.evidence)
+
+
+def cached_evidence(session: Session, job: Job, *, cv_version: int, model: str, cv_hash: str | None = None) -> FitEvidence | None:
+    """A score already paid for, if it is still the right score (`score_is_current`)."""
+    if not score_is_current(session, job, cv_version=cv_version, model=model, cv_hash=cv_hash):
         return None
-    if (row.job_hash or "") != job_hash(job) or not current_rubric(row.evidence):
-        return None
+    row = owned(session, FitReportRow, job.id)
     return with_posted_keywords(FitEvidence.model_validate(row.evidence), job)
 
 

@@ -17,7 +17,7 @@ export function SortSwitch<K extends string>({
   className?: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className={cn("inline-flex max-w-full shrink-0 flex-wrap self-start border border-line", className)}>
+    <div role="radiogroup" aria-label={label} className={cn("inline-flex max-w-full shrink-0 flex-wrap self-start border-2 border-edge", className)}>
       {options.map((s) => (
         <button
           key={s.id}
@@ -28,7 +28,8 @@ export function SortSwitch<K extends string>({
           className={cn(
             // 10 px a side on a phone; 14 once there is room.
             "min-h-9 px-2.5 text-[13px] font-semibold whitespace-nowrap transition-colors duration-150 sm:px-3.5 pointer-coarse:min-h-11",
-            value === s.id ? "bg-ink text-surface" : "text-ink-2 hover:bg-mint-50 hover:text-ink",
+            // 19 Dec (launch look): the chosen one filled green, as a selected chip is.
+            value === s.id ? "bg-accent text-white shadow-hard-sm" : "text-ink-2 hover:bg-mint-50 hover:text-ink",
           )}
         >
           {s.label}

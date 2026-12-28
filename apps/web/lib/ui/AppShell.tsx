@@ -48,7 +48,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </button>
               </form>
             ) : null}
-            <p className="text-small text-ink-2">Self-hosted · v0.1</p>
+            {/* 19 Dec: the hosted site is the beta; "Self-hosted" only on a local install. */}
+            <p className="text-small text-ink-2">{hostedMode() ? "Beta" : "Self-hosted"} · v0.1</p>
           </div>
         </div>
       </aside>

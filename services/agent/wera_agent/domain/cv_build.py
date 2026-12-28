@@ -155,14 +155,19 @@ def to_master_cv(parsed: ParsedCv, *, version: int) -> MasterCV:
 
     education: list[Education] = []
     for index, entry in enumerate(parsed.education):
+        edu_id = _role_id("edu", entry.institution, index, taken)
+        notes = [
+            Bullet(id=f"{edu_id}-{n:02d}", text=t.strip(), tags=[])
+            for n, t in enumerate((x for x in entry.notes if x.strip()), 1)
+        ]
         education.append(
             Education(
-                id=_role_id("edu", entry.institution, index, taken),
+                id=edu_id,
                 degree=entry.degree.strip(),
                 institution=entry.institution.strip(),
                 start=year_month(entry.start),
                 end=year_month(entry.end, end=True),
-                notes=None,
+                notes=notes or None,
             )
         )
 

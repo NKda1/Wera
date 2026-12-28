@@ -1,9 +1,9 @@
-"""15 Dec (M48): the welcome email on a new hosted account's first confirmed sign-in.
+"""15 Dec (M48): the welcome email for a new hosted account. 19 Dec (launch roadmap): sent when
+onboarding is done — the first profile save (`PUT /profile` calls `after_onboarding`) — rather than at
+the first confirmed sign-in, so it can say the first search starts now.
 
-`accounts.ensure_account` calls `after_sign_in` when it creates an account's `users` row with a
-confirmed address, or when an existing account's address is confirmed for the first time. The send
-waits for that transaction to commit (so a request that rolls back welcomes nobody), then runs on a
-thread of its own: a sign-in never waits on Resend.
+The send waits for the saving transaction to commit (so a request that rolls back welcomes nobody),
+then runs on a thread of its own: a save never waits on Resend.
 
 Once per account: the kv key `welcome_sent` is set when Resend accepted the email, and Resend also
 gets `Idempotency-Key: welcome-<account>`, so two first requests racing send one email. Nothing is
@@ -36,9 +36,18 @@ def wanted() -> bool:
     return env.wera_hosted and not env.wera_demo_mode and email.configured()
 
 
-def after_sign_in(session: Session, account: str, address: str) -> bool:
-    """Queue the welcome for `account` once `session` commits. True when one was queued."""
-    if account == LOCAL or not address or "@" not in address or not wanted():
+def after_onboarding(session: Session, account: str) -> bool:
+    """Queue the welcome for `account` once `session` commits, when its address is confirmed, the
+    account was made since the welcome shipped (`accounts._is_new`: older ones aren't welcomed at
+    their next save) and it hasn't had one. True when one was queued."""
+    from ..db.models import UserRow
+    from .accounts import _is_new
+
+    if account == LOCAL or not wanted() or get_kv(session, SENT_KEY):
+        return False
+    row = session.get(UserRow, account)
+    address = row.email if row else None
+    if not row or not row.email_verified or not address or "@" not in address or not _is_new(row):
         return False
 
     def on_commit(_session: Session) -> None:

@@ -228,8 +228,9 @@ class TestAPass:
 
 
 class TestTheCommands:
-    def test_the_crawler_is_off_unless_switched_on(self, migrated, outbound, capsys):
-        assert wera().crawler.enabled is False
+    def test_the_crawler_is_off_unless_switched_on(self, migrated, outbound, capsys, monkeypatch):
+        # 20 Dec (Phase 2): the shipped config switches it on; the command still refuses when it's off.
+        monkeypatch.setattr(wera().crawler, "enabled", False)
         assert main(["crawler"]) == 1
         assert "crawler.enabled" in capsys.readouterr().err
 

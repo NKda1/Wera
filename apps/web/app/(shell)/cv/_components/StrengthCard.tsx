@@ -16,6 +16,7 @@ import { cn } from "@/lib/ui/cn";
 import { suggestLine, withLine, withSkill, type HaveView, type LineDeps } from "@/lib/upskills";
 import { pct } from "../_lib/editor";
 import { nextBulletId } from "./RolesSection";
+import { DotShadow } from "@/lib/ui/DotShadow";
 
 // ---- the arithmetic, kept pure so it is tested on its own ----
 
@@ -218,7 +219,7 @@ export function StrengthCard({
 }
 
 const SMALL_BUTTON =
-  "inline-flex min-h-9 shrink-0 items-center gap-1.5 border border-line bg-surface px-3 text-small font-semibold text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:opacity-50 pointer-coarse:min-h-11";
+  "inline-flex min-h-9 shrink-0 items-center gap-1.5 border-2 border-edge bg-surface px-3 text-small font-semibold text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:cursor-not-allowed disabled:border-ink-2 disabled:bg-line disabled:text-ink-2 pointer-coarse:min-h-11";
 
 /** A gap's action — Added when the draft lists it, Add for a quick win, else "I have this" — shared by
  *  the gaps list and a review fix that names the gap (6 Dec, M25). */
@@ -319,7 +320,10 @@ function Scored({
       <div className="mt-4 grid gap-x-8 gap-y-5 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div>
           <p className="text-ink">
-            <span className="text-[40px] leading-none font-bold tracking-[-0.02em] text-forest-900 tabular-nums">{s.score!.toFixed(1)}</span>
+            {/* FinalMasterCV: the score in a box, as the job score boxes. */}
+            <span className="inline-flex h-[84px] min-w-[84px] items-center justify-center border-2 border-edge bg-surface px-2 font-mono text-[34px] leading-none text-forest-900 shadow-hard-sm-accent">
+              {s.score!.toFixed(1)}
+            </span>
             <span className="ml-1 text-[18px] font-semibold text-ink-2">/ 10</span>
             <span className="ml-2 text-[15px] text-ink-2">across {jobs(s.jobs)}</span>
           </p>
@@ -360,7 +364,8 @@ function Scored({
           ) : null}
         </div>
 
-        <section aria-labelledby="review-title" className="border border-line bg-mint-50 px-4 py-3">
+        <DotShadow tone="soft" offset={12}>
+        <section aria-labelledby="review-title" className="border-2 border-edge bg-surface px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 id="review-title" className="flex items-center gap-1.5 text-small font-semibold text-forest-900">
               <Sparkles className="size-4" aria-hidden="true" />
@@ -419,6 +424,7 @@ function Scored({
             </p>
           ) : null}
         </section>
+        </DotShadow>
       </div>
 
       {s.searches.length ? (

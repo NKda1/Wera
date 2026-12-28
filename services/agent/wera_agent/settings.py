@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     )
 
     wera_demo_mode: bool = True
+    # 21 Dec: `WERA_MATCHER=1` when this deployment runs `wera worker` (the container does, scripts/
+    # container-start.sh). Only then does the scheduler queue a corpus account's morning watchlist pass
+    # for it; without a worker (`pnpm dev`) the scheduler runs the pass itself, from the corpus.
+    wera_matcher: bool = False
     # Phase 3: a hosted WERA serves signed-in accounts, so every request must name one (`x-wera-user`,
     # set by the web app after it checks the sign-in). Self-hosted, an unnamed request is the local account.
     wera_hosted: bool = False
@@ -49,8 +53,20 @@ class Settings(BaseSettings):
     demo_database_url: str | None = None
     # Postgres connections per process (1 Dec). Supabase's pooler caps clients per project, and the
     # agent, the checkpointer and a CLI command each hold their own pool.
-    db_pool_size: int = 5
-    db_max_overflow: int = 5
+    # 21 Dec (page speed): a page's 8 calls share kept connections; an overflow connection is opened and
+    # thrown away again (240–390 ms to the pooler). The session pooler takes 15 clients in all: this 7 + 2,
+    # the scheduler 2 + 1 and the crawler 1 + 1 (`cli.small_pool`), and one left for a pack draft's
+    # checkpointer. A second API worker (`AGENT_WORKERS`) needs the transaction pooler.
+    db_pool_size: int = 7
+    db_max_overflow: int = 2
+    # Seconds a request waits for a free connection before it fails. Background processes wait longer
+    # (`cli.small_pool`): their threads outnumber their connections, and waiting beats failing.
+    db_pool_timeout: float = 30
+    # 21 Dec: the database is reached through a transaction pooler, which supports no prepared statements.
+    # Unset: worked out from the port (Supabase's transaction pooler is 6543; `db.session.psycopg_connect_args`).
+    db_transaction_pooler: bool | None = None
+    # A kept connection idle this long is pinged before use; one in use isn't (`db.session.ping_if_idle`).
+    db_idle_ping_s: float = 30
     data_dir: Path = ROOT / "data"
 
     # Tracing. Off in effect without a Logfire project token; see wera_agent/observability.py.

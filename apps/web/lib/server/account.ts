@@ -13,7 +13,9 @@ import { ApiError } from "./http";
 // 15 Dec (M42): `emailVerified` — whether Supabase says the address is confirmed, which the agent needs
 // before an address in ADMIN_EMAILS makes the account an admin; `aal` — the session's assurance level,
 // "aal2" after a second factor, which admin actions need.
-export type Account = { id: string; email: string | null; emailVerified: boolean; aal: string | null };
+// 19 Dec: `studyField` is what the landing page's "What did you study?" kept on the user at sign-up. It
+// comes from the token's `user_metadata`, which the person can write, so it is only ever a starting pick.
+export type Account = { id: string; email: string | null; emailVerified: boolean; aal: string | null; studyField?: unknown };
 
 // Whether an address is confirmed is asked of Supabase (`getUser`, which reads the user from the auth
 // server, never from the token), not read from the token's `user_metadata`, which the person can write
@@ -51,6 +53,7 @@ export const currentAccount = cache(async (): Promise<Account | null> => {
     email,
     emailVerified: await emailConfirmed(supabase, claims.sub, email),
     aal: typeof claims.aal === "string" ? claims.aal : null,
+    studyField: (claims.user_metadata as Record<string, unknown> | undefined)?.study_field,
   };
 });
 

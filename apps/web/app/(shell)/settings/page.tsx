@@ -11,17 +11,17 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   const { notice } = await searchParams;
   // The Job Type QA's answers and what it offers (PRF-07, 1 Dec), for the "The job you want" card.
   // Hosted, the signed-in account for the Account card (3 Dec); self-hosted there is none and no card.
-  const [initial, persona, personaOptions, sites, account] = await Promise.all([
+  const [initial, persona, personaOptions, places, account] = await Promise.all([
     agent.getSettings(),
     agent.persona(),
     agent.personaOptions(),
-    agent.sites(),
+    agent.places(),
     currentAccount(),
   ]);
   return (
     <>
       <NoticeToast notice={notice} />
-      <SettingsScreen initial={initial} persona={persona} personaOptions={personaOptions} sites={sites} account={account ? { email: account.email } : null} />
+      <SettingsScreen initial={initial} persona={persona} personaOptions={personaOptions} places={places} account={account ? { email: account.email } : null} />
     </>
   );
 }

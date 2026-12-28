@@ -39,7 +39,7 @@ const PAGE = 20;
 const LABEL_STYLE: Record<PreviewLabel["id"], string> = {
   strong: "bg-mint-100 text-forest-900",
   good: "bg-mint-50 text-forest-900",
-  possible: "border border-line text-ink-2",
+  possible: "border-2 border-edge text-ink-2",
 };
 
 /**
@@ -203,7 +203,7 @@ export function PreviewsSection({
       </p>
 
       {open ? (
-        <div className="mt-4 flex flex-col gap-3 border border-line bg-surface p-3 @2xl:flex-row @2xl:items-center @2xl:justify-between">
+        <div className="mt-4 flex flex-col gap-3 border-2 border-edge bg-surface p-3 @2xl:flex-row @2xl:items-center @2xl:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             {left > 0 ? (
               <>
@@ -244,7 +244,7 @@ export function PreviewsSection({
                 disabled={switching}
                 onClick={() => include(!elsewhere)}
                 className={cn(
-                  "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-700/30 disabled:opacity-60",
+                  "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-700/30 disabled:cursor-not-allowed disabled:border-ink-2 disabled:bg-line",
                   elsewhere ? "border-forest-700 bg-accent" : "border-line bg-mint-50",
                 )}
               >

@@ -15,11 +15,12 @@ import pytest
 from sqlalchemy import select
 
 from wera_agent.cli import main
+from wera_agent.clock import parse_ms
 from wera_agent.db import backup
-from wera_agent.db.models import JobRunRow
+from wera_agent.db.models import JobRunRow, UserRow
 from wera_agent.db.session import transaction
 from wera_agent.email import welcome
-from wera_agent.services import email, email_welcome, job_runs, leader
+from wera_agent.services import accounts, email, email_welcome, job_runs, leader
 from wera_agent.services.accounts import ensure_account
 from wera_agent.services.store import get_kv
 from wera_agent.settings import get_settings
@@ -247,34 +248,53 @@ def live_hosted(monkeypatch):
 
 
 class TestWelcome:
+    """19 Dec (launch roadmap): the welcome goes when onboarding is done — the first profile save — not at
+    the first confirmed sign-in, so it can say the first search is running."""
+
     def test_the_template(self):
         subject, html, text = welcome.render(None, "https://wera.example.com/")
         assert subject == "Welcome to WERA"
-        assert "https://wera.example.com/cv" in html and "https://wera.example.com/cv" in text
-        assert "Import your CV" in text and html.startswith("<!DOCTYPE html>")
+        assert "https://wera.example.com/jobs" in html and "https://wera.example.com/jobs" in text
+        # The search may not start (a cap, one already running), so the email doesn't say it is running.
+        assert "your first search starts now" in text and "Check your shortlist" in text
+        assert html.startswith("<!DOCTYPE html>")
 
-    def test_sent_once_on_the_first_confirmed_sign_in(self, client, live_hosted, mail):  # noqa: ARG002
+    def test_a_confirmed_sign_in_alone_sends_nothing(self, client, live_hosted, mail):  # noqa: ARG002
         with transaction("ana") as session:
             ensure_account(session, "ana", email="ana@example.com", email_verified=True)
+        assert mail == []
+
+    def test_sent_once_when_onboarding_is_done(self, client, live_hosted, mail):  # noqa: ARG002
         with transaction("ana") as session:
             ensure_account(session, "ana", email="ana@example.com", email_verified=True)
+        for _ in range(2):
+            with transaction("ana") as session:
+                email_welcome.after_onboarding(session, "ana")
         assert mail == [("ana@example.com", "Welcome to WERA", "welcome-ana")]
         with transaction("ana") as session:
             assert get_kv(session, email_welcome.SENT_KEY)
-        assert email_welcome.send_welcome("ana", "ana@example.com") is False  # remembered in kv
-        assert len(mail) == 1
 
-    def test_not_before_the_address_is_confirmed(self, client, live_hosted, mail):  # noqa: ARG002
+    def test_a_slow_onboarder_still_gets_it_but_not_an_account_from_before_the_welcome(self, client, live_hosted, mail, monkeypatch):  # noqa: ARG002
+        monkeypatch.setattr(accounts, "now_ms", lambda: parse_ms("2027-01-15T12:00:00Z"))
+        for name, created in (("fay", "2026-12-16T09:00:00Z"), ("gus", "2026-12-01T09:00:00Z")):
+            with transaction(name) as session:
+                ensure_account(session, name, email=f"{name}@example.com", email_verified=True)
+                session.get(UserRow, name).created_at = created
+            with transaction(name) as session:
+                email_welcome.after_onboarding(session, name)
+        assert [to for to, _, _ in mail] == ["fay@example.com"]
+
+    def test_not_to_an_unconfirmed_address(self, client, live_hosted, mail):  # noqa: ARG002
         with transaction("ben") as session:
             ensure_account(session, "ben", email="ben@example.com", email_verified=False)
+            assert email_welcome.after_onboarding(session, "ben") is False
         assert mail == []
-        with transaction("ben") as session:
-            ensure_account(session, "ben", email="ben@example.com", email_verified=True)
-        assert [to for to, _, _ in mail] == ["ben@example.com"]
 
-    def test_a_rolled_back_sign_in_welcomes_nobody(self, client, live_hosted, mail):  # noqa: ARG002
-        with pytest.raises(RuntimeError), transaction("cy") as session:
+    def test_a_rolled_back_save_welcomes_nobody(self, client, live_hosted, mail):  # noqa: ARG002
+        with transaction("cy") as session:
             ensure_account(session, "cy", email="cy@example.com", email_verified=True)
+        with pytest.raises(RuntimeError), transaction("cy") as session:
+            email_welcome.after_onboarding(session, "cy")
             raise RuntimeError("the request failed")
         assert mail == []
 
@@ -287,6 +307,7 @@ class TestWelcome:
         monkeypatch.setattr(email_welcome, "start", lambda *a: pytest.fail("welcome queued in demo mode"))
         with transaction("dee") as session:
             ensure_account(session, "dee", email="dee@example.com", email_verified=True)
+            email_welcome.after_onboarding(session, "dee")
         assert mail == []
 
     def test_not_without_resend(self, client, live_hosted, mail, monkeypatch):  # noqa: ARG002
@@ -294,4 +315,11 @@ class TestWelcome:
         get_settings.cache_clear()
         with transaction("eve") as session:
             ensure_account(session, "eve", email="eve@example.com", email_verified=True)
+            email_welcome.after_onboarding(session, "eve")
         assert mail == []
+
+    def test_saving_the_profile_asks_for_the_welcome(self, api, monkeypatch):
+        asked: list[str] = []
+        monkeypatch.setattr(email_welcome, "after_onboarding", lambda _session, account: asked.append(account) or False)
+        api.ok("PUT", "/profile", api.ok("GET", "/profile"))
+        assert asked == [LOCAL]

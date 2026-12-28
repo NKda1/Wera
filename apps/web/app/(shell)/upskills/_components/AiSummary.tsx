@@ -178,7 +178,7 @@ export function AiSummaryCard({ view, onRefresh, now, actions = noActions }: { v
       </div>
 
       {view.kind === "error" ? (
-        <div role="alert" className="mt-3 border border-line bg-mint-50 px-4 py-3 text-small text-ink-2">
+        <div role="alert" className="mt-3 border-2 border-edge bg-mint-50 px-4 py-3 text-small text-ink-2">
           <p>
             The summary didn&apos;t come through this time. {view.message}
           </p>
@@ -280,7 +280,7 @@ function SummaryBody({ summary, now, dim, actions }: { summary: UpskillsAiSummar
 }
 
 const SMALL_BUTTON =
-  "inline-flex min-h-9 shrink-0 items-center gap-1.5 border border-line bg-surface px-3 text-small font-semibold text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:opacity-50 pointer-coarse:min-h-11";
+  "inline-flex min-h-9 shrink-0 items-center gap-1.5 border-2 border-edge bg-surface px-3 text-small font-semibold text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:cursor-not-allowed disabled:border-ink-2 disabled:bg-line disabled:text-ink-2 pointer-coarse:min-h-11";
 
 /** A win's one action: "Add to skills" for a quick win (the CV backs it already), "I have this"
  *  for a new skill (asks first), or "Added" once it is on this page's CV. */

@@ -1,12 +1,14 @@
 """Engine and sessions. SQLite by default; Postgres when DATABASE_URL points at it."""
 
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DisconnectionError
 from sqlalchemy.orm import ORMExecuteState, Session, sessionmaker, with_loader_criteria
 
 from ..settings import get_settings
@@ -54,13 +56,65 @@ def make_engine(url: str) -> Engine:
     settings = get_settings()
     # A database that can't be reached fails in 10 s rather than hanging start-up (1 Dec: a VPN
     # swallowed the Supabase handshake and `pnpm dev` sat there with no error).
-    return create_engine(
+    made = create_engine(
         url,
-        pool_pre_ping=True,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
-        connect_args={"connect_timeout": 10},
+        pool_timeout=settings.db_pool_timeout,
+        connect_args=psycopg_connect_args(url),
     )
+    # 21 Dec (page speed): not `pool_pre_ping`, a round trip before every request (~37 ms from the beta's
+    # laptop). A connection idle longer than `db_idle_ping_s` is pinged; one in steady use isn't.
+    idle_s = settings.db_idle_ping_s
+
+    @event.listens_for(made, "checkin")
+    def _stamp(_dbapi_conn: Any, record: Any) -> None:
+        record.info["checked_in"] = idle_clock()
+
+    @event.listens_for(made, "checkout")
+    def _ping(dbapi_conn: Any, record: Any, _proxy: Any) -> None:
+        ping_if_idle(dbapi_conn, record, idle_s=idle_s, now=idle_clock(), ping=made.dialect.do_ping)
+
+    return made
+
+
+TRANSACTION_POOLER_PORT = 6543
+
+
+def transaction_pooler(url: str) -> bool:
+    """Whether `url` reaches the database through a transaction pooler (21 Dec): `db_transaction_pooler`
+    when set, else Supabase's transaction pooler port."""
+    said = get_settings().db_transaction_pooler
+    return said if said is not None else make_url(url).port == TRANSACTION_POOLER_PORT
+
+
+def psycopg_connect_args(url: str) -> dict[str, Any]:
+    """The engine's psycopg arguments. A transaction pooler hands each transaction to any server
+    connection, so a statement psycopg prepared on one (after its fifth run) isn't there on the next:
+    prepared statements are off there (`prepare_threshold=None`)."""
+    args: dict[str, Any] = {"connect_timeout": 10}
+    if transaction_pooler(url):
+        args["prepare_threshold"] = None
+    return args
+
+
+# How long a kept connection has been idle is wall-clock time (21 Dec review): `time.monotonic()` stops
+# while a Mac sleeps, so a connection the pooler dropped during a laptop's sleep read as seconds idle.
+idle_clock = time.time
+
+
+def ping_if_idle(dbapi_conn: Any, record: Any, *, idle_s: float, now: float, ping: Callable[[Any], Any]) -> None:
+    """Ping a kept connection that has sat idle longer than `idle_s`, with the dialect's own ping (in
+    autocommit on psycopg, so it opens no transaction); a dead one raises `DisconnectionError`, on which
+    the pool drops it and checks out a fresh connection."""
+    checked_in = record.info.get("checked_in")
+    # A clock set back reads as a negative gap, which can't be trusted: ping.
+    if checked_in is None or 0 <= now - checked_in <= idle_s:
+        return
+    try:
+        ping(dbapi_conn)
+    except Exception as dead:  # noqa: BLE001 — whatever the driver raises, the connection is unusable
+        raise DisconnectionError(str(dead)) from dead
 
 
 # Every table whose rows belong to one account. Each of them has a `user_id`, and the listener
@@ -178,6 +232,7 @@ def reset_caches() -> None:
     telemetry_engine.cache_clear()
     _factory.cache_clear()
     # 15 Dec (M45): the kill switches read through a short cache, from the database just forgotten.
-    from ..services import kill
+    from ..services import kill, store
 
     kill.forget()
+    store.forget_settled()

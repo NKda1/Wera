@@ -433,13 +433,8 @@ class TestTheDemoReader:
     """The demo responder is a real, if blunt, CV reader, so demo mode can import a CV rather
     than pretend to. These pin what it is expected to get right.
 
-    It only runs when `domain.cv_extract` declines (CV-03), which an ordinary CV does not — so
-    every test here forces that path rather than relying on SAMPLE being unreadable.
+    20 Dec: the model reads every upload, so this is the path every upload takes in demo mode.
     """
-
-    @pytest.fixture(autouse=True)
-    def _fallback(self, via_the_model):
-        pass
 
     def test_it_finds_roles_under_their_headings(self, store):
         cv = store.parse_cv_text(SAMPLE).cv
@@ -479,3 +474,75 @@ def test_parse_errors_are_api_errors_not_tracebacks(store):
     with pytest.raises(ApiError) as caught:
         store.parse_cv_text("")
     assert caught.value.status == 422
+
+
+class TestTheModelReadsFirst:
+    """20 Dec (the user's ruling, "Model FIRST"): no two CVs are alike, so the model reads every upload.
+    The rule-based reader read a finance CV confidently and wrong in eight places."""
+
+    def test_an_ordinary_cv_still_goes_to_the_model(self, store):
+        from wera_agent.llm import demo
+
+        tasks: list[str] = []
+        original = demo.respond
+
+        def spy(task, variables, context, demo_input=None):
+            tasks.append(task)
+            return original(task, variables, context, demo_input)
+
+        demo.respond = spy
+        try:
+            proposal = store.parse_cv_text(SAMPLE)
+        finally:
+            demo.respond = original
+        assert tasks == ["cv.parse"]
+        assert proposal.read_by == "model"
+
+    def test_when_the_model_cant_read_it_the_rules_do_and_say_so(self, store, monkeypatch):
+        from wera_agent.services import store as store_module
+
+        def down(*a, **kw):
+            raise ApiError(502, "LLM_UPSTREAM", "The model provider is having problems.")
+
+        monkeypatch.setattr(store_module, "structured", down)
+        proposal = store.parse_cv_text(SAMPLE)
+        assert proposal.read_by == "rules"
+        assert proposal.cv.person.name == "Ada Whitfield"
+
+    def test_when_neither_can_read_it_the_models_error_is_the_answer(self, store, monkeypatch):
+        from wera_agent.domain import cv_extract
+        from wera_agent.services import store as store_module
+
+        def down(*a, **kw):
+            raise ApiError(502, "LLM_UPSTREAM", "The model provider is having problems.")
+
+        monkeypatch.setattr(store_module, "structured", down)
+        monkeypatch.setattr(cv_extract, "extract", lambda text: cv_extract.Extraction(decline="forced by test"))
+        with pytest.raises(ApiError) as caught:
+            store.parse_cv_text(SAMPLE)
+        assert caught.value.code == "LLM_UPSTREAM"
+
+
+class TestEducationNotes:
+    """20 Dec: a dissertation, modules or a grade belong to their degree, not a second degree."""
+
+    def test_a_degrees_notes_become_its_bullets(self):
+        cv = cv_build.to_master_cv(
+            parsed(
+                education=[
+                    {
+                        "degree": "BSc Business and Finance",
+                        "institution": "University of Leeds",
+                        "start": "2022-09",
+                        "end": "2026-06",
+                        "notes": ["Dissertation: The Impact of Rising Interest Rates on UK Mid-Cap Corporate Leverage"],
+                    }
+                ]
+            ),
+            version=1,
+        )
+        (degree,) = cv.education
+        assert [n.text for n in degree.notes or []] == [
+            "Dissertation: The Impact of Rising Interest Rates on UK Mid-Cap Corporate Leverage"
+        ]
+        assert len({n.id for n in degree.notes or []}) == 1

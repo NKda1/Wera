@@ -86,6 +86,14 @@ def url_key(url: str) -> str:
 # opened a connection per call). It is pinged when made and again once it is older than `PING_EVERY_SECONDS`,
 # so a Redis that has gone away is still reported as REDIS_DOWN, without a ping on every call.
 PING_EVERY_SECONDS = 60.0
+# 21 Dec: the check is a write. Upstash past its monthly request limit still answers reads (PING, GET)
+# and refuses every write, so a ping passed and the search failed later with no reason given.
+HEALTH_KEY = f"{PREFIX}health"
+HEALTH_TTL_SECONDS = 120
+REDIS_FULL_MESSAGE = (
+    "Search is unavailable: the Redis request limit is reached. Jobs from the shared job database still"
+    " arrive; live searches resume when the limit resets or the plan is raised."
+)
 _client: Any = None
 _client_url: str | None = None
 _client_checked_at: float = 0.0
@@ -93,7 +101,8 @@ _client_lock = threading.Lock()
 
 
 def connect() -> Any:
-    """A Redis client, checked. Raises `REDIS_DOWN` before anything is spent if it won't answer."""
+    """A Redis client, checked with a write at most once a minute. Raises `REDIS_DOWN` before anything is
+    spent if it won't answer, and `REDIS_FULL` if it answers but takes no writes (a request limit)."""
     global _client, _client_url, _client_checked_at
     if get_settings().wera_demo_mode:
         raise ApiError(409, "DEMO_MODE", "Demo mode makes no outbound requests, Redis included.")
@@ -107,7 +116,12 @@ def connect() -> Any:
         if time.monotonic() - _client_checked_at < PING_EVERY_SECONDS:
             return _client
         try:
-            _client.ping()
+            _client.set(HEALTH_KEY, "1", ex=HEALTH_TTL_SECONDS)
+        except redis.ResponseError as refused:
+            _client, _client_checked_at = None, 0.0
+            if "max requests limit" in str(refused).lower():
+                raise ApiError(503, "REDIS_FULL", REDIS_FULL_MESSAGE) from None
+            raise ApiError(503, "REDIS_DOWN", f"Redis refused the search ({refused}).") from None
         except redis.RedisError:
             _client, _client_checked_at = None, 0.0  # a broken client is made again on the next call
             raise ApiError(503, "REDIS_DOWN", "Start Redis to search: `brew services start redis` (or set REDIS_URL).") from None

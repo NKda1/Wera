@@ -5,7 +5,7 @@
 // picker with no change here. A code with no name falls through as the code itself, which is ugly
 // but honest, and is the signal to add it below.
 
-import type { SiteOption } from "./types";
+import type { PlaceOption, SiteOption } from "./types";
 
 export const COUNTRY_NAMES: Record<string, string> = {
   GB: "United Kingdom",
@@ -73,6 +73,25 @@ export function countriesByRegion(sites: SiteOption[]): RegionGroup[] {
       codes: [...codes].sort((a, b) => countryName(a).localeCompare(countryName(b))),
     }))
     .filter((group) => group.codes.length > 0)
+    .sort((a, b) => regionName(a.region).localeCompare(regionName(b.region)));
+}
+
+/**
+ * The country pickers' choices (19 Dec): every country a search covers, by region — from the agent's
+ * places (`GET /places`), which count job APIs (Adzuna, Careerjet, USAJobs…) as well as reviewed boards.
+ * `countriesByRegion` reads boards alone, and every reviewed board is European, so North America was
+ * missing. A country only a worldwide feed reaches, or one outside the markets, isn't offered.
+ */
+export function placesByRegion(places: PlaceOption[]): RegionGroup[] {
+  const byRegion = new Map<string, string[]>();
+  for (const p of places) {
+    // The main markets (a job API covers them) and any country a reviewed board serves; not every
+    // country a worldwide remote feed happens to reach.
+    if (!p.searched || (!p.main && !p.boards.length)) continue;
+    byRegion.set(p.region, [...(byRegion.get(p.region) ?? []), p.code.toUpperCase()]);
+  }
+  return [...byRegion.entries()]
+    .map(([region, codes]) => ({ region, codes: codes.sort((a, b) => countryName(a).localeCompare(countryName(b))) }))
     .sort((a, b) => regionName(a.region).localeCompare(regionName(b.region)));
 }
 

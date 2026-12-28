@@ -206,7 +206,7 @@ export function TrackerBoard({ apps: served }: { apps: ApplicationListItem[] }) 
             . Drag a card to move it, or use its Move to… menu. You move every card; WERA never submits anything.
           </p>
         </div>
-        <div role="group" aria-label="View" className="flex shrink-0 border border-line bg-surface p-0.5">
+        <div role="group" aria-label="View" className="flex shrink-0 border-2 border-edge bg-surface p-0.5">
           {(["board", "list"] as const).map((v) => (
             <button
               key={v}
@@ -227,7 +227,7 @@ export function TrackerBoard({ apps: served }: { apps: ApplicationListItem[] }) 
         </div>
       </div>
 
-      <section aria-labelledby="due-week" className="mt-5 border border-line bg-surface px-4 py-3">
+      <section aria-labelledby="due-week" className="mt-5 border-2 border-edge bg-surface px-4 py-3">
         <h2 id="due-week" className="text-[14px] font-bold">
           Due this week
         </h2>
@@ -294,7 +294,7 @@ export function TrackerBoard({ apps: served }: { apps: ApplicationListItem[] }) 
             })}
           </div>
 
-          <details className={cn("group mt-3 rounded-card bg-mint-100/60", zoneTone("closed"))} {...zoneProps("closed")}>
+          <details className={cn("group mt-3 border-2 border-edge bg-mint-100/60", zoneTone("closed"))} {...zoneProps("closed")}>
             <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-4 text-[14px] font-bold">
               <span id="col-closed">
                 Closed <span className="font-normal text-ink-2">· rejected and withdrawn</span>
@@ -358,7 +358,7 @@ function Column({
       // A busy column takes up to three shares of the width; an empty one stays slim.
       style={empty ? undefined : { flexGrow: Math.min(items.length, 3) }}
       className={cn(
-        "@container rounded-card bg-mint-100/60 transition-[background-color,opacity] duration-150",
+        "@container border-2 border-edge bg-mint-100/60 transition-[background-color,opacity] duration-150",
         empty ? "flex items-center justify-between px-4 py-2 xl:w-36 xl:shrink-0 xl:flex-col xl:items-stretch xl:justify-start xl:px-3 xl:py-3" : "p-3 xl:min-w-44 xl:basis-0",
         tone,
       )}

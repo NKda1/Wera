@@ -12,9 +12,10 @@ instead, and that graph records its own figures.
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import logfire
@@ -88,6 +89,7 @@ from ..schemas.api import (
     PreviewRead,
     PreviewsReadIn,
     ProfileProposalResult,
+    ShortlistHead,
     ShortlistMeta,
     SiteOption,
     TestResult,
@@ -232,6 +234,23 @@ def _kv_owner(session: Session, key: str) -> str:
 def get_kv(session: Session, key: str, default: Any = None) -> Any:
     row = session.get(KvRow, (_kv_owner(session, key), key))
     return default if row is None else row.value
+
+
+def fresh_channel_stats(session: Session) -> dict[str, Any]:
+    """The channel strip's figures before any run: zero, with no timestamps ("not run yet")."""
+    from . import companies as watchlist
+
+    return {
+        "board": {"queries": 0, "results": 0, "ranAt": None},
+        "inbox": {"emails": 0, "jobs": 0, "checkedAt": None},
+        "watchlist": {"companies": len(watchlist.watched(session)), "newSinceYesterday": 0, "checkedAt": None},
+    }
+
+
+def channel_stats(session: Session) -> dict[str, Any]:
+    """The account's channel figures. 19 Dec: an account made at sign-up was never seeded with them,
+    so one that has not searched yet reads the fresh figures rather than failing the Jobs screen."""
+    return get_kv(session, "stats") or fresh_channel_stats(session)
 
 
 def set_kv(session: Session, key: str, value: Any) -> None:
@@ -424,6 +443,46 @@ def _required(app_id: str | None) -> str:
     return app_id
 
 
+# 21 Dec (page speed): how much of a post a list's brief copy keeps (`brief_job`): the Jobs screen shows a
+# post only when a card is opened, and fetches the whole job then.
+BRIEF_CHARS = 280
+
+
+def brief_job(job: Job) -> Job:
+    """A list's copy of a job without its whole post: the first `BRIEF_CHARS` characters, cut at a word,
+    and no laid-out view. A job with no post at all stays as it is, so "no description" still reads so."""
+    md = job.description_md
+    if not md:
+        return job.model_copy(update={"description_view": None})
+    if len(md) > BRIEF_CHARS:
+        cut = md[:BRIEF_CHARS]
+        md = (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip() + "…"
+    return job.model_copy(update={"description_md": md, "description_view": None, "description_clipped": True})
+
+
+# 21 Dec (page speed): `settle` at most once a minute per account and process. It ran on every read of the
+# Jobs screen and the nav (three round trips each), for changes that move by the day: a snooze ending, a
+# closing date passing. Cleared with the engine (`db.session.reset_caches`).
+SETTLE_EVERY_MS = 60_000
+_settled: dict[str, int] = {}
+
+
+def forget_settled() -> None:
+    _settled.clear()
+
+
+@dataclass(frozen=True)
+class JobCounts:
+    """21 Dec (page speed): the Jobs screen's counts, read in one statement (`Store._job_counts`)."""
+
+    hidden: int
+    snoozed: int
+    rejected: int
+    near_misses: int
+    awaiting_score: int
+    fit_reports: int
+
+
 class Store:
     """One unit of work on the database. Methods mirror the web app's API routes."""
 
@@ -589,6 +648,28 @@ class Store:
 
     def settle(self) -> None:
         now = self.now
+        last = _settled.get(self.account)
+        if last is None or not 0 <= now - last < SETTLE_EVERY_MS:
+            _settled[self.account] = now
+            self._wake_and_close()
+        # Intake runs are only simulated in demo mode, and animate on every read. A real run is finished by
+        # the intake graph when its channels have actually answered, so advancing it on a timer here would
+        # overwrite real results with demo seeds.
+        if not get_settings().wera_demo_mode:
+            return
+        for run in self.s.scalars(select(IntakeRunRow).where(IntakeRunRow.status == "running")).all():
+            if run.channel == "read_previews":
+                continue  # 23 Nov: really run in the demo too (fixtures, no request), and finished by its own work
+            elapsed = now - parse_ms(run.started_at)
+            run.progress = min(1, elapsed / run.duration_ms)
+            self._animate_demo_phase(run)
+            if elapsed >= run.duration_ms:
+                self._finish_run(run)
+        self.s.flush()
+
+    def _wake_and_close(self) -> None:
+        """Snoozes that have ended, and jobs past their closing date (`settle`, once a minute)."""
+        now = self.now
         for row in self.s.scalars(select(JobRow).where(JobRow.status == "snoozed")).all():
             if row.snoozed_until and parse_ms(row.snoozed_until) <= now:
                 job = self._job(row)
@@ -599,22 +680,7 @@ class Store:
                 save_job(self.s, job)
         # Drafting is no longer time-based: the application graph moves an application to
         # ready_for_review when its nodes have actually finished (see graphs/application.py).
-        #
-        # Intake runs are only simulated in demo mode. A real run is finished by the intake
-        # graph when its channels have actually answered, so advancing it on a timer here would
-        # overwrite real results with demo seeds.
         self._close_past_deadline()
-        if not get_settings().wera_demo_mode:
-            self.s.flush()
-            return
-        for run in self.s.scalars(select(IntakeRunRow).where(IntakeRunRow.status == "running")).all():
-            if run.channel == "read_previews":
-                continue  # 23 Nov: really run in the demo too (fixtures, no request), and finished by its own work
-            elapsed = now - parse_ms(run.started_at)
-            run.progress = min(1, elapsed / run.duration_ms)
-            self._animate_demo_phase(run)
-            if elapsed >= run.duration_ms:
-                self._finish_run(run)
         self.s.flush()
 
     def _close_past_deadline(self) -> int:
@@ -718,7 +784,7 @@ class Store:
         if run.settled:
             return
         run.settled = True
-        stats = get_kv(self.s, "stats")
+        stats = channel_stats(self.s)
 
         if run.channel == "board_search":
             run.queries = 20
@@ -764,7 +830,7 @@ class Store:
         Demo mode has `_finish_run` for this; a real run has to write them itself, or the
         shortlist would keep showing the state of a run that happened days ago.
         """
-        stats = get_kv(self.s, "stats")
+        stats = channel_stats(self.s)
         at = iso(self.now)
         if channel == "board_search":
             stats = {**stats, "board": {"queries": queries, "results": results, "ranAt": at}}
@@ -940,6 +1006,9 @@ class Store:
         return int(written or 0) + pending
 
     def jobs_needing_score(self, *, cv_version: int, model: str, scope: str = "board") -> list[Job]:
+        return self._needing_score(cv_version=cv_version, model=model, scope=scope)[0]
+
+    def _needing_score(self, *, cv_version: int, model: str, scope: str = "board") -> tuple[list[Job], dict[str, FitReportRow]]:
         """Every new job whose score is missing or no longer valid (SCH-02, COST-04).
 
         The gap this closes: `judge` scored only the jobs the *current run* had just found. Two
@@ -948,7 +1017,7 @@ class Store:
         never found again — it sat on the list unscored for good. And after a CV change every
         stored score was invalid at once, with nothing to recompute any of them.
 
-        Asked with the same predicate that decides whether to pay — `fit.cached_evidence` — so
+        Asked with the predicate that decides whether to pay — `fit.score_is_current`, which `cached_evidence` asks — so
         this can never disagree with it and re-score something that was fine. `status == "new"`
         keeps it off the thousands of hidden jobs, which are filtered before any model call and
         are not waiting for anything.
@@ -973,11 +1042,12 @@ class Store:
             # which is then the session's map and not a round trip. A job with none needs a score.
             fits = self._fit_rows([j.id for j in jobs])
         fingerprint = self.cv_fingerprint()
-        return [
+        waiting = [
             j
             for j in jobs
-            if j.id not in fits or fit.cached_evidence(self.s, j, cv_version=cv_version, model=model, cv_hash=fingerprint) is None
+            if j.id not in fits or not fit.score_is_current(self.s, j, cv_version=cv_version, model=model, cv_hash=fingerprint)
         ]
+        return waiting, fits
 
     def _review_rows(self) -> list[JobRow]:
         """The review list (18 Nov): what the person is acting on — shortlisted, in an application,
@@ -1122,6 +1192,8 @@ class Store:
         An arbitrary 50 of 2,363 told the person nothing (14 Nov). The near misses are the ones
         worth a look, and where "Find more" points once every search has been sent.
         """
+        # Two statements on purpose (21 Dec review): one sorted by a CASE over the near-miss JSON read every
+        # hidden job, where these each stop at `limit` on their index (`ix_jobs_hidden_near`, the status one).
         base = select(JobRow).where(JobRow.status == "hidden")
         near = self.s.scalars(base.where(self._near_miss_clause()).order_by(JobRow.first_seen.desc()).limit(limit)).all()
         rest = self.s.scalars(
@@ -1134,6 +1206,35 @@ class Store:
             self.s.scalar(select(func.count()).select_from(JobRow).where(JobRow.status == "hidden", self._near_miss_clause()))
             or 0
         )
+
+    def _job_counts(self) -> JobCounts:
+        """21 Dec (page speed): `count_jobs` for three statuses, `count_near_misses`, `awaiting_score` and
+        the fit reports' total, as one statement rather than six round trips. Each subquery names the
+        account itself: a select of subqueries has no table of its own for the tenancy listener to scope."""
+        mine = JobRow.user_id == self.account
+
+        def jobs(*where) -> Any:
+            return select(func.count()).select_from(JobRow).where(mine, *where).scalar_subquery()
+
+        unscored = (
+            select(func.count())
+            .select_from(JobRow)
+            .outerjoin(FitReportRow, (FitReportRow.job_id == JobRow.id) & (FitReportRow.user_id == JobRow.user_id))
+            .where(mine, JobRow.status == "new", FitReportRow.job_id.is_(None))
+            .scalar_subquery()
+        )
+        fits = select(func.count()).select_from(FitReportRow).where(FitReportRow.user_id == self.account).scalar_subquery()
+        row = self.s.execute(
+            select(
+                jobs(JobRow.status == "hidden"),
+                jobs(JobRow.status == "snoozed"),
+                jobs(JobRow.status == "rejected"),
+                jobs(JobRow.status == "hidden", self._near_miss_clause()),
+                unscored,
+                fits,
+            )
+        ).one()
+        return JobCounts(*(int(n or 0) for n in row))
 
     # ---- previews (21 Nov, SRCH-26, SRCH-32) ----
 
@@ -1293,12 +1394,18 @@ class Store:
 
     def nav_counts(self) -> NavCounts:
         self.settle()
-        jobs = self.s.scalar(select(func.count()).select_from(JobRow).where(JobRow.status == "new")) or 0
-        review = (
-            self.s.scalar(select(func.count()).select_from(ApplicationRow).where(ApplicationRow.status == "ready_for_review"))
-            or 0
-        )
-        return NavCounts(jobs=jobs, review=review, demo_mode=get_settings().wera_demo_mode)
+        # 21 Dec (page speed): both counts in one statement. Each subquery names the account itself (see
+        # `_job_counts`).
+        jobs, review = self.s.execute(
+            select(
+                select(func.count()).select_from(JobRow).where(JobRow.user_id == self.account, JobRow.status == "new").scalar_subquery(),
+                select(func.count())
+                .select_from(ApplicationRow)
+                .where(ApplicationRow.user_id == self.account, ApplicationRow.status == "ready_for_review")
+                .scalar_subquery(),
+            )
+        ).one()
+        return NavCounts(jobs=jobs or 0, review=review or 0, demo_mode=get_settings().wera_demo_mode)
 
     def list_jobs(
         self,
@@ -1427,7 +1534,9 @@ class Store:
         markets = market_countries()
         # A region's main markets: the countries a job API covers, which a region's checkbox ticks.
         covered = {c.upper() for c in [*feeds.ADZUNA_COUNTRIES, *feeds.CAREERJET_LOCALES]}
-        saved = set(self._profile().countries)
+        # 19 Dec: onboarding asks before any profile exists.
+        profile = self._profile_or_none()
+        saved = set(profile.countries) if profile else set()
         out: list[PlaceOption] = []
         for code, country in COUNTRIES.items():
             # The markets (17 Nov: Europe and North America), and a saved country outside them,
@@ -1455,14 +1564,12 @@ class Store:
     # against 15 boards left 3,223 — and the screen shows a count and a sample, not all of them.
     HIDDEN_SHOWN = 50
 
-    def shortlist_meta(self) -> ShortlistMeta:
-        self.settle()
-        stats = get_kv(self.s, "stats")
+    def _channel_summaries(self, stats: dict) -> list[ChannelSummary]:
         board, inbox, watch = stats["board"], stats["inbox"], stats["watchlist"]
         p = self._profile()
         board_sites = ", ".join(s.name for s in sites() if s.domain in p.sites)
         # A channel that has never run says so, rather than reporting a confident "0 results".
-        channels = [
+        return [
             ChannelSummary(
                 channel="board_search",
                 detail=f"Google via Serper · {board_sites}",
@@ -1486,11 +1593,34 @@ class Store:
                 enabled=p.channels.watchlist,
             ),
         ]
+
+    def _active_run_ids(self) -> list[str]:
+        return list(self.s.scalars(select(IntakeRunRow.id).where(IntakeRunRow.status == "running")))
+
+    def shortlist_head(self) -> ShortlistHead:
+        """21 Dec (page speed): the Jobs screen's head (`ShortlistHead`) — no settle, no job read."""
+        return ShortlistHead(active_run_ids=self._active_run_ids(), channels=self._channel_summaries(channel_stats(self.s)))
+
+    def shortlist_meta(self) -> ShortlistMeta:
+        self.settle()
+        stats = channel_stats(self.s)
+        board, inbox, watch = stats["board"], stats["inbox"], stats["watchlist"]
+        channels = self._channel_summaries(stats)
         # The previews the screen lists (following the switch), and of all previews how many are
         # outside the person's places. 3 Dec: read once for the list and both counts, which read
         # them all twice. Filtering the sorted list keeps `list_previews`' order: its sorts are stable.
         every = self.list_previews(outside=True)
-        listed = every if self.previews_outside_places() else [j for j in every if not j.outside_places]
+        outside_places = self.previews_outside_places()
+        listed = every if outside_places else [j for j in every if not j.outside_places]
+        # 21 Dec (page speed): the counts in one statement, and the board's waiting jobs read once for both
+        # the stale count (`stale_on_board`) and the queue (`list_awaiting_score`): the new jobs, newest
+        # first, are what each of them read. Nothing to read when nothing is unscored and nothing scored.
+        counts = self._job_counts()
+        stale, awaiting = 0, []
+        if counts.awaiting_score or counts.fit_reports:
+            waiting, fits = self._needing_score(cv_version=self.cv().version, model=self.scoring_model())
+            stale = sum(1 for j in waiting if j.id in fits)
+            awaiting = [j for j in waiting if j.id not in fits][: self.HIDDEN_SHOWN]
         previews_total, previews_outside = len(listed), sum(1 for j in every if j.outside_places)
         return ShortlistMeta(
             found=FoundCounts(
@@ -1500,21 +1630,21 @@ class Store:
                 watchlist=watch["newSinceYesterday"],
             ),
             channels=channels,
-            hidden=self.hidden_sample(limit=self.HIDDEN_SHOWN),
-            hidden_total=self.count_jobs("hidden"),
-            near_misses=self.count_near_misses(),
-            awaiting_score=self.awaiting_score(),
-            stale_scores=self.stale_on_board(),
+            hidden=[brief_job(j) for j in self.hidden_sample(limit=self.HIDDEN_SHOWN)],
+            hidden_total=counts.hidden,
+            near_misses=counts.near_misses,
+            awaiting_score=counts.awaiting_score,
+            stale_scores=stale,
             score_cap_message=self.score_cap_message() if self.score_allowance() == 0 else None,
-            awaiting=self.list_awaiting_score(limit=self.HIDDEN_SHOWN),
+            awaiting=[brief_job(j) for j in awaiting],
             find_more_size=wera().surface.max,
-            snoozed=self.count_jobs("snoozed"),
-            rejected=self.count_jobs("rejected"),
-            active_run_ids=list(self.s.scalars(select(IntakeRunRow.id).where(IntakeRunRow.status == "running"))),
-            previews=listed[: self.PREVIEWS_SHOWN],
+            snoozed=counts.snoozed,
+            rejected=counts.rejected,
+            active_run_ids=self._active_run_ids(),
+            previews=[brief_job(j) for j in listed[: self.PREVIEWS_SHOWN]],
             previews_total=previews_total,
             previews_outside=previews_outside,
-            show_previews_outside_places=self.previews_outside_places(),
+            show_previews_outside_places=outside_places,
             preview_cutoffs=PreviewCutoffs(strong=PREVIEW_STRONG, good=PREVIEW_GOOD),
         )
 
@@ -1755,6 +1885,9 @@ class Store:
         """One row in `decisions`, with what MATCH-11 learns from: the coded reason, the CV it was
         decided against, the fit, and the job's features as they were."""
         code = learning.reason_code(reason_code, reason) if coded else None
+        # 20 Dec (0036): the ad as `fit.score` reads it, and its corpus posting.
+        job_row = owned(self.s, JobRow, job_id)
+        description = ((job_row.data or {}).get("descriptionMd") if job_row else None) or None
         # The note is what the person wrote; a preset's own text is the code, not a note.
         written = reason if reason and reason.strip() not in learning.REASON_FROM_NOTE else None
         self.s.add(
@@ -1768,6 +1901,8 @@ class Store:
                 cv_version=self.cv().version,
                 fit_total=before.fit.total if before else None,
                 features=features,
+                posting_id=job_row.posting_id if job_row else None,
+                ad=description[: wera().job_description_limit] if description else None,
             )
         )
 
@@ -2292,11 +2427,14 @@ class Store:
         by_key: dict[str, str] = {key: job_id for job_id, key, _, _ in index if key}
         # NORM-06 against what is saved, not only within the batch: the same job found on another
         # site (bebee's copy, then the employer's own posting via Adzuna) is one job, not two.
-        by_company: dict[str, list[tuple[str, str]]] = {}
+        by_company: dict[str, tuple[list[str], list[str]]] = {}
         # By employer: an agency's repost naming the employer in its title is indexed under the
         # employer, with that name off the title, so it meets the employer's own posting (20 Nov).
+        # 20 Dec (Phase 2): ids and normalised bare titles side by side, each title normalised once.
         for job_id, _, company, title in index:
-            by_company.setdefault(dedupe.employer_key(company, title), []).append((job_id, dedupe.bare_title(company, title)))
+            ids, titles = by_company.setdefault(dedupe.employer_key(company, title), ([], []))
+            ids.append(job_id)
+            titles.append(dedupe.normalise_title(dedupe.bare_title(company, title)))
         # 3 Dec: every row the batch can match by id or key, in one query per 500, held here. A
         # `session.get` per job was a round trip each (~45 ms to Supabase): 3,700 feed jobs spent
         # minutes in it. Holding them matters too, since the session forgets a row nobody holds.
@@ -2309,6 +2447,22 @@ class Store:
                 rows[job_id] = owned(self.s, JobRow, job_id)  # outside the batch: a copy's candidate
             return rows[job_id]
 
+        # 20 Dec (Phase 2): a copy's candidates are loaded per employer in one query, and each saved row
+        # is built as a `Job` once per save, not once per new job it is compared with. The cache checks
+        # the row's data is the same object, so a row this save rewrote is built again.
+        built: dict[str, tuple[Any, Job]] = {}
+
+        def prefetch(job_ids: list[str]) -> None:
+            missing = [job_id for job_id in job_ids if job_id not in rows]
+            if missing:
+                rows.update(self._rows_by_id(missing))
+
+        def job_for(row: JobRow) -> Job:
+            held = built.get(row.id)
+            if held is None or held[0] is not row.data:
+                held = built[row.id] = (row.data, self._job(row))
+            return held[1]
+
         def posting_of(job: Job) -> int | None:
             if not posting_ids:
                 return None
@@ -2318,7 +2472,7 @@ class Store:
             existing = (
                 row_for(job.id)
                 or (row_for(by_key[job.dedupe_key]) if job.dedupe_key in by_key else None)
-                or self._copy_of(job, by_company, row_for)
+                or self._copy_of(job, by_company, row_for, prefetch=prefetch, job_for=job_for)
             )
             if existing is None:
                 if job.found_by is None and job.sources:
@@ -2330,9 +2484,9 @@ class Store:
                 new_ids.add(job.id)
                 stored.append(job)
                 by_key[job.dedupe_key] = job.id
-                by_company.setdefault(dedupe.employer_key(job.company, job.title), []).append(
-                    (job.id, dedupe.bare_title(job.company, job.title))
-                )
+                ids, titles = by_company.setdefault(dedupe.employer_key(job.company, job.title), ([], []))
+                ids.append(job.id)
+                titles.append(dedupe.normalise_title(dedupe.bare_title(job.company, job.title)))
                 continue
             if existing.status == "preview" and job.status != "preview":
                 # 21 Nov: a preview's own posting, read — by "Read the full ad", by "Find more",
@@ -2449,8 +2603,11 @@ class Store:
     def _copy_of(
         self,
         job: Job,
-        by_company: dict[str, list[tuple[str, str]]],
+        by_company: dict[str, tuple[list[str], list[str]]],
         row_for: Callable[[str], JobRow | None] | None = None,
+        *,
+        prefetch: Callable[[list[str]], None] | None = None,
+        job_for: Callable[[JobRow], Job] | None = None,
     ) -> JobRow | None:
         """A saved job this one is a copy of, from another site (NORM-06).
 
@@ -2458,11 +2615,16 @@ class Store:
         against every new job from that employer, and building each as a `Job` to find the titles
         differ was the slow part.
         """
-        for job_id, title in by_company.get(dedupe.employer_key(job.company, job.title), []):
-            if dedupe.title_similarity_sorted(title, dedupe.bare_title(job.company, job.title)) < dedupe.COPY_TITLE:
-                continue
+        ids, titles = by_company.get(dedupe.employer_key(job.company, job.title), ([], []))
+        # 20 Dec (Phase 2): the title test in one call over the employer's titles (`dedupe.copy_candidates`).
+        candidates = [
+            ids[at] for at in dedupe.copy_candidates(dedupe.normalise_title(dedupe.bare_title(job.company, job.title)), titles)
+        ]
+        if prefetch is not None:
+            prefetch(candidates)
+        for job_id in candidates:
             row = row_for(job_id) if row_for is not None else owned(self.s, JobRow, job_id)
-            if row is not None and dedupe.is_copy_elsewhere(self._job(row), job):
+            if row is not None and dedupe.is_copy_elsewhere(job_for(row) if job_for is not None else self._job(row), job):
                 logfire.info(
                     "{title} at {company} is a copy of a saved job, from another site; merged",
                     title=job.title,
@@ -3236,7 +3398,7 @@ class Store:
         # Paid reads are the exception: a run reads most postings from their own markup or with the
         # fast model. Revise from a real run's `fallbackPages`, which is recorded for this.
         pages = 3 if board else 0
-        stats = get_kv(self.s, "stats")
+        stats = channel_stats(self.s)
         return Estimate(
             queries=queries,
             pages=pages,
@@ -4243,6 +4405,8 @@ class Store:
         # someone is waiting on. `start_rescore_if_idle` declines instead of raising, so a busy
         # run or a spent budget costs the re-score, never the CV. Clearing is immediate — it is
         # fast, and a half-cleared list is worse than either state.
+        if start_fresh:
+            self._start_setup_again()
         if rescore and start_fresh:
             self.reset_job_world(keep_shared=True)
             return cv.version
@@ -4262,6 +4426,24 @@ class Store:
         if self._has_measured_packs():
             self.defer(remeasure_packs, name="ats:remeasure")
         return cv.version
+
+    def _start_setup_again(self) -> None:
+        """20 Dec (the user's ruling: the first search comes from the CV just uploaded). Starting fresh
+        on a new CV leaves the account where a new one is after its CV step: no search profile and no
+        role families, so onboarding (`onboarded()` is false again) suggests roles from this CV and
+        builds the profile and the first search from it. A fresh start kept the families ticked for the
+        previous CV, and a finance CV's first search brought data jobs. The other answers (countries,
+        level, contract, deal-breakers) describe the person, not the CV, and are kept."""
+        from . import persona
+
+        row = owned(self.s, ProfileRow)
+        if row is not None:
+            self.s.delete(row)
+            self._held.pop(ProfileRow, None)
+        answers = persona.load(self.s)
+        if answers is not None and answers.families:
+            persona.save(self.s, answers.model_copy(update={"families": []}), self.now)
+        self.s.flush()
 
     def _saved_cv(self) -> MasterCV | None:
         """The newest saved CV as stored, or None before the first. Read from its row, not the cache:
@@ -4338,17 +4520,13 @@ class Store:
     def parse_cv_text(self, text: str) -> CvProposal:
         """CV-03: an uploaded CV's text, read into the contract. Saves nothing.
 
-        `domain.cv_extract` reads it first, without a model. A conventionally laid out CV comes
-        back from there complete, and the `cv.parse` call below never happens — which is most of
-        them, and the whole point: section headings, date ranges and bullet markers are not
-        things that need a language model, and this is the one document every later search is
-        built on. The model is the fallback for layouts the parser declines to guess at.
-
-        The ids come from `domain.cv_build`, never from the model — see that module for why.
+        20 Dec: the model (`cv.parse`) reads it, every time; `domain.cv_extract` only when the model
+        can't, marked `read_by="rules"` so the person checks every line. The ids come from
+        `domain.cv_build`, never from the model — see that module for why.
 
         6 Dec: with the contact details the CV's header gives, read in code from the raw text
-        before anything is scrubbed (`cv_extract.contacts`). Nothing new reaches a model: the
-        fallback below still sends the scrubbed text. The person chooses whether to keep them.
+        (`cv_extract.contacts`). They never reach a model: the model gets the scrubbed text. The person
+        chooses whether to keep them.
         """
         body = text.strip()
         if not body:
@@ -4363,21 +4541,23 @@ class Store:
                 "Export it from your word processor, or paste the text instead.",
             )
         clipped = body[: self.CV_TEXT_LIMIT]
-        read = cv_extract.extract(clipped)
-        if read.cv is not None:
-            logfire.info(
-                "cv.parse read without a model ({ambiguous} ambiguous header(s))",
-                ambiguous=len(read.ambiguous),
-                headers=read.ambiguous,
-            )
-            parsed = read.cv
-        else:
-            logfire.info("cv.parse fell back to the model: {reason}", reason=read.decline)
-            # PRIV-01 for this task is `scrub_contacts`, not the stored-contact redactor — see
-            # `pii.scrub_contacts` for why the usual one is the wrong instrument on an upload.
+        # 20 Dec (the user's ruling, "Model FIRST"): the model reads every upload. The rule-based reader
+        # (`domain.cv_extract`) read a finance CV confidently and wrong in eight places — no two CVs are
+        # laid out alike. It now reads only when the model can't, and says so (`read_by`).
+        # PRIV-01 for this task is `scrub_contacts`, not the stored-contact redactor — see
+        # `pii.scrub_contacts` for why the usual one is the wrong instrument on an upload.
+        read_by: Literal["model", "rules"] = "model"
+        try:
             document = untrusted("uploaded CV", scrub_contacts(clipped))
             parsed = structured(self.s, "cv.parse", ParsedCv, {"document": document}, redact=False)
-        cv = cv_build.to_master_cv(parsed, version=self.cv().version)
+        except ApiError as exc:
+            fallback = cv_extract.extract(clipped).cv
+            if fallback is None:
+                raise
+            logfire.warn("cv.parse read by rules: the model failed with {code}", code=exc.code)
+            parsed, read_by = fallback, "rules"
+        # A new account has no CV yet: its first one is read here, in onboarding (19 Dec).
+        cv = cv_build.to_master_cv(parsed, version=self._cv_version_or_zero())
         if not cv.experience and not cv.projects and not cv.education:
             raise ApiError(
                 422,
@@ -4387,7 +4567,9 @@ class Store:
             )
         email, phone, location = cv_extract.contacts(clipped)
         found = email or phone or location
-        return CvProposal(cv=cv, contact=ContactProposal(email=email, phone=phone, location=location) if found else None)
+        return CvProposal(
+            cv=cv, contact=ContactProposal(email=email, phone=phone, location=location) if found else None, read_by=read_by
+        )
 
     def get_contact(self) -> Contact:
         return state.contact(self.s)

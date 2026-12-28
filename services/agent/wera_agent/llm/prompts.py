@@ -31,6 +31,7 @@ from ..schemas.llm_outputs import (
     IMPROVE_AIM_WORDS,
     IMPROVE_MAX_ADDED_SKILLS,
     KEYWORD_LIMIT,
+    KEYWORDS_SENT,
     LINE_MAX_WORDS,
     MAX_FIXES,
     MAX_WINS,
@@ -206,6 +207,22 @@ CV_PARSE = ChatPromptTemplate.from_messages(
             'season is its year ("Summer 2025" is 2025).\n'
             "- `experience` is paid or formal roles. `projects` is personal, academic and "
             "open-source work. Put each entry in one of the two, never both.\n"
+            # 20 Dec: a finance CV, read by rules, came back with a bullet as a job title, "Leeds" glued
+            # to a title, a bullet cut in half and its footer as a bullet. These say what a layout
+            # can't: CVs are laid out every way there is.
+            "- A role's `title` is the job title alone, as the CV names it (\"Treasurer & Equity Research "
+            'Analyst"), never a sentence from its bullets. A city, country or "Remote" written next to '
+            "the title goes in the role's `location`.\n"
+            "- A bullet that wraps onto the next line, or carries on without a marker, is one bullet: "
+            "join the lines.\n"
+            "- Page furniture is not content: the name repeated in a header or footer, page numbers, "
+            '"CV" or "Curriculum Vitae" labels, and "References available upon request". Leave them out.\n'
+            "- `education` is one entry per qualification. `degree` is the qualification as written "
+            '("BSc Business and Finance", "A-Levels"); `institution` is the university or school. A '
+            'faculty or school inside a university ("Leeds University Business School") is not the '
+            "degree: name the university as the institution. A dissertation, thesis, modules, a grade "
+            "or classification, A-level subjects and grades, and awards go in that qualification's "
+            "`notes`, word for word, never as an entry of their own.\n"
             # (1 Dec) "Named technologies and tools" read as a software-only list: a law or
             # hospitality CV's skills ("Legal Research", "Cash Handling") came back as none, and a
             # CV with no skills fails the onboarding profile step. So: every kind of skill, from
@@ -216,7 +233,10 @@ CV_PARSE = ChatPromptTemplate.from_messages(
             'Key Skills or Core Competencies section, and "Skills:", "IT:" or "Software:" rows '
             'under Additional Information or Interests. In a "Communication: confident with '
             'customers" row, the label is the skill. Keep a bracketed detail with its skill '
-            '("Legal Research (Westlaw, Lexis+)"). Use common spellings (PostgreSQL, not Postgres). '
+            '("Legal Research (Westlaw, Lexis+)"). Keep a skill\'s whole name, slashes and symbols '
+            'included ("SAP S/4HANA", "CI/CD", "C++", "Forecasting & Budgeting"); a section heading '
+            '("Core Competencies", "Technical Skills") is never part of a skill. '
+            "Use common spellings (PostgreSQL, not Postgres). "
             'Skip generic filler like "team player". If the CV lists skills, never return none. '
             # 6 Dec: the CV's own categories, kept so the export can lay the skills out the same way.
             "Each skill's `group` is the CV's own category label for it, written without its colon "
@@ -249,6 +269,11 @@ KEYWORDS_EXTRACT = ChatPromptTemplate.from_messages(
             "post names — never a broader category it didn't use, and never a tool it didn't "
             "mention, however likely. A term that doesn't appear in the post is discarded. (One "
             "exception, a list of examples, is below.)\n\n"
+            # 20 Dec (Phase 2): the schema caps the list (`KEYWORDS_SENT`); without an order, the cap
+            # could cut a required skill and keep a soft one.
+            f"Return at most {KEYWORDS_SENT} terms, most important first: the skills, tools, methods "
+            "and qualifications the post requires, then the ones it would like, then soft skills "
+            f"last. Stop at {KEYWORDS_SENT}.\n\n"
             # 4 Dec (M10): an agentic-AI post came back as its seven example vendors and nothing
             # else — no "agentic AI", no RAG, no orchestration — and read 0% to an applicant who
             # builds on Claude. "Copy verbatim" and "a short list is right" read as "list the names".

@@ -21,6 +21,7 @@ import type {
   FormatCheck,
   IntakeChannel,
   IntakeRun,
+  FamilySuggestion,
   JobPreferences,
   JobsCleared,
   JobTranslationOut,
@@ -126,6 +127,8 @@ export type Decision = { action: "approve" | "snooze" | "reject" | "unhide"; day
 export const api = {
   decide: (jobId: string, d: Decision) => call<ScoredJob>(`/api/jobs/${jobId}/decision`, { method: "POST", body: d }),
   /** SRCH-25: the person opened this job, so its New tag goes. */
+  /** 21 Dec (page speed): one job whole — the Jobs list holds brief copies, so a card fetches its post when opened. */
+  getJob: (jobId: string) => call<ScoredJob>(`/api/jobs/${encodeURIComponent(jobId)}`),
   markSeen: (jobId: string) => call<{ seen: boolean }>(`/api/jobs/${encodeURIComponent(jobId)}/seen`, { method: "POST", body: {} }),
   /** The post in a minute's reading. The first click is one fast-tier model call; the summary is kept until the post changes. */
   summariseJob: (jobId: string) => call<ScoredJob>(`/api/jobs/${encodeURIComponent(jobId)}/summary`, { method: "POST", body: {} }),
@@ -182,6 +185,8 @@ export const api = {
   generateProfile: () => call<ProfileProposalResult>("/api/profile/generate", { method: "POST", body: {} }),
   /** PRF-07 (1 Dec): the Job Type QA's answers, replaced whole. They lean the next generateProfile. */
   putPersona: (p: Omit<JobPreferences, "answeredAt">) => call<JobPreferences>("/api/persona", { method: "PUT", body: p }),
+  // 19 Dec: the role families the saved CV points to (onboarding's "Roles you fit").
+  personaSuggestions: () => call<FamilySuggestion[]>("/api/persona/suggestions"),
 
   /**
    * SRCH-04/12: decide about a board WERA proposed. Returns the whole list, so the screen
@@ -256,12 +261,8 @@ export const api = {
   improveCv: (body: ImproveIn) => call<ImproveProposal>("/api/cv/improve", { method: "POST", body }),
   /** CV text pasted in rather than uploaded — the way out when a PDF is a scan. */
   parseCv: (text: string) => call<CvProposal>("/api/cv/parse", { method: "POST", body: { text } }),
-  /** 6 Dec: the master cover letter, or null when none is saved (it's optional). */
-  getMasterLetter: () =>
-    call<MasterLetter>("/api/letter/master").catch((err: unknown) => {
-      if (err instanceof ApiRequestError && err.code === "NO_MASTER_LETTER") return null;
-      throw err;
-    }),
+  /** 6 Dec: the master cover letter, or null when none is saved (it's optional; 20 Dec: a 200 with null). */
+  getMasterLetter: () => call<MasterLetter | null>("/api/letter/master"),
   putMasterLetter: (paragraphs: Bullet[]) => call<MasterLetter>("/api/letter/master", { method: "PUT", body: { paragraphs } }),
   deleteMasterLetter: () => call<null>("/api/letter/master", { method: "DELETE" }),
   /** A letter's body paragraphs read from a PDF, DOCX or text file, or from pasted text. Saves nothing. */

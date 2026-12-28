@@ -14,7 +14,6 @@ from ..db.models import ContactRow, MasterCvRow, ProfileRow, SettingsRow
 from ..nodes.fit import scoring_fingerprint
 from ..schemas.cv import MasterCV
 from ..settings import get_settings
-from . import companies as watchlist
 from . import store as st
 from .accounts import starting_settings
 from .demo_data import DAY, MIN, fixture, preview_seeds, seed_to_job, seed_to_preview
@@ -53,11 +52,7 @@ def seed(session: Session, now: int) -> None:
             "watchlist": {"companies": 32, "newSinceYesterday": 17, "checkedAt": iso(ran_ms)},
         }
         if settings.wera_demo_mode
-        else {
-            "board": {"queries": 0, "results": 0, "ranAt": None},
-            "inbox": {"emails": 0, "jobs": 0, "checkedAt": None},
-            "watchlist": {"companies": len(watchlist.watched(session)), "newSinceYesterday": 0, "checkedAt": None},
-        },
+        else st.fresh_channel_stats(session),
     )
     st.set_kv(session, "firstRunDelivered", False)
     # The id counter is the platform's, not this account's (`store.PLATFORM_KEYS`): a seed that runs

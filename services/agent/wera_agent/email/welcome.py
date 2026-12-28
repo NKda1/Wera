@@ -13,10 +13,11 @@ from .layout import FONT, FOREST, INK, INK_2, LINE, esc
 
 SUBJECT = "Welcome to WERA"
 
+# 19 Dec: sent once onboarding is done (the CV and the profile are in), so these are what comes next.
 STEPS = (
-    ("Import your CV", "WERA reads it once and keeps it as your master CV. Every score and draft starts there."),
-    ("Set your search", "Titles, places and the salary you want. WERA searches the boards and job sites for you."),
-    ("Approve the shortlist", "You choose which jobs go ahead. WERA drafts the CV and letter for each one."),
+    ("Check your shortlist", "Jobs fills as your search runs. Each one has a fit score and the reasons behind it."),
+    ("Approve what fits", "You choose which jobs go ahead. WERA drafts the CV and letter for each one."),
+    ("See what to learn next", "Upskills shows the skills these jobs keep asking for that your CV doesn't show yet."),
 )
 
 
@@ -36,9 +37,9 @@ def _step(number: int, title: str, text: str, first: bool) -> str:
 def render(first_name: str | None, base_url: str) -> tuple[str, str, str]:
     """(subject, html, text) for one new account."""
     base = base_url.rstrip("/")
-    start_url, settings_url = f"{base}/cv", f"{base}/settings"
+    start_url, settings_url = f"{base}/jobs", f"{base}/settings"
     hello = f"Hi {first_name.strip()}," if first_name and first_name.strip() else "Hi,"
-    intro = "Your WERA account is ready. Three steps get you from a CV to a shortlist:"
+    intro = "Your profile is saved and your first search starts now. Here's what happens next:"
     rows = "".join(_step(i + 1, title, text, i == 0) for i, (title, text) in enumerate(STEPS))
     body = [
         layout.heading(SUBJECT),
@@ -46,7 +47,7 @@ def render(first_name: str | None, base_url: str) -> tuple[str, str, str]:
         layout.paragraph(intro, top=8),
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:20px;'
         f'border-top:1px solid {LINE};border-bottom:1px solid {LINE};" class="line">{rows}</table>',
-        layout.button("Import your CV", start_url),
+        layout.button("Open your shortlist", start_url),
         layout.paragraph(
             "WERA is in beta. If something looks wrong, use Feedback in the app, or reply to this email.",
             muted=True,
@@ -61,7 +62,7 @@ def render(first_name: str | None, base_url: str) -> tuple[str, str, str]:
     )
     html = layout.page(
         title=SUBJECT,
-        preheader="Import your CV, set your search, approve the shortlist.",
+        preheader="Your first search starts now: check the shortlist, approve what fits, see what to learn next.",
         logo_url=f"{base}/email/logo.png",
         body_html="\n".join(body),
         footer_html=footer,
@@ -71,7 +72,7 @@ def render(first_name: str | None, base_url: str) -> tuple[str, str, str]:
         lines += [f"{i + 1}. {title}", f"   {text}"]
     lines += [
         "",
-        f"Import your CV: {start_url}",
+        f"Open your shortlist: {start_url}",
         "",
         "WERA is in beta. If something looks wrong, use Feedback in the app, or reply to this email.",
         "",

@@ -282,6 +282,18 @@ class TestBeforeAnythingIsSpent:
         assert [code for code, _ in out.errors] == ["REDIS_DOWN"]
 
 
+    def test_a_full_redis_stops_the_search_before_the_strategist_plans(self, client, outbound, monkeypatch):
+        """21 Dec: run 469 planned its 24 searches (a model call, 13.6 s) before Redis refused its first write."""
+        monkeypatch.setattr(Store, "refresh_strategy", lambda _s: pytest.fail("the Strategist was asked"))
+
+        def full():
+            raise ApiError(503, "REDIS_FULL", "Search is unavailable: the Redis request limit is reached.")
+
+        monkeypatch.setattr(search_pipeline.targets, "connect", full)
+        out = search_pipeline.run({}, now=1_762_850_000_000, caps=SearchCaps())
+        assert [code for code, _ in out.errors] == ["REDIS_FULL"]
+
+
 class TestFindMoreSaysWhenItIsUsedUp:
     """SRCH-26 (14 Nov): runs 73–75 each started, sent nothing and failed. Knowable beforehand."""
 

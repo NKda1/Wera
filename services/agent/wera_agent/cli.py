@@ -232,6 +232,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="draft real packs instead of scoring: measures the writing tier (cv.tailor, letter.write)",
     )
     ev.add_argument("--ads", type=int, default=5, metavar="N", help="how many ads --packs drafts for (default 5)")
+    # 20 Dec (Phase 4): each account's own decisions as the labels (`eval_accounts`).
+    ev.add_argument("--account", action="append", metavar="ID", help="score this account's decisions again; repeatable")
+    ev.add_argument("--accounts", action="store_true", help="every account with decisions")
+    ev.add_argument("--sample", type=int, metavar="N", help="N accounts with decisions, at random")
+    ev.add_argument("--max-usd", type=float, default=1.0, help="the per-account eval's budget (default $1)")
     ev.add_argument(
         "--set",
         action="append",
@@ -303,6 +308,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "prepare":
         return _prepare()
     if args.cmd == "scheduler":
+        small_pool("scheduler")
         return _scheduler()
     if args.cmd == "migrate":
         from .migrate import upgrade
@@ -373,10 +379,12 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "providers":
         return _providers(args.providers_cmd, provider=getattr(args, "provider", None))
     if args.cmd == "worker":
+        small_pool("worker")
         return _worker(once=args.once, limit=args.limit)
     if args.cmd == "match":
         return _match(args)
     if args.cmd == "crawler":
+        small_pool("crawler")
         return _crawler(force=args.force)
     if args.cmd == "crawl":
         return _crawl(args)
@@ -418,8 +426,39 @@ def _dispatch(args: argparse.Namespace) -> int:
             return 2
         if args.packs:
             return _eval_packs(args.model, args.cv, args.out, args.ads, args.strict)
+        if args.account or args.accounts or args.sample:
+            return _eval_accounts(args.account or [], every=args.accounts, sample=args.sample, model=args.model, max_usd=args.max_usd, out=args.out)
         return _eval(args.model, args.cv, args.out, args.only, args.strict)
     return 2
+
+
+def _eval_accounts(ids: list[str], *, every: bool, sample: int | None, model: str | None, max_usd: float, out: Path | None) -> int:
+    """`wera eval --account ID | --accounts | --sample N` (20 Dec, Phase 4): each account's decisions scored
+    again on the eval's scratch database; the live one is only read. Writes the report and prints it."""
+    import random
+
+    from sqlalchemy import select
+
+    from . import eval_accounts
+    from .db.models import DecisionRow
+    from .db.session import transaction
+    from .evaluate import slug
+
+    accounts = list(ids)
+    if every or sample:
+        with transaction() as session:
+            with_decisions = sorted(session.scalars(select(DecisionRow.user_id).distinct().execution_options(all_accounts=True)))
+        accounts += [a for a in with_decisions if a not in accounts]
+        if sample:
+            accounts = random.sample(accounts, min(sample, len(accounts)))
+    report = eval_accounts.run(accounts, max_usd=max_usd, model=model)
+    text = eval_accounts.as_markdown(report)
+    path = out or Path("data/eval") / f"eval-accounts-{slug(report.model)}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    print(text)
+    print(f"Report: {path}")
+    return 0
 
 
 def _packs_from_summary(*, find: bool) -> int:
@@ -1601,6 +1640,27 @@ def _prepare() -> int:
     settled = prepare()
     print(f"Database is ready{f'; {settled} interrupted run(s) marked failed' if settled else ''}.")
     return 0
+
+
+# 21 Dec (page speed): the connections each background process keeps, (kept, spare, seconds a thread waits
+# for one). The session pooler takes 15 clients in all, and the API keeps 7 + 2 so a page's calls never
+# open throwaway ones. Their threads outnumber these connections (the scheduler scores on 6, the crawler
+# fetches on 8), so they wait for one rather than fail at the default 30 s (21 Dec review).
+SMALL_POOLS = {"scheduler": (2, 1, 300), "crawler": (1, 1, 300), "worker": (2, 1, 300)}
+
+
+def small_pool(command: str) -> None:
+    """Give `wera scheduler`, `wera crawler` and `wera worker` their few connections, unless the environment says
+    otherwise. Before anything builds the engine; settings are re-read."""
+    from .db.session import reset_caches
+    from .settings import get_settings
+
+    size, overflow, wait = SMALL_POOLS[command]
+    os.environ.setdefault("DB_POOL_SIZE", str(size))
+    os.environ.setdefault("DB_MAX_OVERFLOW", str(overflow))
+    os.environ.setdefault("DB_POOL_TIMEOUT", str(wait))
+    get_settings.cache_clear()
+    reset_caches()
 
 
 def _scheduler() -> int:

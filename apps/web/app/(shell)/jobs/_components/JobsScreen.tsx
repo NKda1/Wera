@@ -6,7 +6,7 @@ import { type ComponentProps, type ReactNode, use, useEffect, useMemo, useRef, u
 import { api, ApiRequestError, type Decision } from "@/lib/api";
 import { formatDate, formatLocation, formatPostedAge, locationTitle, foundLabel, inNewView, isNew, previewReadMessage } from "@/lib/format";
 import { isJobSortKey, JOB_SORTS, sortJobs, type JobSortKey } from "@/lib/sorting";
-import type { IntakeChannel, IntakeRun, PlaceOption, ScoredJob, SearchProfile, ShortlistMeta } from "@/lib/types";
+import type { IntakeChannel, IntakeRun, PlaceOption, ScoredJob, SearchProfile, ShortlistHead, ShortlistMeta } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { FilterChip } from "@/lib/ui/Chip";
@@ -26,6 +26,7 @@ import { RunPanel } from "./SearchRun";
 import { ScrollJump } from "./ScrollJump";
 import { DialogError, Streamed } from "./Streamed";
 import type { Jump } from "./jump";
+import { shortlistSummary } from "../_lib/summary";
 
 // Opened on a click, so loaded on one: the dialogs stay out of the shortlist's first bundle.
 const ImportDialog = dynamic(() => import("./ImportDialog").then((m) => m.ImportDialog));
@@ -39,6 +40,12 @@ function SearchDialogWithPlaces({ places, ...props }: Omit<ComponentProps<typeof
 }
 
 type Meta = ShortlistMeta;
+
+/** 21 Dec (page speed): a part of the screen that reads the meta, which streams in behind the list. Inside
+ *  `Streamed`, so it shows its fallback while the meta is on its way and nothing if it fails. */
+function WithMeta({ meta, children }: { meta: Promise<Meta>; children: (m: Meta) => ReactNode }) {
+  return <>{children(use(meta))}</>;
+}
 /** 4 Dec (M14): `lib/sorting`'s orders — best match (the server's), newest posted, recently found
  *  (`firstSeen`), closing soon, company A–Z. "By urgency" went: its groups were posted-date buckets,
  *  the same order as "Newest posted"; each card still says how old it is and when it closes. */
@@ -169,6 +176,7 @@ function newSummary(jobs: ScoredJob[]): string {
 
 export function JobsScreen({
   jobs,
+  head,
   meta,
   profile,
   sites,
@@ -184,7 +192,10 @@ export function JobsScreen({
   /** MATCH-13's card, streamed by the page in its own `<Suspense>` (4 Dec, M4). */
   learning?: ReactNode;
   jobs: ScoredJob[];
-  meta: Meta;
+  /** 21 Dec (page speed): what shows above the list, awaited by the page. */
+  head: ShortlistHead;
+  /** 21 Dec (page speed): the rest of the meta, streamed behind the list and read where it's shown (`WithMeta`). */
+  meta: Promise<Meta>;
   profile: SearchProfile;
   /** 4 Dec (M4): not awaited by the page; read with `use()` by the parts that need them. */
   sites: Promise<SiteOption[]>;
@@ -224,7 +235,19 @@ export function JobsScreen({
   const [topN, setTopN] = useState(false);
   const [importing, setImporting] = useState(false);
   const [searching, setSearching] = useState(false);
-  const [runIds, setRunIds] = useState<string[]>(meta.activeRunIds);
+  const [runIds, setRunIds] = useState<string[]>(head.activeRunIds);
+  // The meta once it has arrived, for the one handler that reads it (`findMore`).
+  const [metaNow, setMetaNow] = useState<Meta>();
+  useEffect(() => {
+    let live = true;
+    meta.then(
+      (m) => live && setMetaNow(m),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [meta]);
   const [showHidden, setShowHidden] = useState(false);
   const [showAwaiting, setShowAwaiting] = useState(false);
   const [scoringMore, setScoringMore] = useState(false);
@@ -394,7 +417,7 @@ export function JobsScreen({
     } catch (err) {
       // SRCH-26: every search sent and nothing waiting. The near misses are the next place to
       // look, so the hidden list opens on them rather than leaving the person to find it.
-      if (err instanceof ApiRequestError && err.code === "SEARCH_USED_UP" && meta.nearMisses > 0) setShowHidden(true);
+      if (err instanceof ApiRequestError && err.code === "SEARCH_USED_UP" && (metaNow?.nearMisses ?? 0) > 0) setShowHidden(true);
       toast({ tone: "error", message: err instanceof Error ? err.message : "Couldn't find more jobs." });
     } finally {
       setScoringMore(false);
@@ -436,7 +459,6 @@ export function JobsScreen({
     setTimeout(() => setRunIds([]), 2500);
   };
 
-  const counts = meta.found;
 
   // `@container`: this screen lays itself out by the width it has, not the window's. At 1024px
   // the sidebar arrives and leaves the content narrower (656px) than a 768px tablet's (688px), so
@@ -446,13 +468,12 @@ export function JobsScreen({
     <div className="@container mx-auto max-w-[1080px]">
       <header className="flex flex-col gap-5 @3xl:flex-row @3xl:items-end @3xl:justify-between @3xl:gap-8">
         <div className="min-w-0 flex-1">
-          <Pill tone="green">Gate 1 · waiting for you</Pill>
+          <Pill tone="green">Ready for you to review</Pill>
           <h1 ref={headingRef} tabIndex={-1} className="mt-3 text-[34px] leading-[1.05] font-bold tracking-[-0.025em] outline-none sm:text-display">
             Today&apos;s shortlist
           </h1>
           <p className="mt-2 text-small text-ink-2">
-            {today} · {counts.total} found from your CV · {counts.board} board search · {counts.inbox} alert emails · {counts.watchlist} watchlist ·{" "}
-            {live.length} strong {live.length === 1 ? "match" : "matches"}
+            {today} · {shortlistSummary(live)}
           </p>
           {freshJobs.length ? (
             <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-small">
@@ -482,21 +503,27 @@ export function JobsScreen({
             scored. Without it the shortlist only changed when the whole run finished, so a
             search produced nothing to look at for its first several minutes. */}
         {runIds.length ? <RunPanel runIds={runIds} onFinished={onRunsFinished} onBatch={() => router.refresh()} /> : null}
-        {meta.staleScores > 0 && !runIds.length ? (
-          <Card className="flex flex-wrap items-center justify-between gap-3 border-amber-100 bg-amber-50 p-4">
-            <p className="text-small text-ink">
-              Your CV changed. The jobs you&apos;re applying to have been re-scored;{" "}
-              <strong>
-                {meta.staleScores} other {meta.staleScores === 1 ? "job" : "jobs"} on the board
-              </strong>{" "}
-              still {meta.staleScores === 1 ? "has a score" : "have scores"} from before.
-            </p>
-            <Button variant="secondary" onClick={rescoreBoard} busy={rescoring}>
-              Re-score {meta.staleScores === 1 ? "it" : `the other ${meta.staleScores}`}
-            </Button>
-          </Card>
-        ) : null}
-        <ProfileCard profile={profile} channels={meta.channels} sites={sites} places={places} cvVersion={cvVersion} onPasteJob={() => setImporting(true)} />
+        <Streamed failed={null}>
+          <WithMeta meta={meta}>
+            {(m) =>
+              m.staleScores > 0 && !runIds.length ? (
+                <Card tone="amber" className="flex flex-wrap items-center justify-between gap-3 p-4">
+                  <p className="text-small text-ink">
+                    Your CV changed. The jobs you&apos;re applying to have been re-scored;{" "}
+                    <strong>
+                      {m.staleScores} other {m.staleScores === 1 ? "job" : "jobs"} on the board
+                    </strong>{" "}
+                    still {m.staleScores === 1 ? "has a score" : "have scores"} from before.
+                  </p>
+                  <Button variant="secondary" onClick={rescoreBoard} busy={rescoring}>
+                    Re-score {m.staleScores === 1 ? "it" : `the other ${m.staleScores}`}
+                  </Button>
+                </Card>
+              ) : null
+            }
+          </WithMeta>
+        </Streamed>
+        <ProfileCard profile={profile} channels={head.channels} sites={sites} places={places} cvVersion={cvVersion} onPasteJob={() => setImporting(true)} />
         {learning}
         {/* LIFE-03: jobs nothing has shown open for a week wait here, off the main list. */}
         {showingPossiblyClosed ? (
@@ -599,7 +626,7 @@ export function JobsScreen({
           />
         ))}
         {limit < visible.length ? (
-          <div ref={sentinel} className="h-24 animate-pulse border border-line bg-surface" aria-label="Loading more jobs" />
+          <div ref={sentinel} role="status" className="h-24 animate-pulse border-2 border-edge bg-surface" aria-label="Loading more jobs" />
         ) : null}
         {/* UX-03: where "Bottom" and End land; `scroll-mb` keeps the last card clear of the control. */}
         <div ref={endRef} tabIndex={-1} className="scroll-mb-48 outline-none">
@@ -607,83 +634,112 @@ export function JobsScreen({
             End of the shortlist: {visible.length} {visible.length === 1 ? "job" : "jobs"}.
           </span>
         </div>
-        {live.length > 0 ? (
-          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 py-2">
-            <Button variant="secondary" onClick={findMore} busy={scoringMore} disabled={runIds.length > 0}>
-              Find up to {meta.findMoreSize} more
-            </Button>
-            <span className="text-small text-ink-2">
-              Waiting jobs first, then what your last search queued, then new searches{meta.previewsTotal > 0 ? ", then the best jobs not read yet" : ""}.
-            </span>
-          </div>
-        ) : null}
-        {visible.length === 0 ? (
-          <Card className="px-6 py-10 text-center">
-            {/* 18 Nov: "all caught up" over sixteen jobs waiting on the scoring limit was untrue. */}
-            <p className="text-h2">
-              {live.length
-                ? "No jobs match these filters"
-                : meta.awaitingScore > 0
-                  ? `${meta.awaitingScore} ${meta.awaitingScore === 1 ? "job is" : "jobs are"} waiting to be scored`
-                  : "You're all caught up"}
-            </p>
-            <p className="mx-auto mt-2 max-w-md text-ink-2">
-              {live.length
-                ? "Clear a filter to see the rest of today's shortlist."
-                : meta.awaitingScore > 0
-                  ? (meta.scoreCapMessage ?? "Find more scores them before it searches.")
-                  : "Every job on today's shortlist has a decision. Run a search, or check the packs waiting for you in Review."}
-            </p>
-            <div className="mt-5 flex justify-center gap-2">
-              {live.length ? (
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setFilters([]);
-                    setNewOnly(false);
-                  }}
-                >
-                  Clear filters
-                </Button>
-              ) : meta.awaitingScore > 0 ? (
-                <>
-                  {meta.scoreCapMessage ? (
-                    <Button variant="secondary" onClick={() => router.push("/settings")}>
-                      Daily limit in Settings
-                    </Button>
-                  ) : null}
-                  <Button onClick={findMore} busy={scoringMore} disabled={runIds.length > 0 || Boolean(meta.scoreCapMessage)}>
-                    Score them now
+        <Streamed fallback={null} failed={null}>
+          <WithMeta meta={meta}>
+            {(m) =>
+              live.length > 0 ? (
+                <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 py-2">
+                  <Button variant="secondary" onClick={findMore} busy={scoringMore} disabled={runIds.length > 0}>
+                    Find up to {m.findMoreSize} more
                   </Button>
-                </>
-              ) : (
-                <>
-                  <Button variant="secondary" onClick={() => setSearching(true)}>
-                    Search now
-                  </Button>
-                  <Button onClick={() => router.push("/review")}>Go to Review</Button>
-                </>
-              )}
-            </div>
-          </Card>
-        ) : null}
+                  <span className="text-small text-ink-2">
+                    Waiting jobs first, then what your last search queued, then new searches{m.previewsTotal > 0 ? ", then the best jobs not read yet" : ""}.
+                  </span>
+                </div>
+              ) : null
+            }
+          </WithMeta>
+        </Streamed>
+        {/* An empty list says why once the meta is here (jobs waiting to be scored, or all caught up);
+            until then it says nothing it might have to take back. */}
+        <Streamed
+          failed={null}
+          fallback={
+            visible.length === 0 && !live.length ? (
+              <Card className="px-6 py-10 text-center" role="status">
+                <p className="text-ink-2">Checking what&apos;s waiting…</p>
+              </Card>
+            ) : null
+          }
+        >
+          <WithMeta meta={meta}>
+            {(m) =>
+              visible.length === 0 ? (
+                <Card className="px-6 py-10 text-center">
+                  {/* 18 Nov: "all caught up" over sixteen jobs waiting on the scoring limit was untrue. */}
+                  <p className="text-h2">
+                    {live.length
+                      ? "No jobs match these filters"
+                      : m.awaitingScore > 0
+                        ? `${m.awaitingScore} ${m.awaitingScore === 1 ? "job is" : "jobs are"} waiting to be scored`
+                        : "You're all caught up"}
+                  </p>
+                  <p className="mx-auto mt-2 max-w-md text-ink-2">
+                    {live.length
+                      ? "Clear a filter to see the rest of today's shortlist."
+                      : m.awaitingScore > 0
+                        ? (m.scoreCapMessage ?? "Find more scores them before it searches.")
+                        : "Every job on today's shortlist has a decision. Run a search, or check the packs waiting for you in Review."}
+                  </p>
+                  <div className="mt-5 flex justify-center gap-2">
+                    {live.length ? (
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          setFilters([]);
+                          setNewOnly(false);
+                        }}
+                      >
+                        Clear filters
+                      </Button>
+                    ) : m.awaitingScore > 0 ? (
+                      <>
+                        {m.scoreCapMessage ? (
+                          <Button variant="secondary" onClick={() => router.push("/settings")}>
+                            Daily limit in Settings
+                          </Button>
+                        ) : null}
+                        <Button onClick={findMore} busy={scoringMore} disabled={runIds.length > 0 || Boolean(m.scoreCapMessage)}>
+                          Score them now
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button variant="secondary" onClick={() => setSearching(true)}>
+                          Search now
+                        </Button>
+                        <Button onClick={() => router.push("/review")}>Go to Review</Button>
+                      </>
+                    )}
+                  </div>
+                </Card>
+              ) : null
+            }
+          </WithMeta>
+        </Streamed>
       </section>
 
       {/* 21 Nov: leads kept rather than read, below the scored jobs and collapsed — not the
           shortlist, and nothing here has a score. */}
       {/* 23 Nov: and while only outside-places previews are left with them switched off, so the
           switch that brings them back is still there. */}
-      {meta.previewsTotal > 0 || meta.previewsOutside > 0 ? (
-        <PreviewsSection
-          previews={meta.previews}
-          total={meta.previewsTotal}
-          outside={meta.previewsOutside}
-          showOutside={meta.showPreviewsOutsidePlaces}
-          cutoffs={meta.previewCutoffs}
-          running={runIds.length > 0}
-          onRunStarted={setRunIds}
-        />
-      ) : null}
+      <Streamed fallback={null} failed={null}>
+        <WithMeta meta={meta}>
+          {(m) =>
+            m.previewsTotal > 0 || m.previewsOutside > 0 ? (
+              <PreviewsSection
+                previews={m.previews}
+                total={m.previewsTotal}
+                outside={m.previewsOutside}
+                showOutside={m.showPreviewsOutsidePlaces}
+                cutoffs={m.previewCutoffs}
+                running={runIds.length > 0}
+                onRunStarted={setRunIds}
+              />
+            ) : null
+          }
+        </WithMeta>
+      </Streamed>
 
       <footer className="mt-6 space-y-3 text-small text-ink-2">
         <p>
@@ -693,108 +749,116 @@ export function JobsScreen({
           </Link>
           .
         </p>
-        <p>
-          {meta.snoozed} snoozed · {meta.rejected} rejected ·{" "}
-          <button type="button" onClick={() => setShowHidden((s) => !s)} aria-expanded={showHidden} className="font-semibold text-forest-700 underline underline-offset-2">
-            {meta.hiddenTotal} hidden by your profile
-          </button>
-          {meta.nearMisses > 0 ? <> ({meta.nearMisses} close to your titles, listed first)</> : null}
-          {" · "}
-          {/* SRCH-13. Free — employers' own feeds, plain HTTP and a headless browser for the
-              boards that render their closure in JavaScript — so there is nothing to confirm
-              before running it. It also runs on startup when it is due, which is the fix for it
-              having been scheduled for 07:00 on a process nobody leaves running. */}
-          <button
-            type="button"
-            onClick={recheckJobs}
-            disabled={rechecking}
-            className="font-semibold text-forest-700 underline underline-offset-2 disabled:text-ink-2 disabled:no-underline"
-          >
-            {rechecking ? "Checking…" : "Check which are still open"}
-          </button>
-        </p>
-        {/* MATCH-05 caps scoring per day, so a big first run leaves jobs queued. This used to be
-            the count and nothing else, which made a job WERA had found and kept invisible until
-            something scored it. They are listed now: a queued job is still a job you can read. */}
-        {meta.awaitingScore > 0 ? (
-          <p>
-            <button
-              type="button"
-              onClick={() => setShowAwaiting((s) => !s)}
-              aria-expanded={showAwaiting}
-              className="font-semibold text-forest-700 underline underline-offset-2"
-            >
-              {meta.awaitingScore} more {meta.awaitingScore === 1 ? "job is" : "jobs are"} waiting to be scored
-            </button>{" "}
-            — best match first. &ldquo;Find more&rdquo; scores these before it searches.
-          </p>
-        ) : null}
-        {showAwaiting ? (
-          <ul className="space-y-2">
-            {meta.awaiting.map((j) => (
-              <li key={j.id} className="flex flex-wrap items-center justify-between gap-3 rounded-control border border-line bg-surface px-4 py-2.5">
-                {/* No score ring, for the same reason the hidden list has none: nothing has
-                    judged this job yet, and a zero would read as a verdict rather than a queue
-                    position. */}
-                <span>
-                  <span className="block font-semibold text-ink">
-                    {j.title} · {j.company}
-                  </span>
-                  <span>
-                    {/* 4 Dec (M12): a long list of countries, short, with the person's own first. */}
-                    <span title={locationTitle(j)}>{formatLocation(j, { home: profile.countries[0] })}</span> · {formatPostedAge(j)} · not scored yet
-                  </span>
-                </span>
-                {j.applyUrl ? (
-                  <a
-                    href={j.applyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold text-forest-700 underline underline-offset-2"
+        <Streamed failed={null}>
+          <WithMeta meta={meta}>
+            {(m) => (
+              <>
+                <p>
+                  {m.snoozed} snoozed · {m.rejected} rejected ·{" "}
+                  <button type="button" onClick={() => setShowHidden((s) => !s)} aria-expanded={showHidden} className="font-semibold text-forest-700 underline underline-offset-2">
+                    {m.hiddenTotal} hidden by your profile
+                  </button>
+                  {m.nearMisses > 0 ? <> ({m.nearMisses} close to your titles, listed first)</> : null}
+                  {" · "}
+                  {/* SRCH-13. Free — employers' own feeds, plain HTTP and a headless browser for the
+                      boards that render their closure in JavaScript — so there is nothing to confirm
+                      before running it. It also runs on startup when it is due, which is the fix for it
+                      having been scheduled for 07:00 on a process nobody leaves running. */}
+                  <button
+                    type="button"
+                    onClick={recheckJobs}
+                    disabled={rechecking}
+                    className="font-semibold text-forest-700 underline underline-offset-2 disabled:text-ink-2 disabled:no-underline"
                   >
-                    Read the posting
-                  </a>
+                    {rechecking ? "Checking…" : "Check which are still open"}
+                  </button>
+                </p>
+                {/* MATCH-05 caps scoring per day, so a big first run leaves jobs queued. This used to be
+                    the count and nothing else, which made a job WERA had found and kept invisible until
+                    something scored it. They are listed now: a queued job is still a job you can read. */}
+                {m.awaitingScore > 0 ? (
+                  <p>
+                    <button
+                      type="button"
+                      onClick={() => setShowAwaiting((s) => !s)}
+                      aria-expanded={showAwaiting}
+                      className="font-semibold text-forest-700 underline underline-offset-2"
+                    >
+                      {m.awaitingScore} more {m.awaitingScore === 1 ? "job is" : "jobs are"} waiting to be scored
+                    </button>{" "}
+                    — best match first. &ldquo;Find more&rdquo; scores these before it searches.
+                  </p>
                 ) : null}
-              </li>
-            ))}
-            {meta.awaitingScore > meta.awaiting.length ? (
-              <li className="px-4 text-small text-ink-2">
-                Showing {meta.awaiting.length} of {meta.awaitingScore}.
-              </li>
-            ) : null}
-          </ul>
-        ) : null}
-        {showHidden ? (
-          <ul className="space-y-2">
-            {meta.hidden.map((j) => (
-              <li key={j.id} className="flex flex-wrap items-center justify-between gap-3 rounded-control border border-line bg-surface px-4 py-2.5">
-                {/* No score ring: these were filtered before any model call (MATCH-01), so
-                    there is no fit to show. The ring used to render `fit.total` next to the
-                    words "Filtered before any model call", which was a score nothing produced. */}
-                <span>
-                  <span className="block font-semibold text-ink">
-                    {j.title} · {j.company}
-                  </span>
-                  <span>{j.hiddenReason}. Filtered before any model call.</span>
-                </span>
-                <Button
-                  variant="secondary"
-                  onClick={async () => {
-                    try {
-                      await api.decide(j.id, { action: "unhide" });
-                      toast({ tone: "ok", message: `${j.title} is back on your shortlist.` });
-                      router.refresh();
-                    } catch (err) {
-                      toast({ tone: "error", message: err instanceof Error ? err.message : "Couldn't unhide." });
-                    }
-                  }}
-                >
-                  Unhide
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+                {showAwaiting ? (
+                  <ul className="space-y-2">
+                    {m.awaiting.map((j) => (
+                      <li key={j.id} className="flex flex-wrap items-center justify-between gap-3 border-2 border-edge bg-surface px-4 py-2.5">
+                        {/* No score ring, for the same reason the hidden list has none: nothing has
+                            judged this job yet, and a zero would read as a verdict rather than a queue
+                            position. */}
+                        <span>
+                          <span className="block font-semibold text-ink">
+                            {j.title} · {j.company}
+                          </span>
+                          <span>
+                            {/* 4 Dec (M12): a long list of countries, short, with the person's own first. */}
+                            <span title={locationTitle(j)}>{formatLocation(j, { home: profile.countries[0] })}</span> · {formatPostedAge(j)} · not scored yet
+                          </span>
+                        </span>
+                        {j.applyUrl ? (
+                          <a
+                            href={j.applyUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-semibold text-forest-700 underline underline-offset-2"
+                          >
+                            Read the posting
+                          </a>
+                        ) : null}
+                      </li>
+                    ))}
+                    {m.awaitingScore > m.awaiting.length ? (
+                      <li className="px-4 text-small text-ink-2">
+                        Showing {m.awaiting.length} of {m.awaitingScore}.
+                      </li>
+                    ) : null}
+                  </ul>
+                ) : null}
+                {showHidden ? (
+                  <ul className="space-y-2">
+                    {m.hidden.map((j) => (
+                      <li key={j.id} className="flex flex-wrap items-center justify-between gap-3 border-2 border-edge bg-surface px-4 py-2.5">
+                        {/* No score ring: these were filtered before any model call (MATCH-01), so
+                            there is no fit to show. The ring used to render `fit.total` next to the
+                            words "Filtered before any model call", which was a score nothing produced. */}
+                        <span>
+                          <span className="block font-semibold text-ink">
+                            {j.title} · {j.company}
+                          </span>
+                          <span>{j.hiddenReason}. Filtered before any model call.</span>
+                        </span>
+                        <Button
+                          variant="secondary"
+                          onClick={async () => {
+                            try {
+                              await api.decide(j.id, { action: "unhide" });
+                              toast({ tone: "ok", message: `${j.title} is back on your shortlist.` });
+                              router.refresh();
+                            } catch (err) {
+                              toast({ tone: "error", message: err instanceof Error ? err.message : "Couldn't unhide." });
+                            }
+                          }}
+                        >
+                          Unhide
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </>
+            )}
+          </WithMeta>
+        </Streamed>
       </footer>
 
       <ScrollJump total={visible.length} rendered={Math.min(limit, visible.length)} endRef={endRef} onJump={jump} />
@@ -897,15 +961,15 @@ const scrollBehavior = (): ScrollBehavior => (window.matchMedia?.("(prefers-redu
 
 function useProgressive(total: number, resetKey: string) {
   const [limit, setLimit] = useState(PAGE);
-  const sentinel = useRef<HTMLDivElement>(null);
+  // 20 Dec: a callback ref, so the observer follows whichever sentinel node is mounted.
+  const [el, sentinel] = useState<HTMLDivElement | null>(null);
   useEffect(() => setLimit(PAGE), [resetKey]);
   useEffect(() => {
-    const el = sentinel.current;
     if (!el || limit >= total) return;
     const io = new IntersectionObserver((entries) => entries[0]?.isIntersecting && setLimit((n) => n + PAGE), { rootMargin: "600px" });
     io.observe(el);
     return () => io.disconnect();
-  }, [limit, total]);
+  }, [el, limit, total]);
   // UX-03: "Bottom" and End render every card; a new sort or filter starts lazy again.
   const showAll = () => setLimit(Infinity);
   return { limit, sentinel, showAll };

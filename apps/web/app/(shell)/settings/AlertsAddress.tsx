@@ -24,7 +24,7 @@ export function AlertsAddress({ address }: { address: string }) {
   };
 
   return (
-    <div className="mt-4 rounded-none border border-line px-4 py-3">
+    <div className="mt-4 border-2 border-edge px-4 py-3">
       <p className="text-[14px] font-semibold" id="alerts-address-label">
         Your alerts address
       </p>

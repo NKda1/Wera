@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, ExternalLink } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   attribution,
   formatAge,
@@ -31,8 +31,10 @@ import { Markdown } from "@/lib/ui/Markdown";
 import { Menu } from "@/lib/ui/Menu";
 import { Pill } from "@/lib/ui/Pill";
 import { ScoreRing } from "@/lib/ui/ScoreRing";
-import { SubScoreBar } from "@/lib/ui/SubScoreBar";
+import { SubScoreBar, weakestOf } from "@/lib/ui/SubScoreBar";
 import { TranslateToggle } from "@/lib/ui/TranslateToggle";
+
+import { postState } from "../_lib/fullJob";
 
 /** Where a posting date came from, which is what decides whether to trust it to the day. */
 const POSTED_SOURCE: Record<ScoredJob["postedPrecision"], string> = {
@@ -73,6 +75,7 @@ export function JobCard({
   const credit = attribution(job);
   const detailsId = useId();
   const { fit } = job;
+  const weakestKey = weakestOf(Object.fromEntries(SUBSCORES.map(([key]) => [key, fit[key].score])));
   // MATCH-10: appended rather than replacing anything, and empty for a confirmed job — if every
   // live card carried a liveness note, the one job WERA couldn't confirm would be invisible.
   const liveness = formatLiveness(job);
@@ -170,8 +173,9 @@ export function JobCard({
         </div>
 
         <div className="col-span-2 grid gap-x-8 gap-y-1.5 @xl:grid-cols-2 @2xl:col-span-1 @2xl:col-start-2">
+          {/* 19 Dec (launch look): the weakest sub-score is amber; on a tie, none is singled out. */}
           {SUBSCORES.map(([key, label]) => (
-            <SubScoreBar key={key} label={label} score={fit[key].score} />
+            <SubScoreBar key={key} label={label} score={fit[key].score} weakest={weakestKey === key} />
           ))}
         </div>
 
@@ -300,6 +304,21 @@ export function JobCard({
  */
 function PostPanel({ job }: { job: ScoredJob }) {
   const [view, setView] = useState<"full" | "summary">("full");
+  // 21 Dec (page speed): the list holds a brief copy; the whole post is fetched when the card opens.
+  const [full, setFull] = useState<ScoredJob>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!job.descriptionClipped) return;
+    let live = true;
+    api
+      .getJob(job.id)
+      .then((whole) => live && setFull(whole))
+      .catch(() => live && setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, [job.id, job.descriptionClipped]);
+  const post = postState(job, full, failed);
   const [summary, setSummary] = useState(job.summary);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -338,17 +357,28 @@ function PostPanel({ job }: { job: ScoredJob }) {
       </div>
       {view === "full" ? (
         // 4 Dec (M13): an ad in another language offers "Translate to <the person's language>".
-        <TranslateToggle jobId={job.id} language={job.language}>
-          {(translated) =>
-            translated ? (
-              <Markdown source={translated} />
-            ) : job.descriptionView ? (
-              <JobDescription view={job.descriptionView} />
-            ) : (
-              <Markdown source={job.descriptionMd ?? ""} />
-            )
-          }
-        </TranslateToggle>
+        post.kind === "loading" ? (
+          <p className="text-[14px] text-ink-2" role="status">
+            Loading the post…
+          </p>
+        ) : post.kind === "failed" ? (
+          <p className="rounded-control bg-amber-50 px-3.5 py-2.5 text-[14px] text-amber-700">
+            Couldn&apos;t load the post.{" "}
+            {job.applyUrl ? <ExternalA href={job.applyUrl}>Open it on the employer&apos;s site</ExternalA> : "Try again in a moment."}
+          </p>
+        ) : post.kind === "ready" ? (
+          <TranslateToggle jobId={job.id} language={job.language}>
+            {(translated) =>
+              translated ? (
+                <Markdown source={translated} />
+              ) : post.job.descriptionView ? (
+                <JobDescription view={post.job.descriptionView} />
+              ) : (
+                <Markdown source={post.job.descriptionMd ?? ""} />
+              )
+            }
+          </TranslateToggle>
+        ) : null
       ) : busy ? (
         <p className="text-[14px] text-ink-2" role="status">
           Reading the post…

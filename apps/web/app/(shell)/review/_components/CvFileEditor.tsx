@@ -201,7 +201,7 @@ export function CvFileEditor({ appId, onSaved }: { appId: string; onSaved: (app:
             rows={30}
             aria-describedby={issues.length ? "cv-yaml-issues" : undefined}
             aria-invalid={issues.length > 0 || undefined}
-            className="block min-h-[420px] w-full resize-y rounded-card bg-surface p-4 font-mono text-[13px] leading-relaxed text-ink focus-visible:ring-2 focus-visible:ring-forest-700/20 focus-visible:outline-none"
+            className="block min-h-[420px] w-full resize-y border-2 border-edge bg-surface p-4 font-mono text-[13px] leading-relaxed text-ink focus-visible:ring-2 focus-visible:ring-forest-700/20 focus-visible:outline-none"
           />
           {issues.length ? (
             <ul id="cv-yaml-issues" className="space-y-1 border-t border-line p-4 text-small text-red-700" role="alert">
@@ -230,7 +230,7 @@ export function CvFileEditor({ appId, onSaved }: { appId: string; onSaved: (app:
                 key={i}
                 src={src}
                 alt={`Page ${i + 1} of the CV`}
-                className={cn("w-full border border-line bg-white shadow-sm transition-opacity", (rendering || issues.length > 0) && "opacity-60")}
+                className={cn("w-full border-2 border-edge bg-white shadow-hard transition-opacity", (rendering || issues.length > 0) && "opacity-60")}
               />
             ))
           ) : (

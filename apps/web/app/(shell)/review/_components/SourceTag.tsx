@@ -62,7 +62,7 @@ export function SourceTag({ id, lines, edited }: { id: string; lines: CvLines; e
           role="dialog"
           aria-label={`Original line ${id}`}
           style={{ left }}
-          className="absolute top-full z-30 mt-1.5 block w-[min(340px,80vw)] animate-fade-in rounded-control border border-line bg-surface p-3.5 text-left text-small leading-relaxed shadow-pop"
+          className="absolute top-full z-30 mt-1.5 block w-[min(340px,80vw)] animate-fade-in border-2 border-edge bg-surface p-3.5 text-left text-small leading-relaxed shadow-pop"
         >
           {line ? (
             <>

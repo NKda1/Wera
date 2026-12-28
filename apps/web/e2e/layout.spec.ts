@@ -85,9 +85,13 @@ test.describe("the phone top bar", () => {
     const banner = page.getByRole("banner");
     const current = banner.locator('[aria-current="page"]');
     await expect(current).toHaveText("Settings");
-    const [b, c] = [await banner.boundingBox(), await current.boundingBox()];
-    expect(c!.x + c!.width).toBeLessThanOrEqual(b!.x + b!.width);
-    expect(c!.x).toBeGreaterThanOrEqual(b!.x);
+    // 19 Dec: the bar scrolls the current section into view after it mounts, so wait for it to land.
+    await expect
+      .poll(async () => {
+        const [b, c] = [await banner.boundingBox(), await current.boundingBox()];
+        return c!.x >= b!.x && c!.x + c!.width <= b!.x + b!.width;
+      })
+      .toBe(true);
   });
 });
 
@@ -106,6 +110,8 @@ test.describe("milestone 2 screens on a phone", () => {
   test("a settings key row keeps room for its text", async ({ page }) => {
     await page.goto("/settings");
     const name = page.getByText("LLM_API_KEY", { exact: true }).first();
+    // 19 Dec: measured once it is drawn; straight after `goto` the box could still be null.
+    await expect(name).toBeVisible();
     expect((await name.boundingBox())!.width).toBeGreaterThan(80);
   });
 });

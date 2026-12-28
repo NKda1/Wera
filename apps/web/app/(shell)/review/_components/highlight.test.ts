@@ -87,3 +87,16 @@ describe("grouped and backed keywords", () => {
     expect(explained([plain, grouped, salesforce]).map((k) => k.term)).toEqual(["LLM platforms"]);
   });
 });
+
+describe("markStyle (Phase 3, FinalReview)", () => {
+  it("draws the three keyword states apart by line as well as colour: solid green, dashed amber, dotted red", async () => {
+    const { markStyle } = await import("./highlight");
+    expect(markStyle.matched.className).toMatch(/decoration-forest-700/);
+    expect(markStyle.in_cv.className).toMatch(/decoration-amber-500/);
+    expect(markStyle.missing.className).toMatch(/decoration-dotted/);
+    expect(markStyle.matched.className).not.toMatch(/decoration-(dotted|dashed)/);
+    // Phase 3 minor M1 (20 Dec): solid amber differed from solid green by colour alone.
+    expect(markStyle.in_cv.className).toMatch(/decoration-dashed/);
+    expect(markStyle.in_cv.label).toBe("In your master CV, not this pack");
+  });
+});

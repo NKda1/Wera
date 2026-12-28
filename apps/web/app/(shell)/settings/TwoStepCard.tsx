@@ -94,7 +94,7 @@ export function TwoStepCard() {
         <div className="mt-4 flex flex-col gap-3">
           <p className="text-small text-ink-2">Scan this with an authenticator app (1Password, Google Authenticator, Authy), then enter the code it shows.</p>
           {/* A plain <img>: a data URI from Supabase, nothing for next/image to optimise. */}
-          <img src={enrolling.qr} alt="QR code for your authenticator app" width={180} height={180} className="border border-line bg-white p-2" />
+          <img src={enrolling.qr} alt="QR code for your authenticator app" width={180} height={180} className="border-2 border-edge bg-white p-2" />
           <p className="text-small text-ink-2">
             Or type this key: <span className="font-mono break-all text-ink">{enrolling.secret}</span>
           </p>

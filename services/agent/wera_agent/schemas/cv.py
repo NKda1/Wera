@@ -121,6 +121,9 @@ class CvProposal(Model):
 
     cv: MasterCV
     contact: Opt[ContactProposal] = None
+    # 20 Dec: who read it. "rules" only when the model couldn't (no key, budget, outage): the person is
+    # then asked to check every line, since the rule-based reader can be confidently wrong.
+    read_by: Literal["model", "rules"] = "model"
 
 
 type UpgradeKind = Literal["new_role", "add_to_role", "new_project", "add_to_project"]

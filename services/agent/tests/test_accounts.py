@@ -309,3 +309,84 @@ class TestARunLeftRunningIsSettledOnStart:
                 assert orphan.finished_at is not None and over.status == "succeeded"
         finally:
             get_settings.cache_clear()
+
+
+class TestANewAccountsFirstSteps:
+    """19 Dec (live beta): what a brand-new hosted account meets on its first visit."""
+
+    def test_a_new_account_can_read_its_first_cv(self, client):
+        from .test_cv_import import SAMPLE
+
+        res = as_account(client, "cleo")("POST", "/cv/parse", {"text": SAMPLE})
+        assert res.status_code == 200, res.text
+        assert res.json()["cv"]["person"]["name"] == "Ada Whitfield"
+
+    def test_a_first_sign_in_that_races_another_request_finds_the_row_it_lost_to(self, client, monkeypatch):  # noqa: ARG002 — the database
+        # Two of the account's first requests arrive together: both look, find no row, and both insert. The
+        # one that loses the race must carry on with the row the other one wrote, not fail with a 500.
+        with transaction(LOCAL) as session:
+            ensure_account(session, "dora", email="dora@example.com")
+        real_get = type(session).get
+        looked = []
+
+        def stale_get(self, entity, ident, *a, **kw):
+            if entity is UserRow and ident == "dora" and not looked:
+                looked.append(True)
+                return None
+            return real_get(self, entity, ident, *a, **kw)
+
+        monkeypatch.setattr(type(session), "get", stale_get)
+        with transaction(LOCAL) as session:
+            row = ensure_account(session, "dora", email="dora@example.com", email_verified=True)
+            assert row.id == "dora"
+            assert row.email_verified is True
+
+    def test_a_new_account_that_has_never_searched_sees_its_jobs_screen(self, client):
+        give_a_cv_and_profile("eli")
+        send = as_account(client, "eli")
+        meta = send("GET", "/jobs/meta")
+        assert meta.status_code == 200, meta.text
+        assert all(c["stats"] == "not run yet" for c in meta.json()["channels"] if c["channel"] == "board_search")
+        assert send("GET", "/intake/estimate?channels=watchlist").status_code == 200
+
+    def test_a_new_account_can_list_the_countries_it_may_search(self, client):
+        # Onboarding asks "Where are you based?" before any profile exists.
+        res = as_account(client, "finn")("GET", "/places")
+        assert res.status_code == 200, res.text
+        codes = {p["code"] for p in res.json()}
+        assert {"GB", "US", "CA", "DE"} <= codes
+
+
+class TestStartingFreshOnANewCv:
+    """20 Dec (the user's ruling): the first search comes from the CV just uploaded. A fresh start kept
+    the role families ticked for the previous CV, so a finance CV's first search brought data jobs."""
+
+    def test_a_fresh_start_clears_the_profile_and_the_role_families_and_keeps_the_rest(self, client):
+        from .test_cv_import import SAMPLE
+
+        give_a_cv_and_profile("hana")
+        send = as_account(client, "hana")
+        assert (
+            send(
+                "PUT", "/persona", {"families": ["software", "data"], "countries": ["GB"], "seniority": ["graduate"]}
+            ).status_code
+            == 200
+        )
+        cv = send("POST", "/cv/parse", {"text": SAMPLE}).json()["cv"]
+
+        assert send("PUT", "/cv?replace=true&fresh=true", cv).status_code == 200
+
+        assert send("GET", "/profile").json()["error"]["code"] == "NOT_SEEDED"
+        answers = send("GET", "/persona").json()
+        assert answers["families"] == []
+        assert answers["countries"] == ["GB"]
+        assert answers["seniority"] == ["graduate"]
+
+    def test_keeping_the_jobs_on_a_new_cv_keeps_the_profile(self, client):
+        from .test_cv_import import SAMPLE
+
+        give_a_cv_and_profile("ivo")
+        send = as_account(client, "ivo")
+        cv = send("POST", "/cv/parse", {"text": SAMPLE}).json()["cv"]
+        assert send("PUT", "/cv?replace=true&fresh=false", cv).status_code == 200
+        assert send("GET", "/profile").status_code == 200

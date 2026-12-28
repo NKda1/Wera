@@ -140,6 +140,19 @@ class FamilyOption(Model):
     label: str
 
 
+type Fit = Literal["strong", "good", "stretch"]
+
+
+class FamilySuggestion(Model):
+    """19 Dec: a role family the CV points to, for onboarding's "Roles you fit" (`role_family.suggest`).
+    `evidence` is the CV lines that back it (role, project and degree titles), in CV order."""
+
+    family: RoleFamily
+    label: str
+    fit: Fit
+    evidence: list[str]
+
+
 class IndustryOption(Model):
     # 4 Dec (M15): the industry's id ("technology"); still called `code`, as when it was a NACE letter.
     code: str

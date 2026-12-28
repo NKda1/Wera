@@ -39,6 +39,7 @@ from ..schemas.api import (
     ProfileProposalResult,
     RegenerateIn,
     RunIn,
+    ShortlistHead,
     ShortlistMeta,
     SiteOption,
     SiteReviewIn,
@@ -65,7 +66,7 @@ from ..schemas.jobs import Job, ScoredJob
 from ..schemas.learning import SuggestionList
 from ..schemas.letter import MasterLetter, MasterLetterIn, MasterLetterParseIn
 from ..schemas.pack import AtsCompare, AtsReport, WritingReport
-from ..schemas.persona import JobPreferences, PersonaOptions
+from ..schemas.persona import FamilySuggestion, JobPreferences, PersonaOptions
 from ..schemas.plans import PlanUsage
 from ..schemas.profile import SavedProfile, SearchProfile
 from ..schemas.runs import Estimate, IntakeRun, RunIds
@@ -81,7 +82,7 @@ from ..schemas.upskills import (
 )
 from ..services.accounts import ensure_account
 from ..services.admin import audit as admin_audit
-from ..services.store import Store
+from ..services.store import Store, brief_job
 
 # Aliased: this module already has a `get_settings` *route*, which would shadow it.
 from ..settings import get_settings as environment
@@ -175,9 +176,10 @@ def list_jobs(
     location: str | None = None,
     remote: str | None = None,
     possibly_closed: Annotated[str | None, Query(alias="possiblyClosed")] = None,
+    brief: bool = False,
 ) -> JobList:
     """`possiblyClosed`: absent for the main list, which leaves those jobs out (LIFE-03); `only`
-    for just them; `all` for both."""
+    for just them; `all` for both. `brief`: each post cut to a few lines (`store.brief_job`)."""
     if status_ == "hidden":
         raise ApiError(400, "VALIDATION", "Hidden jobs have no score to rank. Read them from /jobs/meta instead.")
     st = status_ if status_ in STATUSES else "new"
@@ -186,6 +188,8 @@ def list_jobs(
     # 3 Dec: the list built once, with both kinds, and split here. It was built twice, the second
     # time only to count the possibly closed, and each build reads and scores every job.
     both = s.list_jobs(st, "date" if sort == "date" else "score", **filters, possibly_closed=None)
+    if brief:  # 21 Dec (page speed): the Jobs screen's list, whose posts it fetches one at a time when opened
+        both = [brief_job(j) for j in both]
     return JobList(
         items=both if which is None else [j for j in both if j.possibly_closed == which],
         possibly_closed=sum(1 for j in both if j.possibly_closed is True) if which is False else 0,
@@ -195,6 +199,12 @@ def list_jobs(
 @router.get("/jobs/meta")
 def shortlist_meta(s: S) -> ShortlistMeta:
     return s.shortlist_meta()
+
+
+@router.get("/jobs/meta/head")
+def shortlist_head(s: S) -> ShortlistHead:
+    """21 Dec (page speed): what the Jobs screen shows above its list; the rest of the meta streams in."""
+    return s.shortlist_head()
 
 
 @router.post("/jobs/import", status_code=status.HTTP_201_CREATED)
@@ -838,6 +848,11 @@ def get_profile(s: S) -> SearchProfile:
 @router.put("/profile")
 def put_profile(s: S, body: SearchProfile) -> SavedProfile:
     saved = s.put_profile(body)
+    # 19 Dec: onboarding ends with the first profile save, so the welcome email goes now (once per new,
+    # confirmed account; after this request commits, off the request).
+    from ..services import email_welcome
+
+    email_welcome.after_onboarding(s.s, s.account)
     # 15 Dec (M46): counts only, never the titles or places themselves.
     capture(
         "profile_saved",
@@ -880,15 +895,25 @@ def persona_options() -> PersonaOptions:
     return persona.options()
 
 
+@router.get("/persona/suggestions")
+def persona_suggestions(s: S) -> list[FamilySuggestion]:
+    """19 Dec: the role families the saved CV points to, for onboarding's "Roles you fit". Read from the
+    CV's titles and degrees, no model call; `503 NOT_SEEDED` before a CV is saved."""
+    from ..domain.role_family import suggest
+
+    return suggest(s.cv())
+
+
 # ---- the master cover letter (6 Dec) ----
 
 
 @router.get("/letter/master")
-def get_master_letter(s: S) -> MasterLetter:
-    """The account's own cover letter, or `404 NO_MASTER_LETTER` when it has none (optional)."""
+def get_master_letter(s: S) -> MasterLetter | None:
+    """The account's own cover letter, or `null` when it has none (optional). 20 Dec: was a 404
+    `NO_MASTER_LETTER`, which the browser logged as an error on every Master CV visit."""
     from ..services import master_letter
 
-    return master_letter.get(s.s)
+    return master_letter.load(s.s)
 
 
 @router.put("/letter/master")

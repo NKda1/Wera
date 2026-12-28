@@ -53,7 +53,7 @@ export function ReviewRail({
       <FormatChecksCard docId={`${appId}.cv`} pack={pack} fallback={pack.ats.formatChecks} />
 
       {violations.length ? (
-        <section className="rounded-card border border-amber-100 bg-amber-50 p-5 text-amber-700">
+        <section className="border-2 border-edge-amber bg-amber-50 shadow-hard-amber p-5 text-amber-700">
           <h2 className="text-[16px] font-bold">{violations.length === 1 ? "1 line needs a look" : `${violations.length} lines need a look`}</h2>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-[14px]">
             {violations.map((v, i) => (
@@ -62,7 +62,7 @@ export function ReviewRail({
           </ul>
         </section>
       ) : (
-        <section className="rounded-card bg-accent-strong p-5 text-white">
+        <section className="border-2 border-edge bg-accent-strong p-5 text-white shadow-hard">
           <h2 className="text-[16px] font-bold">Every line traced to your CV</h2>
           <p className="mt-1.5 text-[14px] leading-relaxed text-white/85">
             {cited} of {bullets.length} bullets cite a master-CV entry. Nothing new was invented. Click a tag to see the original line.
@@ -234,7 +234,7 @@ function AtsScoreCard({ ats }: { ats: AtsReport }) {
                 </span>
               </div>
               <div
-                className="mt-1 h-1.5 overflow-hidden rounded-none bg-mint-100"
+                className="mt-1 h-3 overflow-hidden border-2 border-edge bg-surface bg-dots-soft"
                 role="progressbar"
                 aria-label={part.label}
                 aria-valuemin={0}
@@ -303,7 +303,7 @@ function AtsCard({ ats }: { ats: AtsReport }) {
         <h2 className="text-[16px] font-bold">ATS keyword coverage</h2>
         <span className={cn("text-[34px] leading-none font-bold tabular-nums", good ? "text-forest-700" : "text-amber-700")}>{value}%</span>
       </div>
-      <div className="mt-3 h-2 overflow-hidden rounded-none bg-mint-100" role="progressbar" aria-label="ATS keyword coverage" aria-valuemin={0} aria-valuemax={100} aria-valuenow={value}>
+      <div className="mt-3 h-3.5 overflow-hidden border-2 border-edge bg-surface bg-dots-soft" role="progressbar" aria-label="ATS keyword coverage" aria-valuemin={0} aria-valuemax={100} aria-valuenow={value}>
         <div className={cn("h-full rounded-none", good ? "bg-accent" : "bg-amber-500")} style={{ width: `${value}%` }} />
       </div>
       <p className="mt-2 text-small text-ink-2">

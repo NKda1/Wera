@@ -8,9 +8,8 @@ import { Button, Spinner } from "@/lib/ui/Button";
 import { Card } from "@/lib/ui/Card";
 import { Chip } from "@/lib/ui/Chip";
 import { cn } from "@/lib/ui/cn";
-import { Dialog } from "@/lib/ui/Dialog";
 import { MOVE_KINDS, MOVES_SHOWN, moveDetails, moveLine, movesInView, WINS_SHOWN, winsInView, winsToAdd } from "@/lib/upskills";
-import { busyKey, useAddSkill } from "./useAddSkill";
+import { busyKey, type SkillAdder } from "./useAddSkill";
 
 // Two text sizes on this card, no more: 15px for what you read, `text-small` for what supports it.
 const LABEL = "text-small font-semibold uppercase tracking-[0.04em] text-ink-2";
@@ -38,8 +37,7 @@ export function StartCard({
   moves,
   wins,
   jobs,
-  rescoreJobs,
-  allowance,
+  adder,
   win,
   winAnchor,
   onMove,
@@ -48,14 +46,13 @@ export function StartCard({
   moves: NextMove[];
   wins: QuickWin[];
   jobs: number;
-  rescoreJobs: number;
-  allowance?: number | null;
+  adder: SkillAdder;
   win: string | null;
   winAnchor: (term: string) => string;
   onMove: (term: string) => void;
 }) {
   const id = useId();
-  const { added, busy, asking, note, request, confirm, cancel } = useAddSkill({ rescoreJobs, allowance });
+  const { added, busy, request } = adder;
   const [all, setAll] = useState(false);
   const [allWins, setAllWins] = useState(false);
   const winsView = winsInView(wins, allWins, WINS_SHOWN, win);
@@ -118,7 +115,7 @@ export function StartCard({
                 onClick={() => request(toAdd)}
                 disabled={!!busy}
                 aria-busy={busy === busyKey(toAdd) || undefined}
-                className="inline-flex min-h-9 items-center gap-1.5 border border-line bg-surface px-3 text-small font-semibold text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:opacity-50 pointer-coarse:min-h-11"
+                className="inline-flex min-h-9 items-center gap-1.5 border-2 border-edge bg-surface px-3 text-small font-semibold text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:cursor-not-allowed disabled:border-ink-2 disabled:bg-line disabled:text-ink-2 pointer-coarse:min-h-11"
               >
                 {busy === busyKey(toAdd) ? <Spinner /> : <Plus className="size-4" aria-hidden="true" />}
                 Add all ({toAdd.length})
@@ -157,7 +154,7 @@ export function StartCard({
                           aria-busy={busy === w.term || undefined}
                           disabled={!!busy}
                           onClick={() => request([w.term])}
-                          className="inline-flex size-9 shrink-0 items-center justify-center border border-line text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:opacity-50 pointer-coarse:size-11"
+                          className="inline-flex size-9 shrink-0 items-center justify-center border-2 border-edge text-forest-700 transition-colors duration-150 hover:bg-mint-100 disabled:cursor-not-allowed disabled:border-ink-2 disabled:bg-line disabled:text-ink-2 pointer-coarse:size-11"
                         >
                           {busy === w.term ? <Spinner /> : <Plus className="size-4" aria-hidden="true" />}
                         </button>
@@ -209,26 +206,6 @@ export function StartCard({
         </section>
       </div>
 
-      <Dialog
-        open={!!asking}
-        onClose={cancel}
-        size="sm"
-        title={asking?.length === 1 ? `Add ${asking[0]} to your skills?` : `Add ${asking?.length ?? 0} quick wins to your skills?`}
-        description={note}
-        footer={
-          <>
-            <Button variant="secondary" onClick={cancel}>
-              Cancel
-            </Button>
-            <Button onClick={confirm}>Add {asking && asking.length > 1 ? "them" : "it"}</Button>
-          </>
-        }
-      >
-        <p className="text-[15px]">
-          {asking && asking.length > 1 ? `${asking.join(", ")} go on the end of your skills list.` : "It goes on the end of your skills list."} Nothing else on your CV changes, and
-          you can remove {asking && asking.length > 1 ? "them" : "it"} on the CV screen.
-        </p>
-      </Dialog>
     </Card>
   );
 }

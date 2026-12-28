@@ -229,8 +229,8 @@ class _Local:
 class RateLimiter:
     """Turns for every crawler request: `acquire` before, `penalise` after a 429/5xx, `reward` after a success.
 
-    `redis` is anything speaking redis-py (tests use fakeredis, with `lupa` for the scripts); None
-    keeps the buckets in this process. A Redis that fails mid-run is left for this process's buckets
+    `redis` is anything speaking redis-py (tests use fakeredis, with `lupa` for the scripts), used only
+    with `crawler.shared_limits`; None, or that switch off, keeps the buckets in this process. A Redis that fails mid-run is left for this process's buckets
     from then on, once logged — a crawler never stops because its limiter's store went away.
     """
 
@@ -242,8 +242,9 @@ class RateLimiter:
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Any] = time.sleep,
     ) -> None:
-        self.redis = redis
         self.config = config or wera().crawler
+        # 21 Dec: Redis only when several crawler processes share the turns (`crawler.shared_limits`).
+        self.redis = redis if self.config.shared_limits else None
         self.clock = clock
         self.sleep = sleep
         self.local = _Local()

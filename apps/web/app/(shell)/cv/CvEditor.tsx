@@ -8,6 +8,7 @@ import { applyImprove, type ImproveView, improveFlow, improvedSummary, loadKeywo
 import { applyProposal, blankForm, type Staged, type StagedChange, stagedSummary, unstage, type UpgradeForm, upgradeFlow, type UpgradeView } from "@/lib/cvUpgrade";
 import { rescoreNote } from "@/lib/upskills";
 import { withFound } from "@/lib/contactFound";
+import { readNote } from "@/lib/cvRead";
 import { profileInputsChanged } from "@/lib/profileDiff";
 import type { Contact, ContactProposal, CvInsights, CvIssue, MasterCV, UpgradeKind } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
@@ -95,6 +96,8 @@ export function CvEditor({
   const [saving, setSaving] = useState(false);
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState(false);
+  // 20 Dec: the note when the rule-based reader read the import (the model couldn't).
+  const [importNote, setImportNote] = useState<string | null>(null);
   // 6 Dec: the contact details read off the imported CV, and whether to keep them. Kept, they are
   // the editor's contact, so the save puts them after the CV like any edited contact field.
   const [found, setFound] = useState<ContactProposal>();
@@ -211,7 +214,7 @@ export function CvEditor({
       // search profile is what the intake run actually uses. 6 Dec (M23): so a save that changed the
       // skills or roles ends with the profile's diff — nothing shown when the proposal changes
       // nothing — where a banner sent the person to the Jobs screen to find it.
-      setProfileDiff(offerProfile);
+      setProfileDiff(offerProfile && !fresh);
       // `clearedJobs` is non-zero only when the person chose to start fresh with an imported CV;
       // naming the number is the point, since a shortlist that empties itself reads as a bug.
       const savedMsg = `Saved as version ${savedAs}.`;
@@ -219,10 +222,17 @@ export function CvEditor({
         tone: "ok",
         message: !cvDirty
           ? "Contact details saved."
-          : cleared
-            ? `${savedMsg} Cleared ${cleared} job${cleared === 1 ? "" : "s"} and everything built from them — run a search to start fresh.`
+          : fresh
+            ? `${savedMsg} Cleared ${cleared} job${cleared === 1 ? "" : "s"}. Next: the roles this CV fits, then your first search.`
             : `${savedMsg} Re-scoring your jobs against it.`,
       });
+      // 20 Dec (the user's ruling): the first search comes from the CV just uploaded. Starting fresh
+      // cleared the search profile and the role families (`Store._start_setup_again`), so the person
+      // picks the roles this CV fits and builds the profile and the first search from it.
+      if (fresh) {
+        router.push("/onboarding");
+        return;
+      }
       if (cvDirty) loadInsights();
       router.refresh();
     } catch (e) {
@@ -358,8 +368,13 @@ export function CvEditor({
           Imported. Nothing is saved yet: check every section under Edit details — especially dates — then press Update CV to save it as version {saved.version + 1}.
         </p>
       ) : null}
+      {imported && importNote ? (
+        <p className="mt-3 border-2 border-edge-amber bg-amber-50 px-4 py-3 text-[14px] text-amber-700" role="status">
+          {importNote}
+        </p>
+      ) : null}
       {imported && found ? (
-        <div className="mt-3 rounded-control border border-line bg-surface px-4 py-3">
+        <div className="mt-3 border-2 border-edge bg-surface px-4 py-3">
           <ContactFound
             found={found}
             use={useFound}
@@ -391,22 +406,25 @@ export function CvEditor({
       <Readiness insights={insights} failed={insightsError} />
 
       {untagged.length || cv.skills.length === 0 ? (
-        <div className="mt-5 rounded-control border border-amber-100 bg-amber-50 px-4 py-3 text-[14px] text-amber-700" role="status">
-          <p className="font-semibold">Matching works better with a little more detail</p>
-          <ul className="mt-1 list-disc pl-5">
-            {untagged.length ? (
-              <li>
-                {untagged.length === 1 ? "1 line has" : `${untagged.length} lines have`} no tags: {untagged.join(", ")}.
-              </li>
-            ) : null}
-            {cv.skills.length === 0 ? <li>Your CV has no skills list, so keyword coverage can&apos;t be checked.</li> : null}
-          </ul>
+        // FinalMasterCV: on an amber dot field; the text sits on a solid box, never on the dots.
+        <div className="mt-5 border-2 border-edge-amber bg-amber-50 bg-dots-amber p-2 shadow-hard-amber">
+          <div className="bg-amber-50 px-4 py-3 text-[14px] text-amber-700" role="status">
+            <p className="font-semibold">Matching works better with a little more detail</p>
+            <ul className="mt-1 list-disc pl-5">
+              {untagged.length ? (
+                <li>
+                  {untagged.length === 1 ? "1 line has" : `${untagged.length} lines have`} no tags: {untagged.join(", ")}.
+                </li>
+              ) : null}
+              {cv.skills.length === 0 ? <li>Your CV has no skills list, so keyword coverage can&apos;t be checked.</li> : null}
+            </ul>
+          </div>
         </div>
       ) : null}
 
       {/* 7 Dec (M26): the forms, collapsed — for typos, dates, contact and skills. A save refused on
           a field in here, an import, or an issue clicked in the preview opens it. */}
-      <section aria-labelledby="details-title" className="mt-6 rounded-card border border-line bg-surface">
+      <section aria-labelledby="details-title" className="mt-6 border-2 border-edge bg-surface shadow-hard-lg">
         <div className="px-5 py-4 sm:px-6">
           <h2 id="details-title" className="text-[18px] font-bold tracking-[-0.01em]">
             <button
@@ -580,7 +598,7 @@ export function CvEditor({
 
       {/* One save for everything: Update CV, here once there is something to save, as in the panel. */}
       {dirty ? (
-        <div className="sticky bottom-0 z-10 -mx-4 mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-line bg-mint-50/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:mx-0 sm:rounded-card sm:border sm:bg-surface/95 sm:px-4">
+        <div className="sticky bottom-0 z-10 -mx-4 mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-line bg-mint-50/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:mx-0 sm:border-2 sm:border-edge sm:bg-surface/95 sm:px-4">
           <span className="mr-auto text-small text-ink-2">{status}</span>
           <Button variant="ghost" onClick={discard}>
             Discard
@@ -648,7 +666,8 @@ export function CvEditor({
         >
           <p className="text-[15px] text-ink-2">
             <strong className="text-ink">Keep my jobs</strong> re-scores the jobs you are applying to first, then the rest of the board.{" "}
-            <strong className="text-ink">Start fresh</strong> deletes every job, score and pack so the next search starts from nothing.
+            <strong className="text-ink">Start fresh</strong> deletes every job, score and pack, then sets up your search again from this CV: the
+            roles it fits, then a first search. Your countries, level and other answers are kept.
           </p>
         </Dialog>
       ) : null}
@@ -666,6 +685,7 @@ export function CvEditor({
             setUseFound(true);
             setContact(withFound(savedContact, proposed.contact));
             setImported(true);
+            setImportNote(readNote(proposed));
             setImporting(false);
             setOpenSections(new Set(SECTIONS.map((s) => s.id)));
           }}

@@ -77,3 +77,12 @@ export function compareStats(view: Pick<AtsCompare, "keywords" | "coverage" | "p
     potential: Math.round(view.potentialCoverage * 100),
   };
 }
+
+/** How each keyword state is drawn, on the ad and the CV and in the legend (Phase 3, FinalReview): on your
+ *  CV a solid green underline, in your master CV but not this pack a solid amber one, not in your CV a
+ *  dotted red one. Colour is never the only signal: the line style and the legend's words carry it too. */
+export const markStyle: Record<Mark, { label: string; className: string }> = {
+  matched: { label: "On your CV", className: "bg-mint-100 text-forest-900 underline decoration-forest-700 decoration-2 underline-offset-2" },
+  in_cv: { label: "In your master CV, not this pack", className: "bg-amber-50 text-amber-700 underline decoration-amber-500 decoration-dashed decoration-2 underline-offset-2" },
+  missing: { label: "Not in your CV", className: "bg-red-50 text-red-700 underline decoration-red-700 decoration-dotted decoration-2 underline-offset-2" },
+};

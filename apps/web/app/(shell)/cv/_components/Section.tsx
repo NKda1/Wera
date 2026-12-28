@@ -28,7 +28,7 @@ export function Section({
   children: ReactNode;
 }) {
   return (
-    <section id={`sec-${id}`} aria-labelledby={`${id}-title`} className="scroll-mt-32 rounded-card border border-line bg-surface lg:scroll-mt-6">
+    <section id={`sec-${id}`} aria-labelledby={`${id}-title`} className="scroll-mt-32 border-2 border-edge bg-surface shadow-hard-lg lg:scroll-mt-6">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-1 px-5 pt-4 pb-4 sm:px-6">
         <h2 id={`${id}-title`} className="min-w-0 flex-1 text-[18px] font-bold tracking-[-0.01em]">
           <button

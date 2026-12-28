@@ -106,7 +106,7 @@ function useTip() {
   const layer = tip ? (
     <div
       role="status"
-      className="pointer-events-none absolute z-10 w-max max-w-60 -translate-x-1/2 -translate-y-[calc(100%+10px)] border border-line bg-surface px-2.5 py-1.5 shadow-pop"
+      className="pointer-events-none absolute z-10 w-max max-w-60 -translate-x-1/2 -translate-y-[calc(100%+10px)] border-2 border-edge bg-surface px-2.5 py-1.5 shadow-pop"
       style={{ left: tip.x, top: tip.y }}
     >
       <p className="text-[14px] font-semibold text-ink">{tip.value}</p>

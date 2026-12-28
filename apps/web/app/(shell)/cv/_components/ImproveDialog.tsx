@@ -180,7 +180,7 @@ export function ImproveDialog({
   if (view.step === "unavailable") {
     return (
       <Dialog open onClose={onCancel} title={TITLE} footer={cancel}>
-        <p role="alert" className="border border-line bg-mint-50 px-4 py-3 text-small text-ink-2">
+        <p role="alert" className="border-2 border-edge bg-mint-50 px-4 py-3 text-small text-ink-2">
           Couldn&apos;t load your keywords. {view.message}
         </p>
       </Dialog>
@@ -202,7 +202,7 @@ export function ImproveDialog({
           </>
         }
       >
-        <p role="alert" className="border border-line bg-mint-50 px-4 py-3 text-small text-ink-2">
+        <p role="alert" className="border-2 border-edge bg-mint-50 px-4 py-3 text-small text-ink-2">
           Luna couldn&apos;t improve your CV this time. {view.message}
         </p>
         <p className="mt-3 text-[15px]">Your choices are kept: try again, or go back and change them.</p>

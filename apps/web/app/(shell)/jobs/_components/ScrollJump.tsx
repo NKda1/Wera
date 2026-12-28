@@ -72,7 +72,7 @@ export function ScrollJump({ total, rendered, endRef, onJump }: { total: number;
   const s = jumpState({ total, rendered, ...where, scrolling, focused });
   const button =
     "flex w-12 flex-col items-center justify-center gap-0.5 py-2 text-tag font-semibold text-forest-900 transition-colors duration-150 hover:bg-mint-100 " +
-    "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-forest-700 disabled:cursor-default disabled:text-ink-2 disabled:opacity-50 disabled:hover:bg-transparent";
+    "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-forest-700 disabled:cursor-default disabled:text-ink-2 disabled:hover:bg-transparent";
 
   return (
     <nav
@@ -82,7 +82,7 @@ export function ScrollJump({ total, rendered, endRef, onJump }: { total: number;
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
       }}
       className={cn(
-        "fixed right-2 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-30 flex flex-col divide-y divide-line border border-line bg-surface shadow-lift transition-[opacity,visibility] duration-200 sm:right-4",
+        "fixed right-2 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-30 flex flex-col divide-y divide-line border-2 border-edge bg-surface shadow-lift transition-[opacity,visibility] duration-200 sm:right-4",
         // `invisible` as well as transparent: out of the tab order and the accessibility tree
         // while it isn't wanted; the keys still work.
         s.visible ? "visible opacity-100" : "invisible opacity-0",

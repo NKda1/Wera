@@ -38,6 +38,7 @@ CONFIG = CrawlerConfig(
     default_burst=1,
     vendor_caps={"recruitee": 1.0},
     max_wait_seconds=30,
+    shared_limits=True,  # these cases cover the shared buckets; the default keeps them in the process
 )
 
 
@@ -170,3 +171,34 @@ def test_a_redis_that_fails_leaves_the_pacing_to_this_process():
         assert rl.acquire("boards-api.greenhouse.io")
     assert rl.redis is None
     assert clock.t - start == pytest.approx(1.0, abs=1e-3)
+
+
+class TestOneCrawlerKeepsItsTurnsToItself:
+    """21 Dec: a turn in Redis was one script and three or four commands inside it, for every request the
+    crawler sent — most of the 184k Upstash requests on its first full day (20 Dec), which took the free
+    tier's 500k a month. One crawler process paces in its own buckets unless `crawler.shared_limits`."""
+
+    def test_by_default_a_turn_sends_nothing_to_redis(self):
+        clock = Clock()
+        redis = fakeredis.FakeRedis(server=fakeredis.FakeServer(), decode_responses=True)
+        limiter = RateLimiter(redis, CONFIG.model_copy(update={"shared_limits": False}), clock=clock, sleep=clock.sleep)
+        for _ in range(5):
+            assert limiter.acquire("api.lever.co", "lever")
+        limiter.penalise("api.lever.co", "lever")
+        assert redis.keys("*") == []
+
+    def test_still_paced_in_the_process(self):
+        clock = Clock()
+        limiter = RateLimiter(fakeredis.FakeRedis(decode_responses=True), CONFIG.model_copy(update={"shared_limits": False}), clock=clock, sleep=clock.sleep)
+        for _ in range(4):
+            limiter.acquire("api.lever.co")
+        assert clock.slept  # burst 3 at 1 a second: the fourth waited
+
+    def test_shared_when_several_crawlers_say_so(self):
+        clock = Clock()
+        redis = fakeredis.FakeRedis(server=fakeredis.FakeServer(), decode_responses=True)
+        RateLimiter(redis, CONFIG, clock=clock, sleep=clock.sleep).acquire("api.lever.co", "lever")
+        assert redis.keys("*")
+
+    def test_the_shipped_default_is_one_crawler(self):
+        assert CrawlerConfig().shared_limits is False

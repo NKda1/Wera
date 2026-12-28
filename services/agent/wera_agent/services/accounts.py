@@ -9,6 +9,7 @@ install keeps working exactly as it did.
 import re
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..clock import iso, now_ms
@@ -50,9 +51,20 @@ def ensure_account(session: Session, account: str, *, email: str | None = None, 
             created_at=iso(now_ms()),
             plan=wera().default_plan,
         )
-        session.add(row)
-        session.flush()
-        if account != LOCAL:
+        # 19 Dec: an account's first requests can arrive together, each finding no row. The one that
+        # loses the insert carries on with the winner's row rather than failing the request.
+        try:
+            with session.begin_nested():
+                session.add(row)
+                session.flush()
+        except IntegrityError:
+            row = session.get(UserRow, account, populate_existing=True)
+            if row is None:
+                raise
+            created = False
+        else:
+            created = True
+        if created and account != LOCAL:
             _provision(session, account)
             # 15 Dec (M46): the funnel's first step, sent once this row commits.
             from ..analytics_events import capture
@@ -67,28 +79,23 @@ def ensure_account(session: Session, account: str, *, email: str | None = None, 
     # typed an admin's address at sign-up gets nothing. A request with no address (the email's off
     # switch) leaves the role as it was.
     if email:
-        confirmed_now = email_verified and not row.email_verified
         row.email_verified = email_verified
         set_role(session, row, wanted_role(row), via="sign-in")
-        # 15 Dec (M48): the welcome email, on the first confirmed sign-in of a new account (`email_welcome`;
-        # once per account, after this commits, off the request). "New" is a week old at most, so the
-        # accounts made before `email_verified` existed aren't welcomed at their next sign-in.
-        if confirmed_now and account != LOCAL and _is_new(row):
-            from .email_welcome import after_sign_in
-
-            after_sign_in(session, account, email)
+        # 19 Dec: the welcome email moved to onboarding's end (`email_welcome.after_onboarding`).
     return row
 
 
-# 15 Dec (M48): how old an account can be and still get the welcome email.
-WELCOME_WITHIN_MS = 7 * 24 * 60 * 60 * 1000
+# Which accounts the welcome email is for (`email_welcome`): those made since it shipped (15 Dec, M48),
+# so the older ones aren't welcomed at their next profile save. 19 Dec: a fixed date, not the week-old
+# window it was, now the welcome waits for onboarding to end — a slow onboarder still gets it.
+WELCOME_SINCE = "2026-12-15T00:00:00Z"
 
 
 def _is_new(row: UserRow) -> bool:
     from ..clock import parse_ms
 
     try:
-        return now_ms() - parse_ms(row.created_at) <= WELCOME_WITHIN_MS
+        return parse_ms(row.created_at) >= parse_ms(WELCOME_SINCE)
     except (TypeError, ValueError):
         return False
 

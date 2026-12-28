@@ -94,17 +94,25 @@ export function MasterLetterCard({
 
   const body = (
     <>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h2 id={`${ids}-title`} className="text-[18px] font-bold tracking-[-0.01em]">
-          Master cover letter
-        </h2>
-        <span className="rounded-none bg-mint-100 px-2 py-0.5 text-small font-semibold text-forest-900">Optional · recommended</span>
-        {saved ? <span className="ml-auto text-small text-ink-2">{letterDigest(saved)}</span> : null}
-      </div>
-      <p className="mt-1 text-small text-ink-2">
-        WERA adapts every cover letter from yours, so they sound like you: your voice and your story, with the company, the role and the
-        CV lines that best answer each ad swapped in. Without one, letters are written from your CV alone.
-      </p>
+      {/* 19 Dec: onboarding gives the step its own heading and the same sentence, so unframed shows only
+          what's saved. */}
+      {framed ? (
+        <>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h2 id={`${ids}-title`} className="text-[18px] font-bold tracking-[-0.01em]">
+              Master cover letter
+            </h2>
+            <span className="rounded-none bg-mint-100 px-2 py-0.5 text-small font-semibold text-forest-900">Optional · recommended</span>
+            {saved ? <span className="ml-auto text-small text-ink-2">{letterDigest(saved)}</span> : null}
+          </div>
+          <p className="mt-1 text-small text-ink-2">
+            WERA adapts every cover letter from yours, so they sound like you: your voice and your story, with the company, the role and the
+            CV lines that best answer each ad swapped in. Without one, letters are written from your CV alone.
+          </p>
+        </>
+      ) : saved ? (
+        <p className="text-small text-ink-2">{letterDigest(saved)}</p>
+      ) : null}
 
       {saved === undefined ? <p className="mt-4 text-small text-ink-2">Loading…</p> : null}
 
@@ -216,11 +224,11 @@ export function MasterLetterCard({
   );
 
   return framed ? (
-    <section id="master-letter" aria-labelledby={`${ids}-title`} className="scroll-mt-32 rounded-card border border-line bg-surface px-5 py-4 sm:px-6 lg:scroll-mt-6">
+    <section id="master-letter" aria-labelledby={`${ids}-title`} className="scroll-mt-32 border-2 border-edge bg-surface shadow-hard-lg px-5 py-4 sm:px-6 lg:scroll-mt-6">
       {body}
     </section>
   ) : (
-    <section id="master-letter" aria-labelledby={`${ids}-title`}>
+    <section id="master-letter" aria-label="Master cover letter">
       {body}
     </section>
   );

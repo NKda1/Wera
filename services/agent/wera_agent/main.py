@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 import logfire
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from . import errors, ratelimit, tasks, watchdog
 from .api import scheduler
@@ -223,7 +224,9 @@ def create_app(*, manage_database: bool = True) -> FastAPI:
         if get_settings().wera_admin_local_account and verified and email and email.strip().lower() in admin_emails():
             account = LOCAL
         # 15 Dec (M42): a per-account limit behind the web app's (`ratelimit`); passes when Redis can't count.
-        wait = ratelimit.check(account)
+        # 21 Dec (page speed): in a worker thread. A blocking Redis call here froze the event loop, so a
+        # page's calls queued behind each other's check.
+        wait = await run_in_threadpool(ratelimit.check, account)
         if wait is not None:
             return JSONResponse(
                 errors.error_body("RATE_LIMITED", "Too many requests just now. Try again in a minute."),

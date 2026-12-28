@@ -59,6 +59,13 @@ def watermark():
 
 
 class TestTheMode:
+    def test_every_account_is_on_the_corpus_as_shipped(self):
+        """21 Dec: the shipped config (the suite pins both off in `conftest.isolated`)."""
+        from wera_agent.config import WeraConfig, _load
+
+        shipped = WeraConfig.model_validate(_load("wera.yaml"))
+        assert shipped.matcher.mode == "corpus" and shipped.search.corpus_first is True
+
     def test_legacy_unless_the_account_or_the_platform_says_otherwise(self, client, monkeypatch):
         with transaction() as session:
             assert matching.mode_for(session) == "legacy"
@@ -142,6 +149,20 @@ class TestKeepHidden:
         assert set(rows) == {"kept-1", "near-1", "alert-1"}
         assert rows["kept-1"].posting_id == 100 and rows["near-1"].posting_id == 101 and rows["alert-1"].posting_id is None
 
+    def test_a_hidden_job_from_an_alert_email_is_still_saved_without_the_corpus(self, client):
+        """20 Dec (Phase 2 review): an alert email is read once. A job in it hidden for place or age would be
+        gone for good if a pass without the corpus kept only near misses; a widened profile could never
+        bring it back. A hidden board job is fetched again next pass, so that one may go."""
+        from wera_agent.schemas.jobs import JobSource
+
+        alert = posting("Account Manager", token=TOKEN, job_id="alert-1")
+        alert = alert.model_copy(update={"sources": [JobSource(channel="email_alert", detail="inbox", seen_at=alert.first_seen)]})
+        board = posting("Account Executive", token=TOKEN, job_id="off-1")
+        intake.judge([alert, board], now=clock.now_ms(), limit=0, keep_hidden=False)
+        with transaction() as session:
+            saved = {r.dedupe_key.rsplit(":", 1)[1] for r in session.scalars(select(JobRow).where(JobRow.company == "Corpusco"))}
+        assert saved == {"alert-1"}
+
     def test_legacy_judging_saves_every_hidden_job(self, client):
         jobs = [posting("Account Executive", token=TOKEN, job_id="off-1")]
         intake.judge(jobs, now=clock.now_ms(), limit=0)
@@ -212,8 +233,10 @@ class TestShadowMode:
             mine = JobRow.dedupe_key.like("ats:greenhouse:acme:%") | JobRow.dedupe_key.like("ats:greenhouse:elsewhere:%")
             saved = {r.dedupe_key: r for r in session.scalars(select(JobRow).where(mine))}
             shadow = get_kv(session, compare.SHADOW_KEY)
-        # The legacy path saved what it fetched, hidden ones too, with no posting; nothing from the other board.
-        assert set(saved) == {"ats:greenhouse:acme:a1", "ats:greenhouse:acme:a2"}
+        # The legacy path saved what it kept, with no posting; nothing from the other board. 20 Dec (Phase 2):
+        # not the hidden Account Executive any more — a pass without the corpus keeps only kept jobs and
+        # near misses, as a corpus pass does (11,000+ hidden rows per account slowed every save).
+        assert set(saved) == {"ats:greenhouse:acme:a1"}
         assert all(r.posting_id is None for r in saved.values())
         assert shadow["legacy"] == 1 and shadow["found"] == 1 and shadow["recall"] == 1.0 and shadow["extra"] == 1
         assert watermark() is None

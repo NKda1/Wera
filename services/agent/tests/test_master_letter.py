@@ -163,12 +163,14 @@ def test_the_row_belongs_to_one_account():
 
 class TestTheApi:
     def test_none_until_saved_then_round_trips(self, api):
-        assert api.code("GET", "/letter/master") == master_letter.NO_MASTER_LETTER
+        # 20 Dec (Phase 2, Task 9): `null` with a 200, not a 404 — the letter is optional, and a 404 showed
+        # as an error in the browser's console on every Master CV visit.
+        assert api.ok("GET", "/letter/master") is None
 
         proposed = api.ok("POST", "/letter/master/parse", {"text": LETTER})
         assert [p["id"] for p in proposed["paragraphs"]] == ["ml-01", "ml-02", "ml-03", "ml-04"]
         assert proposed["savedAt"] == "" and proposed["version"] == 0
-        assert api.code("GET", "/letter/master") == master_letter.NO_MASTER_LETTER  # nothing saved
+        assert api.ok("GET", "/letter/master") is None  # nothing saved
 
         # The person removes the third paragraph and edits the first; saved, numbered again.
         kept = [
@@ -186,7 +188,7 @@ class TestTheApi:
         assert api.ok("POST", "/letter/master/parse", {"text": LETTER})["version"] == 2
 
         assert api.ok("DELETE", "/letter/master") is None
-        assert api.code("GET", "/letter/master") == master_letter.NO_MASTER_LETTER
+        assert api.ok("GET", "/letter/master") is None
 
     def test_contact_details_typed_into_a_paragraph_are_taken_out(self, api):
         found = api.ok("POST", "/letter/master/parse", {"text": LETTER})["paragraphs"]
@@ -203,10 +205,10 @@ class TestTheApi:
         ana, ben = as_account(client, "ana"), as_account(client, "ben")
         body = {"paragraphs": [p.model_dump(mode="json") for p in paragraphs()]}
         assert ana("PUT", "/letter/master", body).status_code == 200
-        assert ben("GET", "/letter/master").status_code == 404
+        assert ben("GET", "/letter/master").json() is None  # Ana's letter is not Ben's
         assert ben("DELETE", "/letter/master").status_code == 200
         assert ana("GET", "/letter/master").json()["version"] == 1
-        assert as_account(client, None)("GET", "/letter/master").status_code == 404
+        assert as_account(client, None)("GET", "/letter/master").json() is None
         with transaction("ana") as session:
             assert owned(session, MasterLetterRow).data["paragraphs"][0]["id"] == "ml-01"
 

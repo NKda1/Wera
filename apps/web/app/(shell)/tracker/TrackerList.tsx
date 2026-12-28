@@ -26,7 +26,7 @@ export function TrackerList({ apps, actions, sort, onSort }: { apps: Application
   return (
     // Its own sideways scroll on a narrow screen, never the page's; from xl the table fits, so a
     // row's menu isn't clipped by a scroll box.
-    <div className="mt-4 overflow-x-auto border border-line bg-surface xl:overflow-visible">
+    <div className="mt-4 overflow-x-auto border-2 border-edge bg-surface xl:overflow-visible">
       <table className="w-full min-w-[860px] border-collapse text-left text-[14px]">
         <caption className="sr-only">Your applications. Press a column heading to sort by it.</caption>
         <thead className="border-b border-line text-[13px] text-ink-2">

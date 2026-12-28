@@ -76,7 +76,7 @@ export function ProfileCard({
         </div>
       </div>
 
-      <div className="mt-3 grid gap-px overflow-hidden rounded-control border border-line bg-line @2xl:grid-cols-[1.3fr_1fr_1fr]">
+      <div className="mt-3 grid gap-0.5 overflow-hidden border-2 border-edge bg-edge @2xl:grid-cols-[1.3fr_1fr_1fr]">
         <Summary label="Looking for" value={more(profile.titles, 2) || "No target titles yet"} title={profile.titles.join(", ")} onClick={() => setEditing("all")} />
         {/* 4 Dec (M4): the place names arrive with `places`. Until then (or if it fails) the
             countries show as their codes, in the same tile, so nothing moves. */}
@@ -109,7 +109,7 @@ export function ProfileCard({
             <ChipGroup label="Excluding" items={profile.exclude} outline />
           </div>
 
-          <ul className="mt-4 grid gap-px border border-line bg-line md:grid-cols-3">
+          <ul className="mt-4 grid gap-0.5 border-2 border-edge bg-edge md:grid-cols-3">
             {channels.map((c) => (
               <li key={c.channel} className={cn("bg-surface p-4", !c.enabled && "opacity-70")}>
                 <p className="flex items-center gap-2 text-[14px] font-bold">
@@ -355,7 +355,7 @@ function ProposedBoards({ sites }: { sites: SiteOption[] }) {
       </p>
       <ul className="grid gap-3">
         {proposed.map((s) => (
-          <li key={s.domain} className="rounded-none border border-line p-3.5">
+          <li key={s.domain} className="border-2 border-edge p-3.5">
             <p className="text-[14px] font-bold">{s.domain}</p>
             <p className="mt-0.5 text-small text-ink-2">
               Found searching for {s.matched ?? "your titles"}

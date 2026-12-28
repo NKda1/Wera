@@ -49,7 +49,7 @@ export function UpgradeCvPanel({
     ...(cv.projects.length ? {} : { add_to_project: "No projects on your CV yet" }),
   };
   return (
-    <section aria-labelledby="upgrade-title" className="mt-6 rounded-card border border-line bg-surface px-5 py-5 sm:px-6">
+    <section aria-labelledby="upgrade-title" className="mt-6 border-2 border-edge bg-surface shadow-hard-lg px-5 py-5 sm:px-6">
       <h2 id="upgrade-title" className="text-[22px] font-bold tracking-[-0.015em]">
         Upgrade your CV
       </h2>
@@ -69,9 +69,10 @@ export function UpgradeCvPanel({
                 onClick={() => onStart(kind)}
                 aria-describedby={`upgrade-${kind}-hint`}
                 className={cn(
-                  "flex min-h-11 w-full items-start gap-3 rounded-control border border-line bg-surface px-4 py-3 text-left transition-colors",
-                  "hover:border-forest-700 hover:bg-mint-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-700",
-                  "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-line disabled:hover:bg-surface",
+                  "flex min-h-11 w-full items-start gap-3 border-2 border-edge bg-surface px-4 py-3 text-left shadow-hard-sm transition-[translate,box-shadow,background-color]",
+                  "hover:-translate-x-px hover:-translate-y-px hover:bg-mint-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-700 motion-reduce:translate-none motion-reduce:hover:translate-none",
+                  // 20 Dec: unavailable is flat and grey at full strength, its reason in the hint below.
+                  "disabled:cursor-not-allowed disabled:translate-none disabled:border-ink-2 disabled:bg-line disabled:shadow-none",
                 )}
               >
                 <Icon className="mt-0.5 size-5 shrink-0 text-forest-700" aria-hidden="true" />
@@ -87,16 +88,17 @@ export function UpgradeCvPanel({
         })}
       </ul>
 
-      <div className="mt-3">
+      {/* FinalMasterCV: "Improve with Luna" on a dotted band. */}
+      <div className="mt-4 border-2 border-edge bg-mint-100 bg-dots-soft p-3">
         <button
           type="button"
           disabled={!improvable}
           onClick={onImprove}
           aria-describedby="improve-hint"
           className={cn(
-            "flex min-h-11 w-full items-start gap-3 rounded-control border border-forest-700 bg-mint-50 px-4 py-3 text-left transition-colors sm:w-auto sm:min-w-[24rem]",
-            "hover:bg-mint-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-700",
-            "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-mint-50",
+            "flex min-h-11 w-full items-start gap-3 border-2 border-edge bg-surface px-4 py-3 text-left shadow-hard-sm-accent sm:w-auto sm:min-w-[24rem]",
+            "hover:bg-mint-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest-700",
+            "disabled:cursor-not-allowed disabled:border-ink-2 disabled:bg-line disabled:shadow-none",
           )}
         >
           <Sparkles className="mt-0.5 size-5 shrink-0 text-forest-700" aria-hidden="true" />

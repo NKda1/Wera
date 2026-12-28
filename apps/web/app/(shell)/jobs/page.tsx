@@ -36,12 +36,14 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   // LIFE-03: `?show=possibly-closed` lists the jobs nothing has shown open for a week.
   const { show, notice } = await searchParams;
   const possiblyClosedOnly = show === "possibly-closed";
-  // 4 Dec (M4): every call starts now, together. The job list, its meta, the profile and the CV are
-  // the first paint, and the page waits for those. The boards and places (only the profile's edit
-  // dialogs and the Search dialog need them) and what WERA learned stream in behind it.
+  // 4 Dec (M4): every call starts now, together. The job list, the profile and the CV are the first
+  // paint, and the page waits for those. The boards and places (only the profile's edit dialogs and the
+  // Search dialog need them) and what WERA learned stream in behind it. 21 Dec (page speed): so does the
+  // meta (the counts, previews, hidden and waiting jobs, below the list); only its head is waited for.
   const cv = started(agent.getCv());
   const profile = started(agent.getProfile());
   const list = started(agent.jobList("new", possiblyClosedOnly ? "only" : undefined));
+  const head = started(agent.shortlistHead());
   const meta = started(agent.shortlistMeta());
   const sites = started(agent.sites());
   const places = started(agent.places());
@@ -49,7 +51,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   const suggestions = agent.learningSuggestions().catch(() => undefined);
 
   if (!(await seeded(cv, profile))) redirect("/onboarding");
-  const [jobList, shortlistMeta, searchProfile, masterCv] = await Promise.all([list, meta, profile, cv]);
+  const [jobList, shortlistHead, searchProfile, masterCv] = await Promise.all([list, head, profile, cv]);
   const today = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long" }).format(new Date());
   // `?notice=password` after a new password is saved (3 Dec).
   return (
@@ -57,7 +59,8 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
       <NoticeToast notice={notice} />
       <JobsScreen
         jobs={jobList.items}
-        meta={shortlistMeta}
+        head={shortlistHead}
+        meta={meta}
         profile={searchProfile}
         sites={sites}
         places={places}
@@ -66,7 +69,9 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
         possiblyClosed={jobList.possiblyClosed}
         showingPossiblyClosed={possiblyClosedOnly}
         learning={
-          <Suspense fallback={null}>
+          // Keyed (20 Dec, review): a large jobs payload makes React defer this element into its own chunk,
+          // and an unkeyed deferred child warned "Each child in a list should have a unique key".
+          <Suspense key="learning" fallback={null}>
             <Learning suggestions={suggestions} />
           </Suspense>
         }

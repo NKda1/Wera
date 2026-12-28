@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { boardsFor, countriesByRegion, countryName, servesCountries } from "./regions";
-import type { SiteOption } from "./types";
+import { boardsFor, countriesByRegion, countryName, placesByRegion, servesCountries } from "./regions";
+import type { PlaceOption, SiteOption } from "./types";
 
 const site = (over: Partial<SiteOption> & { domain: string }): SiteOption => ({
   name: over.domain,
@@ -89,5 +89,36 @@ describe("countryName", () => {
   it("names a known code and passes an unknown one through", () => {
     expect(countryName("gb")).toBe("United Kingdom");
     expect(countryName("zz")).toBe("ZZ");
+  });
+});
+
+describe("placesByRegion (19 Dec)", () => {
+  const place = (code: string, region: string, over: Partial<PlaceOption> = {}): PlaceOption => ({
+    code,
+    name: code,
+    region,
+    boards: [],
+    feeds: ["Adzuna"],
+    main: true,
+    searched: true,
+    ...over,
+  });
+
+  it("offers every searched country a board or a job API covers, North America included", () => {
+    expect(
+      placesByRegion([place("GB", "europe"), place("US", "north_america"), place("CA", "north_america"), place("DE", "europe", { feeds: [], main: false, boards: ["StepStone"] })]),
+    ).toEqual([
+      { region: "europe", codes: ["DE", "GB"] },
+      { region: "north_america", codes: ["CA", "US"] },
+    ]);
+  });
+
+  it("leaves out a country nothing covers, and a saved one outside the markets", () => {
+    expect(placesByRegion([place("IS", "europe", { feeds: [], main: false }), place("JP", "apac", { searched: false })])).toEqual([]);
+  });
+
+  it("leaves out a country only a worldwide feed reaches", () => {
+    // One remote-jobs feed covers every country, which listed Svalbard and the Vatican as bare codes.
+    expect(placesByRegion([place("SJ", "europe", { main: false }), place("GB", "europe")])).toEqual([{ region: "europe", codes: ["GB"] }]);
   });
 });

@@ -198,7 +198,11 @@ class FitReportRow(Base):
 
 class ApplicationRow(Base):
     __tablename__ = "applications"
-    __table_args__ = (ForeignKeyConstraint(["user_id", "job_id"], ["jobs.user_id", "jobs.id"]),)
+    # 20 Dec (0037): the foreign key's columns indexed, as Supabase's advisor asked.
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id", "job_id"], ["jobs.user_id", "jobs.id"]),
+        Index("ix_applications_user_job", "user_id", "job_id"),
+    )
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(64), index=True, default=_owner)
     job_id: Mapped[str] = mapped_column(String(64), index=True)
@@ -250,6 +254,11 @@ class DecisionRow(Base):
     cv_version: Mapped[int | None] = mapped_column(Integer)
     fit_total: Mapped[float | None] = mapped_column(Float)
     features: Mapped[dict[str, Any] | None]
+    # 20 Dec (Phase 2, 0036): the ad the decision was made on, cut as `fit.score` reads it
+    # (`job_description_limit`), and the corpus posting it came from — so a decision can be scored
+    # again after the job row is gone (per-account evals). Null when the job had no description.
+    posting_id: Mapped[int | None] = mapped_column(Integer)
+    ad: Mapped[str | None] = mapped_column(Text)
 
 
 class IntakeRunRow(Base):
@@ -624,7 +633,11 @@ class AccountWatchRow(Base):
     """
 
     __tablename__ = "account_watches"
-    __table_args__ = (ForeignKeyConstraint(["vendor", "token"], ["companies.vendor", "companies.token"], ondelete="CASCADE"),)
+    # 20 Dec (0037): the foreign key's columns indexed, as Supabase's advisor asked.
+    __table_args__ = (
+        ForeignKeyConstraint(["vendor", "token"], ["companies.vendor", "companies.token"], ondelete="CASCADE"),
+        Index("ix_account_watches_vendor_token", "vendor", "token"),
+    )
     user_id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_owner)
     vendor: Mapped[str] = mapped_column(String(16), primary_key=True)
     token: Mapped[str] = mapped_column(String(128), primary_key=True)

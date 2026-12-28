@@ -96,7 +96,7 @@ export function PreviewPane({ preview, onIssue }: { preview: PreviewState; onIss
             key={i}
             src={src}
             alt={`Page ${i + 1} of your CV`}
-            className={cn("w-full border border-line bg-white shadow-sm transition-opacity", (rendering || issues.length > 0) && "opacity-60")}
+            className={cn("w-full border-2 border-edge bg-white shadow-hard transition-opacity", (rendering || issues.length > 0) && "opacity-60")}
           />
         ))
       ) : (

@@ -27,7 +27,7 @@ export function Readiness({ insights, failed }: { insights?: CvInsights | null; 
   }
   return (
     <section aria-label="How your CV performs" className="mt-5">
-      <dl className="grid grid-cols-2 gap-px border border-line bg-line sm:grid-cols-3 2xl:grid-cols-6">
+      <dl className="grid grid-cols-2 gap-0.5 border-2 border-edge bg-edge sm:grid-cols-3 2xl:grid-cols-6">
         {tiles.map((t) => (
           <div key={t.label} className="bg-surface px-3.5 py-2.5">
             <dt className="text-small text-ink-2">{t.label}</dt>

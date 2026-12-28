@@ -8,7 +8,7 @@ import { allowanceParts, formatAgo, formatDate, formatTime } from "@/lib/format"
 import { countryName } from "@/lib/regions";
 import { DEFAULT_WEIGHTS, normaliseWeights } from "@/lib/scoring";
 import { AD_LANGUAGES, isAdLanguage, type AdLanguage } from "@/lib/translate";
-import type { FitWeights, JobPreferences, JobsCleared, PersonaOptions, SecretStatus, SettingsResponse, SiteOption } from "@/lib/types";
+import type { FitWeights, JobPreferences, JobsCleared, PersonaOptions, PlaceOption, SecretStatus, SettingsResponse } from "@/lib/types";
 import { Button, ButtonLink } from "@/lib/ui/Button";
 import { Card, CardHeader } from "@/lib/ui/Card";
 import { cn } from "@/lib/ui/cn";
@@ -23,6 +23,7 @@ import { AlertsAddress } from "./AlertsAddress";
 import { PlanCard } from "./PlanCard";
 import { TwoStepCard } from "./TwoStepCard";
 import { YourDataCard } from "./YourDataCard";
+import { inboxState } from "./_lib/inbox";
 
 // Only models `config/wera.yaml` has a price for. An unlisted model is charged at `prices.default`,
 // which is deliberately high so an unknown model is never free — so offering one here would be
@@ -82,13 +83,13 @@ export function SettingsScreen({
   initial,
   persona,
   personaOptions,
-  sites,
+  places,
   account = null,
 }: {
   initial: SettingsResponse;
   persona: JobPreferences | null;
   personaOptions: PersonaOptions;
-  sites: SiteOption[];
+  places: PlaceOption[];
   /** Hosted only: who is signed in. Self-hosted there is no account, and no Account card. */
   account?: { email: string | null } | null;
 }) {
@@ -138,7 +139,7 @@ export function SettingsScreen({
         <Card className="p-5 sm:p-6 lg:hidden" aria-labelledby="appearance-title">
           <CardHeader id="appearance-title" title="Appearance" description="Light, dark, or follow this device." action={<ThemeToggle />} />
         </Card>
-        <JobPreferencesCard initial={persona} options={personaOptions} sites={sites} />
+        <JobPreferencesCard initial={persona} options={personaOptions} places={places} />
         <AdLanguageCard value={draft.language} onChange={(v) => set("language", v)} />
         <KeysCard settings={settings} />
         <InboxCard settings={settings} senders={draft.senders} onSenders={(s) => set("senders", s)} onChecked={(at) => setSettings((s) => ({ ...s, inbox: { ...s.inbox, lastCheckedAt: at } }))} />
@@ -198,7 +199,7 @@ export function SettingsScreen({
 
           <fieldset className="mt-5">
             <legend className="mb-1.5 text-[14px] font-semibold">Tailored CV length</legend>
-            <div className="inline-flex rounded-control border border-line bg-mint-50 p-1" role="radiogroup" aria-label="Tailored CV length">
+            <div className="inline-flex border-2 border-edge bg-mint-50 p-1" role="radiogroup" aria-label="Tailored CV length">
               {([1, 2] as const).map((n) => (
                 <button
                   key={n}
@@ -206,7 +207,7 @@ export function SettingsScreen({
                   role="radio"
                   aria-checked={draft.cvPages === n}
                   onClick={() => set("cvPages", n)}
-                  className={cn("min-h-10 rounded-none px-4 text-[14px] font-semibold", draft.cvPages === n ? "bg-surface text-forest-900 shadow-card" : "text-ink-2 hover:text-ink")}
+                  className={cn("min-h-10 rounded-none px-4 text-[14px] font-semibold", draft.cvPages === n ? "border-2 border-edge bg-accent text-white shadow-hard-sm" : "border-2 border-transparent text-ink-2 hover:text-ink")}
                 >
                   {n} page{n > 1 ? "s" : ""}
                 </button>
@@ -245,7 +246,7 @@ export function SettingsScreen({
         {account ? <TwoStepCard /> : null}
       </div>
 
-      <div className="sticky bottom-0 z-10 -mx-4 mt-6 flex items-center justify-end gap-3 border-t border-line bg-mint-50/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:mx-0 sm:rounded-card sm:border sm:bg-surface/95 sm:px-4">
+      <div className="sticky bottom-0 z-10 -mx-4 mt-6 flex items-center justify-end gap-3 border-t border-line bg-mint-50/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:mx-0 sm:border-2 sm:border-edge sm:bg-surface/95 sm:px-4">
         {dirty ? <span className="text-small text-ink-2">Unsaved changes</span> : null}
         {dirty ? (
           <Button
@@ -398,7 +399,7 @@ function ClearJobsCard() {
 /** PRF-07 (1 Dec): the Job Type QA's answers, closed to a summary and opened to the onboarding form.
  *  Saved on their own, not with the bar below: they lean the next profile WERA proposes from the CV
  *  (Regenerate on the Jobs page), and change nothing already found. */
-function JobPreferencesCard({ initial, options, sites }: { initial: JobPreferences | null; options: PersonaOptions; sites: SiteOption[] }) {
+function JobPreferencesCard({ initial, options, places }: { initial: JobPreferences | null; options: PersonaOptions; places: PlaceOption[] }) {
   const toast = useToast();
   const [saved, setSaved] = useState(initial);
   const [editing, setEditing] = useState(false);
@@ -440,7 +441,7 @@ function JobPreferencesCard({ initial, options, sites }: { initial: JobPreferenc
       />
       {editing ? (
         <div className="mt-5 flex flex-col gap-6">
-          <JobPreferencesForm value={form} onChange={setForm} options={options} sites={sites} errors={errors} headingLevel={3} />
+          <JobPreferencesForm value={form} onChange={setForm} options={options} places={places} errors={errors} headingLevel={3} />
           <div className="flex flex-wrap justify-end gap-3">
             <Button
               variant="ghost"
@@ -590,6 +591,8 @@ function InboxCard({
   onSenders: (s: string[]) => void;
   onChecked: (at: string) => void;
 }) {
+  // 20 Dec: no "Check now" without the inbox password; it could only fail.
+  const inbox = inboxState(settings.secrets.inbox);
   const toast = useToast();
   const [checking, setChecking] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -637,21 +640,23 @@ function InboxCard({
         title="Job-alert inbox"
         description="Point your LinkedIn, Indeed and job-board alerts at a separate mailbox. WERA reads one folder of it, read-only, and turns each alert into job cards."
       />
-      <div className="mt-4 flex flex-wrap items-center gap-3 rounded-none border border-line px-4 py-3">
-        <span className="size-2 shrink-0 rounded-dot bg-accent" aria-hidden="true" />
+      <div className="mt-4 flex flex-wrap items-center gap-3 border-2 border-edge px-4 py-3">
+        <span className={cn("size-2 shrink-0 rounded-dot", inbox.connected ? "bg-accent" : "bg-amber-500")} aria-hidden="true" />
         {/* As in `KeyRow`: the text takes the first line on a phone, the badge and button the next. */}
         <div className="min-w-0 flex-1 basis-[calc(100%-1.25rem)] @lg:basis-0">
           <p className="font-mono text-mono font-semibold break-all">
             {settings.inbox.label} · folder {settings.inbox.folder}
           </p>
           <p className="text-small text-ink-2">
-            IMAP · checked {formatAgo(settings.inbox.lastCheckedAt)} · {settings.inbox.emailsThisWeek} alert emails this week
+            {inbox.note ?? `IMAP · checked ${formatAgo(settings.inbox.lastCheckedAt)} · ${settings.inbox.emailsThisWeek} alert emails this week`}
           </p>
         </div>
         <span className="ml-5 rounded-none bg-mint-100 px-2.5 py-1 text-[12px] font-semibold text-forest-900 @lg:ml-0">Read-only</span>
-        <Button variant="secondary" onClick={checkNow} busy={checking}>
-          Check now
-        </Button>
+        {inbox.connected ? (
+          <Button variant="secondary" onClick={checkNow} busy={checking}>
+            Check now
+          </Button>
+        ) : null}
       </div>
 
       {settings.inbox.address ? <AlertsAddress address={settings.inbox.address} /> : null}

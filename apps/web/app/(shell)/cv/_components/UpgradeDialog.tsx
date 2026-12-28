@@ -82,7 +82,7 @@ export function UpgradeDialog({
           </>
         }
       >
-        <p role="alert" className="border border-line bg-mint-50 px-4 py-3 text-small text-ink-2">
+        <p role="alert" className="border-2 border-edge bg-mint-50 px-4 py-3 text-small text-ink-2">
           Luna couldn&apos;t write your bullets this time. {view.message}
         </p>
         <p className="mt-3 text-[15px]">Your paragraph is kept: try again, or go back and change it.</p>

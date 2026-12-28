@@ -154,6 +154,19 @@ class TestTheApi:
         assert [f["key"] for f in options["families"]] == list(LABELS)
         assert {i["code"]: i["label"] for i in options["industries"]} == industries()
 
+    def test_role_family_suggestions_need_a_cv(self, client):
+        """19 Dec: "Roles you fit" reads the saved CV; an account without one is told so."""
+        res = as_account(client, "nocv")("GET", "/persona/suggestions")
+        assert res.status_code == 503
+        assert res.json()["error"]["code"] == "NOT_SEEDED"
+
+    def test_role_family_suggestions_come_from_the_cv(self, api):
+        suggestions = api.ok("GET", "/persona/suggestions")
+        assert suggestions, "the demo CV names at least one family"
+        assert set(suggestions[0]) == {"family", "label", "fit", "evidence"}
+        assert suggestions[0]["fit"] in {"strong", "good", "stretch"}
+        assert suggestions[0]["label"] == LABELS[suggestions[0]["family"]]
+
     def test_each_account_sees_only_its_own(self, client):
         ana, ben = as_account(client, "ana"), as_account(client, "ben")
         assert ana("PUT", "/persona", {"families": ["legal"]}).status_code == 200

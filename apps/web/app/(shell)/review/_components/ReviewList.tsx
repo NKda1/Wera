@@ -74,7 +74,7 @@ export function ReviewList({ apps: served }: { apps: Item[] }) {
 
   return (
     <div className="mx-auto max-w-[920px]">
-      {ready.length ? <Pill tone="amber">Gate 2 · {ready.length === 1 ? "1 pack needs" : `${ready.length} packs need`} your approval</Pill> : <Pill tone="green">Gate 2 · nothing waiting</Pill>}
+      {ready.length ? <Pill tone="amber">{ready.length === 1 ? "1 pack needs" : `${ready.length} packs need`} your approval</Pill> : <Pill tone="green">Nothing waiting</Pill>}
       <h1 className="mt-3 text-[34px] leading-[1.05] font-bold tracking-[-0.025em] sm:text-display">Review</h1>
       <p className="mt-2 text-small text-ink-2">Every pack is built only from your master CV. Read it, edit anything, then approve it before you use it.</p>
 

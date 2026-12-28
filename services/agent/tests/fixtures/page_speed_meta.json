@@ -1,0 +1,88 @@
+{
+ "activeRunIds": [],
+ "awaiting": [],
+ "awaitingScore": 0,
+ "channels": [
+  [
+   "board_search",
+   true,
+   "Google via Serper \u00b7 Bright Network, Gradcracker, Welcome to the Jungle, Built In London"
+  ],
+  [
+   "email_alert",
+   true,
+   "Read-only \u00b7 LinkedIn, Indeed and board alerts"
+  ],
+  [
+   "watchlist",
+   true,
+   "32 companies \u00b7 Greenhouse, Lever, Ashby"
+  ]
+ ],
+ "findMoreSize": 20,
+ "found": {
+  "board": 126,
+  "inbox": 71,
+  "total": 214,
+  "watchlist": 17
+ },
+ "hidden": [
+  [
+   "job-hidden-senior",
+   "hidden",
+   "Title contains an excluded term: Senior",
+   null
+  ],
+  [
+   "job-hidden-munich",
+   "hidden",
+   "Location not in your profile: Munich (on-site)",
+   null
+  ],
+  [
+   "job-hidden-staff",
+   "hidden",
+   "Title contains an excluded term: Staff",
+   null
+  ]
+ ],
+ "hiddenTotal": 3,
+ "nearMisses": 0,
+ "previewCutoffs": {
+  "good": 0.72,
+  "strong": 0.8
+ },
+ "previews": [
+  [
+   "job-preview-larkspur",
+   "preview",
+   null,
+   null
+  ],
+  [
+   "job-preview-fenwick",
+   "preview",
+   null,
+   null
+  ],
+  [
+   "job-preview-saltire",
+   "preview",
+   null,
+   null
+  ],
+  [
+   "job-preview-brackenbury",
+   "preview",
+   null,
+   null
+  ]
+ ],
+ "previewsOutside": 0,
+ "previewsTotal": 4,
+ "rejected": 0,
+ "scoreCapMessage": null,
+ "showPreviewsOutsidePlaces": true,
+ "snoozed": 0,
+ "staleScores": 0
+}

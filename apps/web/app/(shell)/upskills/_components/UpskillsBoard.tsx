@@ -33,12 +33,19 @@ import { GapTable } from "./GapTable";
 import { StartCard } from "./StartCard";
 import { CategoryBars, CoverageDonut, DemandBars, STATUS, StatusLegend } from "./SkillCharts";
 import { SummarySwitch } from "./SummarySwitch";
+import { NextColumn } from "./NextColumn";
+import { AddSkillDialog } from "./AddSkillDialog";
+import { useAddSkill } from "./useAddSkill";
 
 // 3 Dec: the AI summary panel is only downloaded once the switch is on.
 const AiSummary = dynamic(() => import("./AiSummary").then((m) => m.AiSummary));
 
+// Phase 3 (FinalUpskills): outlined chips, filled green with the small hard shadow when on.
 const chip = (on: boolean) =>
-  cn("inline-flex items-center rounded-none px-2.5 py-1 pointer-coarse:min-h-10", on ? "bg-accent text-white" : "bg-mint-100 text-forest-900 hover:bg-mint-200");
+  cn(
+    "inline-flex min-h-9 items-center border-2 border-edge px-3 font-semibold pointer-coarse:min-h-11",
+    on ? "bg-accent text-white shadow-hard-sm" : "bg-surface text-ink hover:bg-mint-50",
+  );
 const winAnchor = (term: string) => `win-${upskillAnchor(term).slice("skill-".length)}`;
 
 /** UPSK-04, amended 20 Nov: the page's filters and everything they scope, in one client component.
@@ -57,6 +64,8 @@ export function UpskillsBoard({ report, initial, summaryAuto = false }: { report
   const [filters, setFilters] = useState<Filters>(initial);
   const [highlight, setHighlight] = useState<{ term: string; at: number } | null>(null);
   const [win, setWin] = useState<string | null>(null);
+  // Review fix (20 Dec): one add flow for the quick wins and the right column, so an add in either shows in both.
+  const adder = useAddSkill({ rescoreJobs: report.rescoreJobs ?? 0, allowance: report.scoreAllowance });
   const { days, category, near, show } = filters;
   const view = useMemo(() => pickView(report, near), [report, near]);
   const s = useMemo(() => scope(view, filters), [view, filters]);
@@ -175,7 +184,7 @@ export function UpskillsBoard({ report, initial, summaryAuto = false }: { report
         </nav>
         <p className="mt-2 flex flex-wrap items-center gap-x-2 text-small text-ink-2">
           <span aria-live="polite">{fresh.refreshing ? "Updating with your latest jobs…" : fresh.at ? `Updated ${formatTime(fresh.at)} · follows each search` : "Follows each search"}</span>
-          <button type="button" onClick={fresh.refresh} disabled={fresh.refreshing} className="font-semibold text-forest-700 underline-offset-2 hover:underline disabled:opacity-60">
+          <button type="button" onClick={fresh.refresh} disabled={fresh.refreshing} className="font-semibold text-forest-700 underline-offset-2 hover:underline disabled:cursor-not-allowed disabled:text-ink-2">
             Refresh
           </button>
         </p>
@@ -206,8 +215,7 @@ export function UpskillsBoard({ report, initial, summaryAuto = false }: { report
             moves={view.nextMoves.filter((m) => inCategory(category, m) && show.includes("missing"))}
             wins={s.quickWins}
             jobs={jobs}
-            rescoreJobs={report.rescoreJobs ?? 0}
-            allowance={report.scoreAllowance}
+            adder={adder}
             win={win}
             winAnchor={winAnchor}
             onMove={(term) => {
@@ -225,6 +233,7 @@ export function UpskillsBoard({ report, initial, summaryAuto = false }: { report
             <Stat label="Most-asked skills you show" value={`${s.shownOnCv} of ${s.top.length}`} note="on your CV, listed or in a line" />
             <Stat label="Quick wins" value={String(s.allQuickWins)} note="on your CV but not your skills list" />
             <Stat
+              amber={!!s.biggestGap}
               label="Biggest gap"
               value={s.biggestGap?.term ?? "None"}
               note={s.biggestGap ? `asked by ${jobsAsking(s.biggestGap, jobs)}` : "your CV shows the top skills"}
@@ -248,11 +257,17 @@ export function UpskillsBoard({ report, initial, summaryAuto = false }: { report
             />
           </div>
 
-          {s.demand.length ? (
-            <DemandBars demand={s.demand} jobs={jobs} nearMisses={view.nearMisses} highlight={highlight?.term ?? win} onSkill={onSkill} />
-          ) : (
-            <Card className="p-5 text-ink-2">No skill in this view. Click a status again, or switch off &ldquo;Only what I&apos;m missing&rdquo;, to see the rest.</Card>
-          )}
+          {/* Phase 3 (FinalUpskills): the main chart, with Learn next and Your easiest win beside it at ≥1280px. */}
+          <div className="grid items-start gap-7 min-[1280px]:grid-cols-[minmax(0,1fr)_340px]">
+            <div className="min-w-0">
+              {s.demand.length ? (
+                <DemandBars demand={s.demand} jobs={jobs} nearMisses={view.nearMisses} highlight={highlight?.term ?? win} onSkill={onSkill} />
+              ) : (
+                <Card className="p-5 text-ink-2">No skill in this view. Click a status again, or switch off &ldquo;Only what I&apos;m missing&rdquo;, to see the rest.</Card>
+              )}
+            </div>
+            <NextColumn moves={view.nextMoves} wins={s.quickWins} jobs={jobs} adder={adder} />
+          </div>
 
           {(category === "all" || category === "qualification") && show.includes("missing") ? (
             <EducationCard education={view.education} qualifications={s.qualifications} jobs={jobs} />
@@ -264,6 +279,7 @@ export function UpskillsBoard({ report, initial, summaryAuto = false }: { report
           ) : null}
         </>
       )}
+      <AddSkillDialog asking={adder.asking} note={adder.note} onCancel={adder.cancel} onConfirm={adder.confirm} />
     </div>
   );
 }
@@ -316,11 +332,11 @@ function useFollowsSearches(version: string) {
 }
 
 /** A headline number: label, value, and what it counts. */
-function Stat({ label, value, note }: { label: string; value: string; note: string }) {
+function Stat({ label, value, note, amber = false }: { label: string; value: string; note: string; amber?: boolean }) {
   return (
-    <Card className="p-4">
+    <Card tone={amber ? "amber" : "default"} className="p-4">
       <p className="text-small text-ink-2">{label}</p>
-      <p className="mt-1 text-[26px] leading-tight font-semibold text-ink [overflow-wrap:anywhere]">{value}</p>
+      <p className="mt-1 font-mono text-[26px] leading-tight text-ink [overflow-wrap:anywhere]">{value}</p>
       <p className="mt-0.5 text-small text-ink-2">{note}</p>
     </Card>
   );

@@ -100,6 +100,37 @@ class TestConnecting:
         assert exc.value.code == "REDIS_DOWN"
 
 
+    def test_a_redis_over_its_request_limit_says_so_before_anything_is_spent(self, outbound, monkeypatch):
+        """21 Dec: Upstash past its monthly request limit still answers reads (PING, GET) and refuses every
+        write, so a ping passed and the search planned, found nothing and ended "failed" with no reason.
+        The check is a write now, and a full Redis has its own message."""
+        import redis
+
+        class Full:
+            def set(self, *_a, **_k):
+                raise redis.exceptions.ResponseError("max requests limit exceeded. Limit: 500000, Usage: 500000.")
+
+            def ping(self):
+                return True
+
+        monkeypatch.setattr(targets, "_client", None)
+        monkeypatch.setattr(redis.Redis, "from_url", staticmethod(lambda *_a, **_k: Full()))
+        with pytest.raises(ApiError) as exc:
+            targets.connect()
+        assert exc.value.code == "REDIS_FULL"
+        assert exc.value.message.startswith("Search is unavailable: the Redis request limit is reached.")
+
+    def test_a_redis_that_takes_writes_is_checked_with_one(self, outbound, monkeypatch):
+        import fakeredis
+        import redis
+
+        fake = fakeredis.FakeRedis(decode_responses=True)
+        monkeypatch.setattr(targets, "_client", None)
+        monkeypatch.setattr(redis.Redis, "from_url", staticmethod(lambda *_a, **_k: fake))
+        assert targets.connect() is fake
+        assert 0 < fake.ttl(targets.HEALTH_KEY) <= targets.HEALTH_TTL_SECONDS
+
+
 class TestThePool:
     """17 Nov: the queue is a pool scored by how well each posting matches the CV, kept across a
     change of where, and read best first among the places now ticked."""

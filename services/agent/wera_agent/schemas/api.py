@@ -76,6 +76,14 @@ class PreviewsReadIn(Model):
         return self
 
 
+class ShortlistHead(Model):
+    """21 Dec (page speed): what the Jobs screen needs above its list — the searches running and the
+    channels — read in a few statements, so the list needn't wait for the whole `ShortlistMeta`."""
+
+    active_run_ids: list[str]
+    channels: list[ChannelSummary]
+
+
 class ShortlistMeta(Model):
     found: FoundCounts
     channels: list[ChannelSummary]

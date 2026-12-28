@@ -639,6 +639,10 @@ class CrawlerConfig(BaseModel):
     default_rps: float = 1.0
     default_burst: int = 2
     vendor_caps: dict[str, float] = {}
+    # 21 Dec: the per-host turns in Redis, shared by every crawler process, only when this says several
+    # run. One process keeps them in its own buckets: a turn in Redis was a script and three or four
+    # commands for every request, most of the Upstash free tier's 500k a month (184k on 20 Dec alone).
+    shared_limits: bool = False
     refresh: CrawlerRefresh = CrawlerRefresh()
     # How long a claimed board is held for its worker; past it another worker may take it again.
     lease_seconds: int = 600

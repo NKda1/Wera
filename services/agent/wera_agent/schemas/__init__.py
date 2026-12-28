@@ -26,6 +26,7 @@ from .api import (
     ProfileProposalResult,
     RegenerateIn,
     RunIn,
+    ShortlistHead,
     ShortlistMeta,
     SiteOption,
     SiteReviewIn,
@@ -54,7 +55,7 @@ from .learning import SuggestionList
 from .letter import MasterLetter, MasterLetterIn, MasterLetterParseIn
 from .ops import AdminBalances, AdminForecast, BalanceRow, ForecastRow, KillIn, KillSwitches
 from .pack import AnswerItem, AtsCompare, AtsReport, CoverLetter, JobAnalysis, Pack, TailoredCV, WritingReport
-from .persona import JobPreferences, PersonaOptions
+from .persona import FamilySuggestion, JobPreferences, PersonaOptions
 from .plans import PlanUsage
 from .profile import SavedProfile, SearchProfile
 from .runs import ChannelSummary, Estimate, IntakeRun, PreviewReadTally, RunIds
@@ -88,6 +89,7 @@ RESPONSES = [
     ProfileProposalResult,
     JobPreferences,
     PersonaOptions,
+    FamilySuggestion,
     Job,
     ScoredJob,
     FitEvidence,
@@ -112,6 +114,7 @@ RESPONSES = [
     Settings,
     SettingsResponse,
     NavCounts,
+    ShortlistHead,
     ShortlistMeta,
     PlaceOption,
     SiteOption,

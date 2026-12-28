@@ -225,6 +225,8 @@ async def _run_for(
                 return job_runs.SKIPPED, None, {"reason": exc.message}
             if exc.code == "SEARCH_PAUSED":  # 15 Dec (M45): an admin's kill switch, not a failure to alert on
                 return job_runs.SKIPPED, None, {"reason": exc.message}
+            if exc.code == "NOT_SEEDED":  # 20 Dec: started fresh on a new CV and left onboarding before the profile
+                return job_runs.SKIPPED, None, {"reason": "setup not finished: no search profile yet"}
             if exc.code != "RUN_ACTIVE":
                 return job_runs.FAILED, f"{exc.code}: {exc.message}", {}
             if retry:
@@ -298,11 +300,16 @@ def _retry_later(
 def _queued_for_matcher(account: str) -> bool:
     """9 Dec (M34): an account in corpus mode (`matcher.mode`, or its own) has its morning watchlist pass
     queued for `wera worker` (`match_queue`) instead of run here, one account after another. False — the
-    pass runs here — in any other mode, or when the queue can't be written."""
+    pass runs here — in any other mode, when no worker runs (`WERA_MATCHER`, 21 Dec), or when the queue
+    can't be written."""
     from ..clock import now_ms
     from ..db.session import transaction
     from ..match import queue
     from ..match import run as matching
+    from ..settings import get_settings
+
+    if not get_settings().wera_matcher:
+        return False
 
     try:
         with transaction(account) as session:

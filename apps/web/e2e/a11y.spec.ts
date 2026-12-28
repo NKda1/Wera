@@ -44,6 +44,8 @@ test("a11y: the Feedback dialog", async ({ page }) => {
   const dialog = page.getByRole("dialog", { name: "Send feedback" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel("Your message")).toBeVisible();
+  // 19 Dec: contrast is measured once the dialog has finished fading in, not part-way through.
+  await dialog.evaluate((d) => Promise.all(d.getAnimations({ subtree: true }).map((a) => a.finished)));
   expect(await seriousViolations(page)).toEqual([]);
 });
 

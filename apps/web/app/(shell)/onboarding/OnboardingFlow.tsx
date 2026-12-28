@@ -5,14 +5,21 @@ import { useState } from "react";
 
 import { api, ApiRequestError } from "@/lib/api";
 import { foundLine, withFound } from "@/lib/contactFound";
+import { readNote } from "@/lib/cvRead";
 import { countryName } from "@/lib/regions";
-import type { CvProposal, JobPreferences, PersonaOptions, SearchProfile, SiteOption } from "@/lib/types";
+import type { CvProposal, JobPreferences, PersonaOptions, PlaceOption, SearchProfile } from "@/lib/types";
 import { Button } from "@/lib/ui/Button";
 import { ContactFound } from "@/lib/ui/ContactFound";
 import { useToast } from "@/lib/ui/Toast";
 
+import { studyField, type StudyFieldId } from "@/lib/studyFields";
+import type { RoleFamily } from "@/lib/types";
+import { cn } from "@/lib/ui/cn";
+
 import { MasterLetterCard } from "../cv/_components/MasterLetterCard";
+import { DetailsStep } from "./_components/DetailsStep";
 import { JobPreferencesForm } from "./_components/JobPreferencesForm";
+import { RolesStep } from "./_components/RolesStep";
 import { startFirstSearch } from "./_lib/firstSearch";
 import { fromPersona, questionErrors, toPersona, unanswered } from "./_lib/persona";
 import { nextStep, type Step, STEP_LABELS, STEPS } from "./_lib/steps";
@@ -23,11 +30,28 @@ import { nextStep, type Step, STEP_LABELS, STEPS } from "./_lib/steps";
 // and "Skip for now" saves nothing. The CV is read and checked before anything is saved; nothing is
 // saved until the person says so at each step. 6 Dec: then the person's own cover letter, optional,
 // which every pack's letter is adapted from; skipping it saves nothing and the gate never asks for it.
-export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[]; options: PersonaOptions; persona: JobPreferences | null }) {
+// 19 Dec (launch roadmap): key details → CV → letter → roles you fit → QA → profile. `field` is "What did
+// you study?" from the landing page, carried through sign-up (`lib/studyFields.ts`).
+export function OnboardingFlow({
+  places,
+  options,
+  persona,
+  field: initialField,
+  start = "details",
+}: {
+  places: PlaceOption[];
+  options: PersonaOptions;
+  persona: JobPreferences | null;
+  field?: StudyFieldId;
+  /** Where a returning person picks up (`resumeStep`). */
+  start?: Step;
+}) {
   const router = useRouter();
   const toast = useToast();
-  const [step, setStep] = useState<Step>("qa");
+  const [step, setStep] = useState<Step>(start);
   const [answers, setAnswers] = useState(() => fromPersona(persona));
+  const [field, setField] = useState<StudyFieldId | undefined>(initialField);
+  const [country, setCountry] = useState(() => fromPersona(persona).countries[0] ?? "");
   const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
   const [text, setText] = useState("");
   const [file, setFile] = useState<File>();
@@ -58,9 +82,25 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
       // Nothing answered is the same as skipping: no row, so the profile is built from the CV alone.
       // Answers saved on an earlier visit and now cleared are saved cleared.
       if (!unanswered(body) || persona) await api.putPersona(body);
-      setStep("cv");
+      setStep(nextStep("qa"));
     });
   };
+
+  // 19 Dec: the country from key details leads the QA's countries (kept if already there).
+  const saveDetails = () => {
+    if (country && !answers.countries.includes(country)) setAnswers({ ...answers, countries: [country, ...answers.countries] });
+    setStep(nextStep("details"));
+  };
+
+  // 19 Dec: the ticked families are saved with the rest of the answers so far, so skipping the QA keeps them.
+  const saveRoles = (families: RoleFamily[]) =>
+    run(async () => {
+      const next = { ...answers, families };
+      setAnswers(next);
+      const body = toPersona(next);
+      if (!unanswered(body) || persona) await api.putPersona(body);
+      setStep(nextStep("roles"));
+    });
 
   const readCv = () =>
     run(async () => {
@@ -100,19 +140,42 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
     });
 
   return (
-    <main className="mx-auto flex max-w-2xl flex-col gap-8 py-10">
-      <ol className="flex flex-wrap gap-4 text-small font-semibold text-ink-2" aria-label="Setup steps">
-        {STEPS.map((s, i) => (
-          <li key={s} aria-current={s === step ? "step" : undefined} className={s === step ? "text-forest-900" : undefined}>
-            {i + 1}. {STEP_LABELS[s]}
-          </li>
-        ))}
+    // A div, not a second <main>: the shell already has the page's one main landmark (19 Dec).
+    <div className="mx-auto flex max-w-2xl flex-col gap-8 py-10">
+      {/* 19 Dec (launch look): numbered squares, the current one filled green. */}
+      <ol className="flex flex-wrap gap-x-4 gap-y-2 text-small font-semibold text-ink-2" aria-label="Setup steps">
+        {STEPS.map((s, i) => {
+          const current = s === step;
+          const done = STEPS.indexOf(step) > i;
+          return (
+            <li key={s} aria-current={current ? "step" : undefined} className={cn("flex items-center gap-2", current && "text-forest-900")}>
+              <span
+                className={cn(
+                  "inline-flex size-6 items-center justify-center border-2 border-edge font-mono text-[12px]",
+                  current ? "bg-accent text-white shadow-hard-sm" : done ? "bg-mint-100 text-forest-900" : "bg-surface",
+                )}
+                aria-hidden="true"
+              >
+                {i + 1}
+              </span>
+              {STEP_LABELS[s]}
+            </li>
+          );
+        })}
       </ol>
 
       {error ? (
         <p role="alert" className="text-small text-red-700">
           {error}
         </p>
+      ) : null}
+
+      {step === "details" ? (
+        <DetailsStep field={field} onField={setField} country={country} onCountry={setCountry} places={places} onContinue={saveDetails} />
+      ) : null}
+
+      {step === "roles" ? (
+        <RolesStep options={options} field={studyField(field)} saved={answers.families} cvRoles={read?.cv.experience.length} onContinue={saveRoles} busy={busy} />
       ) : null}
 
       {step === "qa" ? (
@@ -125,12 +188,12 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
               Answer what you like and skip the rest. WERA uses your answers to set up your search; you can change them later in Settings.
             </p>
           </div>
-          <JobPreferencesForm value={answers} onChange={setAnswers} options={options} sites={sites} errors={answerErrors} />
+          <JobPreferencesForm value={answers} onChange={setAnswers} options={options} places={places} errors={answerErrors} hideFamilies />
           <div className="flex flex-wrap gap-3">
             <Button onClick={saveAnswers} busy={busy}>
               Continue
             </Button>
-            <Button variant="ghost" onClick={() => setStep("cv")} disabled={busy}>
+            <Button variant="ghost" onClick={() => setStep(nextStep("qa"))} disabled={busy}>
               Skip for now
             </Button>
           </div>
@@ -141,23 +204,34 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
         <section className="flex flex-col gap-4">
           <h1 className="text-[28px] font-bold tracking-[-0.02em]">Add your CV</h1>
           <p className="text-[15px] text-ink-2">Upload a PDF or DOCX, or paste your CV as text. You check what WERA read before it is saved.</p>
-          <input type="file" accept=".pdf,.docx,.txt" aria-label="CV file" onChange={(e) => setFile(e.target.files?.[0])} className="text-[15px]" />
+          <input
+            type="file"
+            accept=".pdf,.docx,.txt"
+            aria-label="CV file"
+            onChange={(e) => setFile(e.target.files?.[0])}
+            className="text-[15px] file:mr-3 file:min-h-11 file:border-2 file:border-edge file:bg-surface file:px-4 file:font-semibold file:shadow-hard-sm"
+          />
           <textarea
             aria-label="Or paste your CV"
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={6}
-            className="border border-line bg-surface p-3 text-[15px]"
+            className="border-2 border-edge bg-surface p-3 text-[15px] focus:shadow-hard-sm-accent"
           />
           <Button onClick={readCv} busy={busy} disabled={!file && !text.trim()}>
             Read my CV
           </Button>
           {read ? (
-            <div className="flex flex-col gap-3 border border-line bg-surface p-4">
+            <div className="flex flex-col gap-3 border-2 border-edge bg-surface p-4 shadow-hard">
               <p className="text-[15px]">
                 WERA read <strong>{read.cv.experience.length}</strong> role{read.cv.experience.length === 1 ? "" : "s"} and{" "}
                 <strong>{read.cv.skills.length}</strong> skill{read.cv.skills.length === 1 ? "" : "s"}.
               </p>
+              {readNote(read) ? (
+                <p role="status" className="border-2 border-edge-amber bg-amber-50 px-3 py-2 text-small text-amber-700">
+                  {readNote(read)}
+                </p>
+              ) : null}
               <ContactFound found={read.contact} use={useFound} onUse={setUseFound} />
               <Button onClick={saveCv} busy={busy}>
                 Save this CV and continue
@@ -190,7 +264,7 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
             WERA writes your search profile from your CV and your answers. You can change it later on the Jobs page.
           </p>
           {proposal ? (
-            <div className="flex flex-col gap-3 border border-line bg-surface p-4">
+            <div className="flex flex-col gap-3 border-2 border-edge bg-surface p-4 shadow-hard">
               <p className="text-[15px]">
                 <strong>{proposal.titles.length}</strong> target title{proposal.titles.length === 1 ? "" : "s"} and{" "}
                 <strong>{proposal.skills.length}</strong> skill{proposal.skills.length === 1 ? "" : "s"}, searching{" "}
@@ -207,6 +281,6 @@ export function OnboardingFlow({ sites, options, persona }: { sites: SiteOption[
           )}
         </section>
       ) : null}
-    </main>
+    </div>
   );
 }

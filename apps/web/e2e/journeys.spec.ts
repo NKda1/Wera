@@ -126,7 +126,7 @@ test("J3: review the drafted pack, approve it and track it", async ({ page }) =>
   await expect(row).toBeVisible();
   await row.click();
 
-  await expect(page.getByText("Gate 2 · needs your approval")).toBeVisible();
+  await expect(page.getByText("Needs your approval")).toBeVisible();
   // Coverage moved 86% → 85% on 14 Nov with the synonym groups and the post's spelling on the skills line.
   await expect(page.getByText("85%")).toBeVisible();
   await expect(page.getByRole("heading", { name: "ATS score" })).toBeVisible(); // ATSC-07
@@ -183,7 +183,7 @@ test("J3: review the drafted pack, approve it and track it", async ({ page }) =>
 test("The CV file: a theme, a rewrite that locks line editing, and back (EXP-01)", async ({ page }) => {
   await page.goto("/review");
   await page.getByRole("link", { name: "Graduate AI Engineer" }).click();
-  await expect(page.getByText("Gate 2 · needs your approval")).toBeVisible();
+  await expect(page.getByText("Needs your approval")).toBeVisible();
   await page.getByRole("button", { name: "CV file and design" }).click();
 
   const file = page.getByRole("textbox", { name: "CV file (RenderCV YAML)" });
@@ -229,7 +229,7 @@ test("The CV file: a theme, a rewrite that locks line editing, and back (EXP-01)
 test("Job vs CV: the ad beside the CV, keywords highlighted as the ATS card counts them (ATSC-08, 20 Nov)", async ({ page }) => {
   await page.goto("/review");
   await page.getByRole("link", { name: "Graduate AI Engineer" }).click();
-  await expect(page.getByText("Gate 2 · needs your approval")).toBeVisible();
+  await expect(page.getByText("Needs your approval")).toBeVisible();
   // ATSC-09: the Writing card sits in the rail on every tab, and scores nothing.
   await expect(page.getByRole("heading", { name: "Writing" })).toBeVisible();
 
@@ -259,7 +259,7 @@ test("Learn about the company, then rewrite the letter with it (18 Nov)", async 
   await expect(page.getByText(/— the job post/).first()).toBeVisible();
 
   await page.getByRole("button", { name: "Rewrite the letter with this brief" }).click();
-  await expect(page.getByText("Gate 2 · needs your approval")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Needs your approval")).toBeVisible({ timeout: 30_000 });
   await page.getByRole("tab", { name: "Cover letter" }).click();
   await expect(page.getByText("Dear Hiring Team,")).toBeVisible();
   await page.getByRole("tab", { name: "Company" }).click();

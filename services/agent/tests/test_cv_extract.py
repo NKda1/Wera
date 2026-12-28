@@ -58,6 +58,19 @@ German (B2)
 """
 
 
+@pytest.fixture
+def model_down(monkeypatch):
+    """20 Dec: the model reads every upload, so these tests of the rule-based reader (the fallback)
+    take the model away, as an outage or a spent budget would."""
+    from wera_agent.errors import ApiError
+    from wera_agent.services import store as store_module
+
+    def down(*a, **kw):
+        raise ApiError(502, "LLM_UPSTREAM", "The model provider is having problems.")
+
+    monkeypatch.setattr(store_module, "structured", down)
+
+
 def read(text: str) -> cv_extract.Extraction:
     return cv_extract.extract(text)
 
@@ -314,15 +327,12 @@ class TestAmbiguity:
 class TestTheParsePath:
     """`store.parse_cv_text` has to actually use this — the saving is the point."""
 
-    def test_a_clean_cv_costs_no_llm_call(self, store, monkeypatch):
-        """The point of the whole module. An ordinary CV reaches no model at all."""
-        from wera_agent.services import store as store_module
-
-        def refuse(*a, **kw):
-            raise AssertionError("an ordinary CV should not reach a model")
-
-        monkeypatch.setattr(store_module, "structured", refuse)
-        cv = store.parse_cv_text(CLEAN).cv
+    def test_when_the_model_is_down_a_clean_cv_is_still_read(self, store, model_down):
+        """20 Dec: the model reads every upload ("Model FIRST"); this module is the fallback, and
+        `read_by` tells the person to check its work."""
+        proposal = store.parse_cv_text(CLEAN)
+        assert proposal.read_by == "rules"
+        cv = proposal.cv
         assert cv.person.name == "Jordan Ellery"
         assert [r.org for r in cv.experience] == ["Monzo Bank", "University of Leeds"]
 
@@ -557,13 +567,7 @@ class TestTheZeroSkillImports:
         )
         assert names(read(text).cv) == ["Python", "Go"]
 
-    def test_the_parse_path_saves_them(self, store, monkeypatch):
-        from wera_agent.services import store as store_module
-
-        def refuse(*a, **kw):
-            raise AssertionError("this CV should be read without a model")
-
-        monkeypatch.setattr(store_module, "structured", refuse)
+    def test_the_parse_path_saves_them(self, store, model_down):
         cv = store.parse_cv_text(GRAD_CV).cv
         assert [s.name for s in cv.skills] == ["Customer service", "Teamwork", "Cash handling"]
 
@@ -837,13 +841,7 @@ class TestNygelsCv:
     def test_the_contact_details_are_read_from_the_header(self):
         assert cv_extract.contacts(NYGEL_CV) == ("nygelkitheka@gmail.com", "+44 7754 612636", "London, UK (now Geneva)")
 
-    def test_the_parse_path_proposes_them_beside_the_cv_without_a_model(self, store, monkeypatch):
-        from wera_agent.services import store as store_module
-
-        def refuse(*a, **kw):
-            raise AssertionError("this CV should not reach a model")
-
-        monkeypatch.setattr(store_module, "structured", refuse)
+    def test_with_the_model_down_the_parse_path_proposes_them_beside_the_cv(self, store, model_down):
         proposal = store.parse_cv_text(NYGEL_CV)
         assert len(proposal.cv.experience) == 4 and len(proposal.cv.projects) == 2
         assert proposal.contact.model_dump() == {
@@ -852,7 +850,7 @@ class TestNygelsCv:
             "location": "London, UK (now Geneva)",
         }
 
-    def test_it_saves_as_the_next_version(self, api):
+    def test_it_saves_as_the_next_version(self, api, model_down):
         before = api.ok("GET", "/cv")["version"]
         body = api.ok("POST", "/cv/parse", {"text": NYGEL_CV})
         assert body["contact"]["email"] == "nygelkitheka@gmail.com"

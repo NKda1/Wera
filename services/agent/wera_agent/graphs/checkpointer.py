@@ -11,6 +11,7 @@ checkpoints while request handlers write rows, and sharing a transaction would d
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy.engine import make_url
@@ -33,6 +34,17 @@ def checkpoint_target() -> tuple[str, str]:
     return "postgres", url.set(drivername="postgresql").render_as_string(hide_password=False)
 
 
+def checkpoint_connect_kwargs(url: str) -> dict[str, Any]:
+    """How the Postgres checkpointer connects: as LangGraph's `from_conn_string` does (autocommit, dict
+    rows, every statement prepared), except through a transaction pooler, which supports no prepared
+    statements (21 Dec, `db.session.transaction_pooler`)."""
+    from psycopg.rows import dict_row
+
+    from ..db.session import transaction_pooler
+
+    return {"autocommit": True, "prepare_threshold": None if transaction_pooler(url) else 0, "row_factory": dict_row}
+
+
 @asynccontextmanager
 async def checkpointer() -> AsyncIterator[BaseCheckpointSaver]:
     """An open checkpointer for the life of the block. `setup()` is idempotent."""
@@ -53,7 +65,9 @@ async def checkpointer() -> AsyncIterator[BaseCheckpointSaver]:
         return
 
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from psycopg import AsyncConnection
 
-    async with AsyncPostgresSaver.from_conn_string(target) as saver:
+    async with await AsyncConnection.connect(target, **checkpoint_connect_kwargs(target)) as connection:
+        saver = AsyncPostgresSaver(connection)
         await saver.setup()
         yield saver

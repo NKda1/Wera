@@ -33,10 +33,12 @@ export function formatAge(iso: string | undefined, now: Date = new Date()): stri
  */
 export function formatPostedAge(job: Pick<Job, "postedAt" | "postedPrecision">, now: Date = new Date()): string {
   // SRCH-24: an undated posting is kept, and says so in the person's words rather than WERA's.
-  if (!job.postedAt) return "Date not given";
+  // 20 Dec (beta): always said as the posting date. A bare "about 2 weeks ago" sat beside "Search 19 Dec ·
+  // 15 hours ago" and read as when the job was searched.
+  if (!job.postedAt) return "posting date not given";
   const age = formatAge(job.postedAt, now);
-  if (job.postedPrecision !== "approximate") return age;
-  return age === "today" ? "posted today (approx.)" : `about ${age}`;
+  if (job.postedPrecision !== "approximate") return age === "today" ? "posted today" : `posted ${age}`;
+  return age === "today" || age === "yesterday" ? `posted ${age} (approx.)` : `posted about ${age}`;
 }
 
 /**

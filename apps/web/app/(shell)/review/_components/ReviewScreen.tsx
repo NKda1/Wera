@@ -195,7 +195,7 @@ export function ReviewScreen({
                   href={app.job.applyUrl}
                   target="_blank"
                   rel="noreferrer noopener"
-                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control border border-line bg-surface px-5 text-[15px] font-semibold text-forest-900 hover:bg-mint-50 @max-xl:w-full"
+                  className="inline-flex min-h-11 items-center justify-center gap-2 border-2 border-edge bg-surface px-5 text-[15px] font-semibold text-forest-900 hover:bg-mint-50 @max-xl:w-full"
                 >
                   Apply on the employer&apos;s site
                   <ExternalLink className="size-4" aria-hidden="true" />
@@ -392,7 +392,7 @@ function CvViewSwitch({ value, onChange }: { value: CvView; onChange: (v: CvView
 function StatusPill({ app }: { app: ApplicationWithJob }) {
   switch (app.status) {
     case "ready_for_review":
-      return <Pill tone="amber">Gate 2 · needs your approval</Pill>;
+      return <Pill tone="amber">Needs your approval</Pill>;
     case "drafting":
       return <Pill tone="green">Drafting</Pill>;
     case "approved":
@@ -445,7 +445,7 @@ function RequestChanges({ onClose, onSubmit, busy, rewritten }: { onClose: () =>
             key={idea}
             type="button"
             onClick={() => setNote((n) => (n ? `${n.trim()} ${idea}.` : `${idea}.`))}
-            className="min-h-9 rounded-none border border-line bg-surface px-3 text-small font-semibold text-ink-2 hover:bg-mint-50 hover:text-ink"
+            className="min-h-9 border-2 border-edge bg-surface px-3 text-small font-semibold text-ink-2 hover:bg-mint-50 hover:text-ink"
           >
             {idea}
           </button>

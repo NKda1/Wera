@@ -775,7 +775,8 @@ class _Pass:
     scored: bool = False
     saving: Any = field(default_factory=threading.RLock)  # a `threading.RLock`
     saved_by_key: dict[str, Job] = field(default_factory=dict)
-    saved_by_employer: dict[str, list[Job]] = field(default_factory=dict)
+    # 20 Dec (Phase 2): near duplicates through `dedupe.NearIndex`, not a scan of the employer's jobs.
+    saved_near: dedupe.NearIndex = field(default_factory=dedupe.NearIndex)
 
     def same_as_saved(self, jobs: list[Job]) -> list[Job]:
         """`jobs`, each one this pass already saved under another id given that id (`saved`, 3 Dec).
@@ -787,8 +788,7 @@ class _Pass:
         for job in jobs:
             prior = next((self.saved_by_key[k] for k in _keys_of(job) if k in self.saved_by_key), None)
             if prior is None:
-                bucket = self.saved_by_employer.get(dedupe.employer_key(job.company, job.title), [])
-                prior = next((p for p in bucket if dedupe.is_near_duplicate(p, job)), None)
+                prior = self.saved_near.find(job)
             out.append(job if prior is None or prior.id == job.id else job.model_copy(update={"id": prior.id}))
         return out
 
@@ -797,7 +797,7 @@ class _Pass:
         for job in saved:
             for key in _keys_of(job):
                 self.saved_by_key.setdefault(key, job)
-            self.saved_by_employer.setdefault(dedupe.employer_key(job.company, job.title), []).append(job)
+            self.saved_near.add(job)
 
 
 def _keys_of(job: Job) -> list[str]:
@@ -862,12 +862,20 @@ def _s(ms: int) -> str:
     return f"{ms / 1000:.1f} s"
 
 
+# 20 Dec (Phase 2 review): channels a pass fetches again each time. A hidden job from any other (an alert
+# email, read once; a job the person pasted) is kept, or a widened profile could never bring it back.
+_REFETCHED = frozenset({"watchlist", "board_search"})
+
+
 def _keeps_hidden(job: Job, posting_ids: Mapping[str, int] | None) -> bool:
-    """With `keep_hidden=False` (9 Dec, M34): whether a hidden job is still saved — a near miss, or a job
-    no corpus posting stands behind (when `posting_ids` says which do)."""
+    """With `keep_hidden=False` (9 Dec, M34): whether a hidden job is still saved — a near miss, a job seen
+    on a channel that isn't fetched again, or a job no corpus posting stands behind (when `posting_ids`
+    says which do)."""
     from ..match.run import is_near_miss
 
     if is_near_miss(job):
+        return True
+    if any(source.channel not in _REFETCHED for source in job.sources):
         return True
     return posting_ids is not None and job.id not in posting_ids and job.dedupe_key not in posting_ids
 
@@ -1723,7 +1731,10 @@ def _judge_and_finish(
                 run_ids=shared,
                 log_steps=True,
                 before_scoring=before_scoring,
-                keep_hidden=not corpus,
+                # 20 Dec (Phase 2): a pass without the corpus keeps only kept jobs and near misses too.
+                # Saving every hidden posting (~11,000 per account) made every later save slower, and a
+                # hidden job that a profile change would keep is saved when a later pass keeps it.
+                keep_hidden=False,
                 posting_ids=posting_ids,
                 prefer=(lambda job: any(matched.prefer(job) for matched in corpus)) if corpus else None,
             )

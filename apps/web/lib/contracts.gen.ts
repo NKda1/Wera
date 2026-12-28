@@ -39,6 +39,7 @@ export type RoleFamily =
   | "engineering"
   | "health"
   | "other";
+export type Fit = "strong" | "good" | "stretch";
 export type IntakeChannel = "board_search" | "email_alert" | "watchlist" | "rescore" | "score_more" | "read_previews";
 export type RunPhase =
   | "queued"
@@ -848,6 +849,7 @@ export interface ImpliedAchievement {
 export interface CvProposal {
   contact?: ContactProposal;
   cv: MasterCV;
+  readBy: "model" | "rules";
 }
 export interface MasterCV {
   education: Education[];
@@ -1092,6 +1094,16 @@ export interface FamilyShare {
   label: string;
   nearMisses: number;
 }
+/**
+ * 19 Dec: a role family the CV points to, for onboarding's "Roles you fit" (`role_family.suggest`).
+ * `evidence` is the CV lines that back it (role, project and degree titles), in CV order.
+ */
+export interface FamilySuggestion {
+  evidence: string[];
+  family: RoleFamily;
+  fit: Fit;
+  label: string;
+}
 export interface FeedbackSaved {
   at: string;
   id: number;
@@ -1321,6 +1333,7 @@ export interface Job {
   closesAt?: string;
   company: string;
   dedupeKey: string;
+  descriptionClipped: boolean;
   descriptionMd: string | null;
   descriptionSource?: "pasted";
   descriptionStatus: "full" | "partial" | "missing";
@@ -1402,6 +1415,7 @@ export interface ScoredJob {
   closesAt?: string;
   company: string;
   dedupeKey: string;
+  descriptionClipped: boolean;
   descriptionMd: string | null;
   descriptionSource?: "pasted";
   descriptionStatus: "full" | "partial" | "missing";
@@ -1894,6 +1908,14 @@ export interface SettingsResponse {
   upskillsSummaryAuto: boolean;
   weeklyBudgetUsd: number;
   weights: FitWeights;
+}
+/**
+ * 21 Dec (page speed): what the Jobs screen needs above its list — the searches running and the
+ * channels — read in a few statements, so the list needn't wait for the whole `ShortlistMeta`.
+ */
+export interface ShortlistHead {
+  activeRunIds: string[];
+  channels: ChannelSummary[];
 }
 export interface ShortlistMeta {
   activeRunIds: string[];

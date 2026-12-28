@@ -273,6 +273,9 @@ class Job(Model):
     outside_places: Opt[bool] = None
     # 18 Nov: the description to read, and a summary when the person asked for one.
     description_view: Opt[DescriptionView] = None
+    # 21 Dec (page speed): true on a list's brief copy (`store.brief_job`), whose post is a few lines with
+    # no laid-out view: the screen fetches the job (`GET /jobs/{id}`) when the post is opened.
+    description_clipped: bool = False
     summary: Opt[JobSummary] = None
 
     @computed_field  # type: ignore[prop-decorator]

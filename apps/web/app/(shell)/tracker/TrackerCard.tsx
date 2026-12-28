@@ -263,7 +263,7 @@ export function TrackerCard({
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
       className={cn(
-        "rounded-control border border-line bg-surface p-3 shadow-card [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-forest-700",
+        "border-2 border-edge bg-surface p-3 shadow-hard-sm [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-forest-700",
         !editing && "cursor-grab active:cursor-grabbing",
         dragging && "opacity-40",
       )}

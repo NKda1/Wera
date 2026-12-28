@@ -19,7 +19,7 @@ import hashlib
 import re
 from urllib.parse import urlparse, urlunparse
 
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
 from ..clock import parse_ms
 from ..schemas.jobs import Ats, Job
@@ -371,26 +371,74 @@ def merge_sources(into: Job, other: Job) -> Job:
     return into
 
 
+def copy_candidates(title: str, titles: list[str]) -> list[int]:
+    """The positions in `titles` within `COPY_TITLE` of `title` by `title_similarity_sorted`, in order
+    (20 Dec, Phase 2): the title test of `Store._copy_of` in one rapidfuzz call. Both sides are already
+    `normalise_title`d: the old loop normalised both titles again for every saved job of the employer,
+    per new job."""
+    hits = process.extract(title, titles, scorer=fuzz.token_sort_ratio, processor=None, score_cutoff=COPY_TITLE * 100, limit=None)
+    return sorted(hit[2] for hit in hits)
+
+
+class NearIndex:
+    """Near-duplicate lookup for a stream of jobs (20 Dec, Phase 2): the same answer as
+    `next(k for k in bucket if is_near_duplicate(k, job))`, without the pairwise rescans.
+
+    Each job's employer key, city and normalised bare title are worked out once when it is added (its
+    first-seen time is read at lookup, since a merge can move it). A lookup asks rapidfuzz for every title in the job's (employer, city) bucket at or above
+    `NEAR_TITLE` in one call, then takes the earliest-added within `NEAR_WINDOW_MS`, as the scan did. The
+    scan recomputed every key for every pair: O(b²) Python work per bucket, 8–18 s of a merge."""
+
+    def __init__(self) -> None:
+        self._buckets: dict[tuple[str, str], tuple[list[Job], list[str]]] = {}
+
+    @staticmethod
+    def _keys(job: Job) -> tuple[tuple[str, str], str]:
+        bucket = (employer_key(job.company, job.title), (job.location.city or "").lower())
+        return bucket, normalise_title(bare_title(job.company, job.title))
+
+    def add(self, job: Job) -> None:
+        bucket, title = self._keys(job)
+        jobs, titles = self._buckets.setdefault(bucket, ([], []))
+        jobs.append(job)
+        titles.append(title)
+
+    def find(self, job: Job) -> Job | None:
+        bucket, title = self._keys(job)
+        entry = self._buckets.get(bucket)
+        if entry is None:
+            return None
+        jobs, titles = entry
+        hits = process.extract(
+            title, titles, scorer=fuzz.token_set_ratio, processor=None, score_cutoff=NEAR_TITLE * 100, limit=None
+        )
+        seen = parse_ms(job.first_seen)
+        # Earliest added first, as the scan went. The date is read off the kept job, not cached: a merge
+        # moves its `first_seen` earlier.
+        for at in sorted(hit[2] for hit in hits):
+            if abs(parse_ms(jobs[at].first_seen) - seen) <= NEAR_WINDOW_MS:
+                return jobs[at]
+        return None
+
+
 def collapse(jobs: list[Job]) -> list[Job]:
     """Folds a batch down to one job per posting, keeping the order they arrived in."""
     out: list[Job] = []
     by_key: dict[str, Job] = {}
-    # 8 Dec (M31): a near duplicate shares its employer and city (`is_near_duplicate` checks those
-    # first), so each job is compared only with the kept jobs in its own bucket, still in the order
-    # they arrived. It was compared with every kept job: 62 s of a watchlist pass of ~3,000 postings.
-    buckets: dict[tuple[str, str], list[Job]] = {}
+    # 8 Dec (M31): a near duplicate shares its employer and city, so each job is compared only with the
+    # kept jobs in its own bucket, in the order they arrived. 20 Dec: through `NearIndex`, keys once each.
+    index = NearIndex()
     for job in jobs:
         key = key_for(job)
         if key in by_key:
             merge_sources(by_key[key], job)
             continue
-        bucket = buckets.setdefault((employer_key(job.company, job.title), (job.location.city or "").lower()), [])
-        near = next((k for k in bucket if is_near_duplicate(k, job)), None)
+        near = index.find(job)
         if near is not None:
             merge_sources(near, job)
             continue
         by_key[key] = job
         job.dedupe_key = key
         out.append(job)
-        bucket.append(job)
+        index.add(job)
     return out

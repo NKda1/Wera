@@ -727,7 +727,8 @@ harvest:
 # for everyone. **Shadow only**: nothing user-facing reads the corpus until M34, so it is off here
 # and the watchlist runs as before. `wera crawl once --limit 20` and `wera crawl status` try it.
 crawler:
-  enabled: false
+  # 20 Dec (Phase 2, Task 3): on. One shared fill for every account; a first pass over 213 boards.
+  enabled: true
   concurrency: 8 # boards fetched at once; the per-host rates below set the pace, not this
   # Requests a second per host, and how many may go at once after a quiet spell. A host's rate is
   # halved on a 429 or a 5xx (and its Retry-After waited out), then creeps back up, never past this.
@@ -760,6 +761,10 @@ crawler:
     max_hours: 48
   lease_seconds: 600 # a claimed board is held this long for its worker
   max_wait_seconds: 30 # a request waits this long for its host's turn, then the board waits a cycle
+  # 21 Dec: the per-host turns live in this crawler process. `true` shares them through Redis, for when
+  # several crawler processes run; each turn then costs several Redis commands (the Upstash free tier's
+  # 500k a month went in four days of crawling).
+  shared_limits: false
   retries: 2 # per request, for transport errors and 429/5xx, with jittered backoff
   idle_seconds: 15 # how long an idle worker waits when no board is due
   embed:
@@ -776,8 +781,11 @@ crawler:
 # it; `corpus` reads the matches. An account's own mode (`wera match mode --account … corpus`) wins, so
 # one account can go first. `wera worker` matches the accounts the morning pass queues, then again
 # every few hours or when new postings arrive. Check `wera match compare` (recall ≥ 98%) before `corpus`.
+# 21 Dec: `corpus` for every account — the rush simulation's 4-minute search at 1,000 users needs it, and
+# `wera match compare` passed on both accounts (100% recall). Without `wera worker` (`WERA_MATCHER`), the
+# scheduler runs a corpus account's morning pass itself.
 matcher:
-  mode: legacy
+  mode: corpus
   source_kinds: [ats] # employer boards only; a job API's harvest (M35) stays out of the watchlist
   workers: 4 # accounts matched at once by `wera worker`
   every_hours: 3 # an account is matched again after this…
@@ -794,7 +802,7 @@ matcher:
 # and asks the job APIs, Serper and Firecrawl only when that leaves it short of surface.min. An
 # account's own switch wins (`wera match corpus-first on|off|default`).
 search:
-  corpus_first: false
+  corpus_first: true # 21 Dec: every account (see `matcher` above)
   corpus_source_kinds: [ats, feed] # employers' boards and the job APIs' harvest
   corpus_days: 21 # postings first seen longer ago than this are left out
   corpus_max: 60 # the most corpus candidates one search saves and judges, best CV match first

@@ -31,7 +31,7 @@ export function Tabs<T extends string>({
     list.current?.querySelector<HTMLElement>(`#${idPrefix}-tab-${next.id}`)?.focus();
   };
   return (
-    <div ref={list} role="tablist" aria-label={label} onKeyDown={onKey} style={fade} className="scrollbar-none flex gap-6 overflow-x-auto border-b border-line">
+    <div ref={list} role="tablist" aria-label={label} onKeyDown={onKey} style={fade} className="scrollbar-none flex gap-1 overflow-x-auto border-b-2 border-edge">
       {tabs.map((t) => {
         const active = t.id === value;
         return (
@@ -45,8 +45,9 @@ export function Tabs<T extends string>({
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(t.id)}
             className={cn(
-              "-mb-px min-h-11 border-b-2 px-1 pb-2.5 text-[15px] whitespace-nowrap transition-colors",
-              active ? "border-forest-700 font-semibold text-forest-900" : "border-transparent text-ink-2 hover:text-ink",
+              // 19 Dec (launch look): the active tab is outlined on three sides and covers the rule below it.
+              "-mb-0.5 min-h-11 border-2 border-b-0 px-3.5 pb-2.5 pt-2 text-[15px] whitespace-nowrap transition-colors",
+              active ? "border-edge bg-surface font-semibold text-forest-900" : "border-transparent text-ink-2 hover:text-ink",
             )}
           >
             {t.label}

@@ -208,8 +208,31 @@ class TestTheWorker:
         assert row(LOCAL).attempts == 1 and row(LOCAL).last_error == "RuntimeError"
 
 
+@pytest.fixture
+def matcher_running(monkeypatch):
+    """`WERA_MATCHER=1`: the container runs `wera worker` (scripts/container-start.sh)."""
+    from wera_agent.settings import get_settings
+
+    monkeypatch.setenv("WERA_MATCHER", "1")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 class TestTheScheduler:
-    def test_the_morning_queues_a_corpus_account_instead_of_running_it(self, corpus, scheduled, monkeypatch):
+    def test_without_a_matcher_worker_the_morning_runs_a_corpus_account_here(self, corpus, scheduled, monkeypatch):
+        """21 Dec (corpus for every account): `pnpm dev`, which the ngrok beta runs on, starts no `wera
+        worker`. A queued morning pass would never run, so the scheduler runs it itself — in corpus mode,
+        a read of the shared postings (`intake._from_corpus`), not a fetch of every board."""
+        from wera_agent.api import scheduler
+
+        monkeypatch.delenv("WERA_MATCHER", raising=False)
+        ran = []
+        monkeypatch.setattr(intake, "run", lambda channels, ids: ran.append(channels))
+        asyncio.run(scheduler._run_channels(["watchlist"], account=LOCAL))
+        assert ran == [["watchlist"]] and row(LOCAL) is None
+
+    def test_the_morning_queues_a_corpus_account_instead_of_running_it(self, corpus, scheduled, matcher_running, monkeypatch):  # noqa: ARG002
         from wera_agent.api import scheduler
 
         def no_run(*_a, **_k):

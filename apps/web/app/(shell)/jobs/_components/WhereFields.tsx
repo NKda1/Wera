@@ -144,7 +144,7 @@ export function WhereFields({
         <Input id={filterId} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a country" autoComplete="off" />
         {/* A scroll inside the dialog's own scroll: kept short of the screen on a phone so the
             dialog around it can still be scrolled past it. */}
-        <div className="mt-2 max-h-[45dvh] overflow-y-auto border border-line px-3 py-2 sm:max-h-64">
+        <div className="mt-2 max-h-[45dvh] overflow-y-auto border-2 border-edge px-3 py-2 sm:max-h-64">
           {groups.length ? (
             groups.map(({ region, list }) => {
               const main = list.filter((p) => p.main);

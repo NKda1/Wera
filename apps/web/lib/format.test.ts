@@ -46,7 +46,16 @@ describe("new jobs (SRCH-25)", () => {
 
 describe("posted age", () => {
   it("says when the source gave no date (SRCH-24)", () => {
-    expect(formatPostedAge({ postedPrecision: "unknown" })).toBe("Date not given");
+    expect(formatPostedAge({ postedPrecision: "unknown" })).toBe("posting date not given");
+  });
+
+  it("always says it is the posting date, so it never reads as when WERA found the job (20 Dec)", () => {
+    // The beta: "about 2 weeks ago" sat beside "Search 19 Dec … 15 hours ago" and read as when it was searched.
+    const now = new Date("2026-12-20T12:00:00Z");
+    expect(formatPostedAge({ postedAt: "2026-12-06", postedPrecision: "approximate" }, now)).toBe("posted about 2 weeks ago");
+    expect(formatPostedAge({ postedAt: "2026-12-17T09:00:00Z", postedPrecision: "exact" }, now)).toMatch(/^posted 3 days ago$/);
+    expect(formatPostedAge({ postedAt: "2026-12-20T10:00:00Z", postedPrecision: "approximate" }, now)).toBe("posted today (approx.)");
+    expect(formatPostedAge({ postedAt: "2026-12-19T10:00:00Z", postedPrecision: "approximate" }, now)).toBe("posted yesterday (approx.)");
   });
 });
 

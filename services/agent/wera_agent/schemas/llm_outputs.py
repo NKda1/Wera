@@ -240,6 +240,9 @@ class ParsedEducation(Model):
     institution: Annotated[str, required("Every entry needs an institution")]
     start: Opt[str] = None
     end: Opt[str] = None
+    # 20 Dec: a dissertation, modules, a grade or an award, kept with its degree rather than read as
+    # a second degree (a finance CV's dissertation came back as one, its title in `institution`).
+    notes: list[str] = []
 
 
 class ParsedLink(Model):
@@ -340,14 +343,27 @@ LISTED_NAMES_SHARE = 0.5
 LISTED_NAMES_MIN = 3
 
 
+# 20 Dec (Phase 2): the most keywords the schema sent to the model allows. Without a ceiling
+# gemini-2.5-flash-lite listed 41–95 terms and ran out of tokens on 23.8% of calls; the probe found 30
+# the largest cap the provider accepts (31–33 refused with a 400 on every ad). `KEYWORD_LIMIT` checkable
+# terms and `CULTURE_LIMIT` soft ones fit inside it.
+KEYWORDS_SENT = 30
+
+
 class KeywordList(Model):
-    # No ceiling (14 Nov): a long post drew 34+ terms and the whole list was refused, three times
-    # in one run, leaving a job unscored. `fit.keywords_for` already keeps the first
-    # `KEYWORD_LIMIT` checkable terms and `CULTURE_LIMIT` soft ones, and `max_tokens` bounds the rest.
-    keywords: list[ExtractedKeyword]
+    # 14 Nov: no ceiling, because a list over a hard `maxItems` was refused whole and the job went
+    # unscored. 20 Dec: the ceiling is back as a schema hint (`json_schema_extra`, which the provider
+    # enforces) and a truncation here, never a refusal: a model without schema enforcement that sends
+    # more keeps its first `KEYWORDS_SENT`, most important first as the prompt asks.
+    keywords: Annotated[list[ExtractedKeyword], Field(json_schema_extra={"maxItems": KEYWORDS_SENT})]
     # The degree the post asks for, out of the keyword list (UPSK-05). Optional so a reply without
     # it still parses: a post that names no degree has nothing to say here.
     education: Opt[EducationAsk] = None
+
+    @field_validator("keywords", mode="before")
+    @classmethod
+    def _at_most_the_cap(cls, v: Any) -> Any:
+        return v[:KEYWORDS_SENT] if isinstance(v, list) else v
 
     @field_validator("education")
     @classmethod

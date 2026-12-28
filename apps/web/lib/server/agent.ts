@@ -23,6 +23,7 @@ import type {
   ScoredJob,
   SearchProfile,
   SettingsResponse,
+  ShortlistHead,
   ShortlistMeta,
   SiteOption,
   SuggestionList,
@@ -174,11 +175,14 @@ export const agent = {
   /** SRCH-11: the countries a profile can target, with what searches each. */
   places: () => json<PlaceOption[]>("/places"),
   listJobs: (status = "new", sort: "score" | "date" = "score") => json<JobList>(`/jobs?status=${seg(status)}&sort=${sort}`).then((r) => r.items),
-  /** LIFE-03: the list with its count of possibly closed jobs, or (`only`) just those jobs. */
+  /** LIFE-03: the list with its count of possibly closed jobs, or (`only`) just those jobs. 21 Dec (page speed):
+   * brief copies, each post cut to a few lines; a card fetches its job whole when opened (`api.getJob`). */
   jobList: (status = "new", possiblyClosed?: "only") =>
-    json<JobList>(`/jobs?status=${seg(status)}&sort=score${possiblyClosed ? `&possiblyClosed=${possiblyClosed}` : ""}`),
+    json<JobList>(`/jobs?status=${seg(status)}&sort=score&brief=1${possiblyClosed ? `&possiblyClosed=${possiblyClosed}` : ""}`),
   getJob: (id: string) => json<ScoredJob>(`/jobs/${seg(id)}`),
   shortlistMeta: () => json<ShortlistMeta>("/jobs/meta"),
+  /** 21 Dec (page speed): what the Jobs screen shows above its list, so the list needn't wait for the meta. */
+  shortlistHead: () => json<ShortlistHead>("/jobs/meta/head"),
   listApplications: () => json<ApplicationList>("/applications").then((r) => r.items),
   getApplication: (id: string) => json<ApplicationWithJob>(`/applications/${seg(id)}`),
   /** EXP-01: the RenderCV file a pack's CV PDF is made from, with what it prints. No contact details. */

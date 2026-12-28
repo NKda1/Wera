@@ -17,8 +17,13 @@ named the way a person would scan for it, and covers every career WERA serves, n
 
 import re
 from collections import Counter
+from typing import TYPE_CHECKING
 
 from .vocab import normalise_term
+
+if TYPE_CHECKING:
+    from ..schemas.cv import MasterCV
+    from ..schemas.persona import FamilySuggestion
 
 # (id, label, title pattern). Matched on the lower-cased, normalised title.
 FAMILIES: list[tuple[str, str, re.Pattern[str]]] = [
@@ -119,3 +124,55 @@ def own_family(titles: list[str]) -> str | None:
     if len(ranked) == 2 and ranked[0][1] == ranked[1][1]:
         return None
     return ranked[0][0]
+
+
+# 19 Dec: onboarding's "Roles you fit". The degree families of `degrees.FAMILIES`, as the role
+# families a graduate of each most often goes for (the web's `lib/studyFields.ts` uses the same map).
+DEGREE_FAMILIES: dict[str, tuple[str, ...]] = {
+    "business": ("finance", "consulting"),
+    "quantitative": ("quantitative", "data"),
+    "computing": ("software", "data"),
+    "engineering": ("engineering",),
+    "law": ("legal",),
+    "life sciences": ("health",),
+    "humanities": ("marketing", "operations"),
+}
+
+# How many CV lines back a family: three or more is strong, two good, one a stretch.
+_FIT = {1: "stretch", 2: "good"}
+_RANK = {"strong": 0, "good": 1, "stretch": 2}
+
+
+# 20 Dec (beta): school-level qualifications. Their subjects describe the person, not the graduate roles
+# they fit: a finance graduate's A-level History was suggesting marketing roles.
+_SCHOOL = re.compile(
+    r"\b(a[- ]?levels?|as[- ]levels?|gcses?|igcses?|o[- ]levels?|international baccalaureate|ib diploma|btec|"
+    r"high school|secondary school|sixth form|highers|leaving cert(ificate)?|abitur|baccalaur[ée]at|matura)\b",
+    re.IGNORECASE,
+)
+
+
+def suggest(cv: "MasterCV") -> "list[FamilySuggestion]":
+    """The role families a CV points to, with the lines behind each; no model call.
+
+    Each role and project votes for its title's family; each degree line for every role family its
+    subject's degree families map to, once per family however many of them lead there. Strong
+    families first, then good, then stretch; ties in `FAMILIES` order."""
+    from ..schemas.persona import FamilySuggestion
+    from .degrees import families as degree_families
+
+    evidence: dict[str, list[str]] = {}
+    for role in [*cv.experience, *cv.projects]:
+        if (fam := family_of(role.title)) != OTHER:
+            evidence.setdefault(fam, []).append(role.title)
+    for edu in cv.education:
+        if _SCHOOL.search(edu.degree) or _SCHOOL.search(edu.institution):
+            continue
+        for fam in {f for d in degree_families(edu.degree) for f in DEGREE_FAMILIES.get(d, ())}:
+            evidence.setdefault(fam, []).append(edu.degree)
+    order = [fid for fid, _label, _pattern in FAMILIES]
+    found = [
+        FamilySuggestion(family=fam, label=LABELS[fam], fit=_FIT.get(len(lines), "strong"), evidence=lines)
+        for fam, lines in evidence.items()
+    ]
+    return sorted(found, key=lambda s: (_RANK[s.fit], order.index(s.family)))

@@ -158,7 +158,7 @@ export function SkillsEditor({
           <p className="text-small text-ink-2">From Upskills&apos; quick wins: listing a skill your lines back is the cheapest ATS point there is.</p>
           <ul className="mt-2 space-y-2">
             {suggestions.slice(0, 6).map((s) => (
-              <li key={s.term} className="flex flex-wrap items-center gap-x-3 gap-y-1 border border-line px-3 py-2">
+              <li key={s.term} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-2 border-edge px-3 py-2">
                 <Button variant="secondary" className="min-h-9 px-3" onClick={() => add(s.term)}>
                   <Plus className="size-4" aria-hidden="true" />
                   Add &lsquo;{s.term}&rsquo;

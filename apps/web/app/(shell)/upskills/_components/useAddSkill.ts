@@ -99,3 +99,7 @@ export function useAddSkill({ rescoreJobs, allowance, deps = live }: { rescoreJo
     save,
   };
 }
+
+/** One add flow for the page (review fix, 20 Dec): the quick wins and the right column share it, so an
+ *  add in either is seen by both. */
+export type SkillAdder = ReturnType<typeof useAddSkill>;

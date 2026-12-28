@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS decisions (
 	cv_version INTEGER,
 	fit_total FLOAT,
 	features JSONB,
+	posting_id INTEGER,
+	ad TEXT,
 	PRIMARY KEY (id)
 );
 CREATE INDEX IF NOT EXISTS ix_decisions_job_id ON decisions (job_id);
@@ -348,6 +350,7 @@ CREATE TABLE IF NOT EXISTS account_watches (
 	PRIMARY KEY (user_id, vendor, token),
 	FOREIGN KEY(vendor, token) REFERENCES companies (vendor, token) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS ix_account_watches_vendor_token ON account_watches (vendor, token);
 
 CREATE TABLE IF NOT EXISTS applications (
 	id VARCHAR(80) NOT NULL,
@@ -369,6 +372,7 @@ CREATE TABLE IF NOT EXISTS applications (
 CREATE INDEX IF NOT EXISTS ix_applications_job_id ON applications (job_id);
 CREATE INDEX IF NOT EXISTS ix_applications_status ON applications (status);
 CREATE INDEX IF NOT EXISTS ix_applications_user_id ON applications (user_id);
+CREATE INDEX IF NOT EXISTS ix_applications_user_job ON applications (user_id, job_id);
 
 CREATE TABLE IF NOT EXISTS fit_reports (
 	user_id VARCHAR(64) NOT NULL,

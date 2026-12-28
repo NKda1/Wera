@@ -224,6 +224,20 @@ class TestTheChannels:
         job = [r for r in rows(scheduler.INBOX_JOB) if r.account is None][0]
         assert job.status == "ok" and job.detail == {"accountsSkipped": 1}
 
+    def test_an_account_that_started_fresh_and_left_setup_is_skipped_not_failed(self, client, daily, monkeypatch):  # noqa: ARG002
+        """20 Dec (Phase 2 review): starting fresh on a new CV deletes the search profile until onboarding
+        builds it again; a scheduled search in between is "setup not finished", not a failure to alert on."""
+        from sqlalchemy import delete
+
+        from wera_agent.db.models import ProfileRow
+
+        monkeypatch.setattr(intake, "run", lambda *_a: pytest.fail("no run without a profile"))
+        with transaction() as session:
+            session.execute(delete(ProfileRow))
+        asyncio.run(job_runs.tracked(scheduler.INBOX_JOB, scheduler._run_channels, ["email_alert"], account=None))
+        mine = [r for r in rows(scheduler.INBOX_JOB) if r.account == LOCAL]
+        assert [r.status for r in mine] == ["skipped"] and "setup" in mine[0].detail["reason"]
+
     def test_a_clash_with_a_running_run_is_retried_once_then_skipped(self, client, daily, monkeypatch):  # noqa: ARG002
         pending = scheduler.build()
         monkeypatch.setattr(scheduler, "_scheduler", pending)

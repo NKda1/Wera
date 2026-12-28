@@ -217,18 +217,20 @@ class TestClearingTheBacklog:
             assert session.scalars(select(ApplicationRow)).all() == []
             assert session.scalars(select(DocumentRow)).all() == []
 
-    def test_it_keeps_the_cv_the_contact_details_and_the_profile(self, client):
-        """The person, not their job list. The CV being saved is the whole point of the call."""
+    def test_it_keeps_the_cv_and_the_contact_details_and_sets_the_search_up_again(self, client):
+        """The person, not their job list. The CV being saved is the whole point of the call.
+        20 Dec: the search profile goes, so the first search is set up from the new CV (onboarding's
+        roles step), not the old one's titles (`Store._start_setup_again`)."""
         with transaction() as session:
             store = Store(session)
             before = store.cv().version
-            contact, profile = store.get_contact(), store.get_profile()
+            contact = store.get_contact()
             self.new_cv(store)
         with transaction() as session:
             store = Store(session)
             assert store.cv().version == before + 1
             assert store.get_contact() == contact
-            assert store.get_profile().titles == profile.titles
+            assert store._profile_or_none() is None
 
     def test_it_keeps_the_cost_ledger(self, client):
         """COST-01: `llm_calls` is money that really left the account. Clearing it would hand
@@ -286,7 +288,8 @@ class TestClearingTheBacklog:
         result = api.ok("PUT", "/cv?replace=true&fresh=true", cv)
 
         assert result["clearedJobs"] >= before
-        assert api.ok("GET", "/jobs?status=new")["items"] == []
+        with transaction() as session:
+            assert session.scalars(select(JobRow)).all() == []
 
     def test_a_fresh_search_can_find_the_same_postings_again(self, client):
         """Why this deletes rather than archives: `known_apply_urls` reads every job row whatever
@@ -509,7 +512,7 @@ class TestIdempotence:
 
 
 class TestWhatARunCallsNew:
-    def test_a_hidden_job_is_saved_but_not_counted_as_new(self, client, runs, channels):
+    def test_a_hidden_job_is_neither_saved_nor_counted_as_new(self, client, runs, channels):
         """14 Dec: a watchlist pass said "735 added to your list" when its 735 new rows were all hidden."""
         ids = runs(["watchlist"])
         mine = [JobSource(channel="watchlist", detail="saltmarsh", seen_at=iso(NOW))]
@@ -532,7 +535,8 @@ class TestWhatARunCallsNew:
         )
         before = job_count()
         summary = intake.run(["watchlist"], ids)
-        assert job_count() == before + 2  # both saved: the hidden one for the hidden list
+        # 20 Dec (Phase 2): only the kept one is saved; a hidden job that isn't a near miss is not.
+        assert job_count() == before + 1
         assert summary["new_jobs"] == 1 and row_for(ids["watchlist"]).new_jobs == 1
 
 

@@ -41,7 +41,7 @@ export function RolesSection({
           const path = `${kind}.${ri}`;
           const present = role.end === "present";
           return (
-            <li key={role.id} className="rounded-none border border-line p-4">
+            <li key={role.id} className="border-2 border-edge p-4">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <Chip variant="source">{role.id}</Chip>
                 <IconButton label={`Remove ${role.title || "role"}`} onClick={() => edit((d) => void d[kind].splice(ri, 1))} />

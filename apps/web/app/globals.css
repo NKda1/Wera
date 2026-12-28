@@ -19,6 +19,11 @@
 
   --color-surface: var(--c-surface); /* cards, dialogs, inputs */
   --color-forest-900: var(--c-forest-900); /* headings and strong text */
+  /* 20 Dec (Phase 3): a panel that stays dark in both themes (Upskills' "Learn next", as the landing hero). */
+  --color-night: #0f2419;
+  --color-night-ink: #ffffff;
+  --color-night-muted: #c3d6ca;
+  --color-night-accent: #8fd3ab;
   --color-forest-800: var(--c-forest-800);
   --color-forest-700: var(--c-forest-700); /* links, accents, focus */
   --color-accent: var(--c-accent); /* primary fills */
@@ -42,6 +47,15 @@
   --color-red-50: var(--c-red-50);
 
   --color-code: var(--c-code); /* .env snippet ground */
+
+  /* Launch look (19 Dec): 2px ink outlines, hard offset shadows and Ben-Day dots. The edges draw
+     outlines and shadows; the dots draw the dot fields (`bg-dots*`) and dotted bar tracks. */
+  --color-edge: var(--c-edge); /* 2px outlines and the neutral hard shadow */
+  --color-edge-accent: var(--c-edge-accent); /* selected and active shadows */
+  --color-edge-amber: var(--c-edge-amber); /* "look at this" shadows */
+  --color-dot: var(--c-dot);
+  --color-dot-soft: var(--c-dot-soft);
+  --color-dot-amber: var(--c-dot-amber);
 
   /* Charts (Upskills, 17 Nov): where a skill the jobs ask for stands against the CV. Validated as a
      set with the dataviz six checks, each mode against its own surface: light worst adjacent CVD
@@ -80,9 +94,23 @@
 
   /* Flat: a card is a hairline, not a shadow. Lift is kept for what floats (menus, dialogs) and for
      a hover, where it says "this does something". */
-  --shadow-card: none;
   --shadow-pop: 0 16px 40px -12px rgb(0 0 0 / 0.28), 0 2px 6px rgb(0 0 0 / 0.08);
   --shadow-lift: 0 6px 18px -8px rgb(0 0 0 / 0.22);
+
+  /* Hard shadows (19 Dec): solid offsets, no blur. sm for chips, score boxes and badges; the plain
+     one for buttons and tiles; lg for cards; xl for the one focus card on a screen. */
+  --shadow-hard-sm: 3px 3px 0 var(--c-edge);
+  --shadow-hard: 4px 4px 0 var(--c-edge);
+  --shadow-hard-lg: 6px 6px 0 var(--c-edge);
+  --shadow-hard-xl: 8px 8px 0 var(--c-edge);
+  --shadow-hard-sm-accent: 3px 3px 0 var(--c-edge-accent);
+  --shadow-hard-accent: 4px 4px 0 var(--c-edge-accent);
+  --shadow-hard-lg-accent: 6px 6px 0 var(--c-edge-accent);
+  --shadow-hard-xl-accent: 8px 8px 0 var(--c-edge-accent);
+  --shadow-hard-sm-amber: 3px 3px 0 var(--c-edge-amber);
+  --shadow-hard-amber: 4px 4px 0 var(--c-edge-amber);
+  --shadow-hard-lg-amber: 6px 6px 0 var(--c-edge-amber);
+  --shadow-hard-xl-amber: 8px 8px 0 var(--c-edge-amber);
 
   --animate-fade-in: fade-in 160ms ease-out;
   --animate-slide-up: slide-up 200ms ease-out;
@@ -142,6 +170,12 @@
   --c-viz-covered: #007a3f;
   --c-viz-quick: #4c9a6b;
   --c-viz-missing: #b87503;
+  --c-edge: #0e1a14;
+  --c-edge-accent: #007a3f;
+  --c-edge-amber: #b87503;
+  --c-dot: #007a3f;
+  --c-dot-soft: #b9d7c4;
+  --c-dot-amber: #e3bd78;
 }
 
 :root.dark {
@@ -170,6 +204,13 @@
   --c-viz-covered: #006e39;
   --c-viz-quick: #51a974;
   --c-viz-missing: #c2851b;
+  /* 19 Dec: proposed, to be approved on the canvas (spec open question 4). */
+  --c-edge: #b9d7c4;
+  --c-edge-accent: #63c58f;
+  --c-edge-amber: #d99a2b;
+  --c-dot: #2c5c40;
+  --c-dot-soft: #26312b;
+  --c-dot-amber: #4f3c17;
 }
 
 @layer base {
@@ -238,4 +279,47 @@
 /* The one round thing left: status dots. */
 @utility rounded-dot {
   border-radius: 9999px;
+}
+
+/* Ben-Day dot fields (19 Dec): a 9px grid of 1.5px dots; `bg-dots-dark` is the wider 11px grid for
+   dark grounds. Decoration only: whatever carries them is `aria-hidden`, and text never sits on them
+   without a solid backing. */
+/* A disabled control that is not busy (19 Dec): `Button` disables itself while busy, and keeps its colour then. */
+@custom-variant idle-disabled (&:disabled:not([aria-busy="true"]));
+
+@utility bg-dots {
+  background-image: radial-gradient(var(--c-dot) 1.5px, transparent 1.6px);
+  background-size: 9px 9px;
+}
+
+@utility bg-dots-soft {
+  background-image: radial-gradient(var(--c-dot-soft) 1.5px, transparent 1.6px);
+  background-size: 9px 9px;
+}
+
+@utility bg-dots-amber {
+  background-image: radial-gradient(var(--c-dot-amber) 1.5px, transparent 1.6px);
+  background-size: 9px 9px;
+}
+
+@utility bg-dots-dark {
+  background-image: radial-gradient(var(--c-dot) 1.5px, transparent 1.6px);
+  background-size: 11px 11px;
+}
+
+/* Dot fields that fade out, toward the named side. */
+@utility mask-fade-r {
+  mask-image: linear-gradient(to right, #000, transparent);
+}
+
+@utility mask-fade-b {
+  mask-image: linear-gradient(to bottom, #000, transparent);
+}
+
+@utility mask-fade-t {
+  mask-image: linear-gradient(to top, #000, transparent);
+}
+
+@utility mask-fade-br {
+  mask-image: linear-gradient(to bottom right, #000, transparent);
 }

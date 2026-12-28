@@ -29,8 +29,8 @@ const render = (props: Partial<Parameters<typeof StartCard>[0]> = {}) =>
       moves: [],
       wins: [],
       jobs: 10,
-      rescoreJobs: 3,
-      allowance: 50,
+      // 20 Dec: the page's one add flow, passed down; stubbed here (the add itself is tested below).
+      adder: { added: new Set<string>(), busy: undefined, asking: undefined, note: "", request: () => {}, confirm: () => {}, cancel: () => {}, save: async () => true } as never,
       win: null,
       winAnchor: (t: string) => `win-${t}`,
       onMove: () => {},
