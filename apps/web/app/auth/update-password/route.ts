@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { publicUrl, supabaseConfig } from "@/lib/server/env";
+import { publicUrl, supabaseConfig, supabaseCookieOptions } from "@/lib/server/env";
 
 // Password reset, step two: the person arrives here with a session from the emailed link and sets
 // a new password. Without a session the proxy has already sent them to sign in. The same form changes
@@ -32,10 +32,12 @@ export async function POST(request: NextRequest) {
   const response = NextResponse.redirect(new URL(invited ? "/onboarding" : "/jobs?notice=password", publicUrl()), { status: 303 });
   const { url, key } = supabaseConfig();
   const supabase = createServerClient(url, key, {
+    cookieOptions: supabaseCookieOptions(),
     cookies: {
       getAll: () => request.cookies.getAll(),
-      setAll: (toSet) => {
+      setAll: (toSet, headers = {}) => {
         for (const { name, value, options } of toSet) response.cookies.set(name, value, options);
+        for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
       },
     },
   });

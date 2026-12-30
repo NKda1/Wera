@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { publicUrl, supabaseConfig } from "@/lib/server/env";
+import { publicUrl, supabaseConfig, supabaseCookieOptions } from "@/lib/server/env";
 
 // Change the sign-in email, from Settings (5 Dec). Supabase emails a confirmation link
 // (`supabase/templates/email-change.html`) — to both addresses when secure email change is on — and
@@ -29,10 +29,12 @@ export async function POST(request: NextRequest) {
   const response = back("email-sent");
   const { url, key } = supabaseConfig();
   const supabase = createServerClient(url, key, {
+    cookieOptions: supabaseCookieOptions(),
     cookies: {
       getAll: () => request.cookies.getAll(),
-      setAll: (toSet) => {
+      setAll: (toSet, headers = {}) => {
         for (const { name, value, options } of toSet) response.cookies.set(name, value, options);
+        for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
       },
     },
   });

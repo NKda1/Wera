@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { localPath, publicUrl, supabaseConfig } from "@/lib/server/env";
+import { localPath, publicUrl, supabaseConfig, supabaseCookieOptions } from "@/lib/server/env";
 import { onboardingNext, studyField } from "@/lib/studyFields";
 import { clientIp } from "@/lib/server/ratelimit";
 import { TURNSTILE_FIELD, verifyTurnstile } from "@/lib/server/turnstile";
@@ -58,10 +58,12 @@ export async function POST(request: NextRequest) {
   const response = NextResponse.redirect(new URL(next, publicUrl()), { status: 303 });
   const { url, key } = supabaseConfig();
   const supabase = createServerClient(url, key, {
+    cookieOptions: supabaseCookieOptions(),
     cookies: {
       getAll: () => request.cookies.getAll(),
-      setAll: (toSet) => {
+      setAll: (toSet, headers = {}) => {
         for (const { name, value, options } of toSet) response.cookies.set(name, value, options);
+        for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
       },
     },
   });

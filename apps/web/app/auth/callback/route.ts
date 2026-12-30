@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { localPath, publicUrl, supabaseConfig } from "@/lib/server/env";
+import { localPath, publicUrl, supabaseConfig, supabaseCookieOptions } from "@/lib/server/env";
 
 // A link with a one-time `?code=` lands here, and the code is exchanged for a session. The session's
 // cookies are written onto the redirect itself: a cookie set on some other response would be lost.
@@ -17,10 +17,12 @@ export async function GET(request: NextRequest) {
 
   const { url, key } = supabaseConfig();
   const supabase = createServerClient(url, key, {
+    cookieOptions: supabaseCookieOptions(),
     cookies: {
       getAll: () => request.cookies.getAll(),
-      setAll: (toSet) => {
+      setAll: (toSet, headers = {}) => {
         for (const { name, value, options } of toSet) response.cookies.set(name, value, options);
+        for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
       },
     },
   });

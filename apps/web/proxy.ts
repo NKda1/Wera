@@ -2,7 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 import { contentSecurityPolicy, makeNonce } from "./lib/securityHeaders";
-import { hostedMode, publicUrl, supabaseConfig } from "./lib/server/env";
+import { hostedMode, publicUrl, supabaseConfig, supabaseCookieOptions } from "./lib/server/env";
 import { crossSiteRefusal } from "./lib/server/origin";
 import { rateLimited } from "./lib/server/ratelimit";
 
@@ -47,12 +47,14 @@ async function route(request: NextRequest): Promise<NextResponse> {
   const { url, key } = supabaseConfig();
   let response = NextResponse.next({ request });
   const supabase = createServerClient(url, key, {
+    cookieOptions: supabaseCookieOptions(),
     cookies: {
       getAll: () => request.cookies.getAll(),
-      setAll: (toSet) => {
+      setAll: (toSet, headers = {}) => {
         for (const { name, value } of toSet) request.cookies.set(name, value);
         response = NextResponse.next({ request });
         for (const { name, value, options } of toSet) response.cookies.set(name, value, options);
+        for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
       },
     },
   });
@@ -64,6 +66,10 @@ async function route(request: NextRequest): Promise<NextResponse> {
   if (tooMany) {
     // Keep any session cookies the refresh just wrote, as the redirect below does.
     for (const cookie of response.cookies.getAll()) tooMany.cookies.set(cookie);
+    for (const name of ["Cache-Control", "Expires", "Pragma"]) {
+      const value = response.headers.get(name);
+      if (value) tooMany.headers.set(name, value);
+    }
     return tooMany;
   }
   if (data?.claims) {
@@ -85,6 +91,10 @@ async function route(request: NextRequest): Promise<NextResponse> {
   const redirect = NextResponse.redirect(login);
   // Keep any session cookies the refresh just wrote, or the next request would sign the person out.
   for (const cookie of response.cookies.getAll()) redirect.cookies.set(cookie);
+  for (const name of ["Cache-Control", "Expires", "Pragma"]) {
+    const value = response.headers.get(name);
+    if (value) redirect.headers.set(name, value);
+  }
   return redirect;
 }
 

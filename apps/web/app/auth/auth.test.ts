@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { supabaseCookieOptions } from "@/lib/server/env";
 
 // Sign-up, sign-in, reset and sign-out (1 Dec). Supabase is a stand-in here: no request leaves the
 // test, and no email is sent. Each test says what the fake `auth` answers and checks where the route
 // sends the person, and with which cookies.
 
-type CookieAdapter = { setAll: (toSet: { name: string; value: string; options?: Record<string, unknown> }[]) => void };
+type CookieAdapter = {
+  setAll: (
+    toSet: { name: string; value: string; options?: Record<string, unknown> }[],
+    headers?: Record<string, string>,
+  ) => void;
+};
 
 const ssr = vi.hoisted(() => ({ auth: {} as Record<string, unknown>, cookies: null as CookieAdapter | null }));
 
@@ -60,16 +66,28 @@ describe("auth routes", () => {
     ssr.cookies = null;
   });
   afterEach(() => {
+    vi.unstubAllEnvs();
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
   });
 
+  it("keeps Supabase session cookies HttpOnly and Secure in production", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect(supabaseCookieOptions()).toEqual({ httpOnly: true, secure: true, sameSite: "lax" });
+    vi.stubEnv("NODE_ENV", "test");
+    expect(supabaseCookieOptions()).toEqual({ httpOnly: true, secure: false, sameSite: "lax" });
+  });
+
   describe("/auth/confirm", () => {
     it("checks the token hash and lands on next with the session cookies", async () => {
       const verifyOtp = vi.fn(async () => {
-        ssr.cookies?.setAll([SESSION]);
+        ssr.cookies?.setAll([SESSION], {
+          "Cache-Control": "private, no-cache, no-store, must-revalidate, max-age=0",
+          Expires: "0",
+          Pragma: "no-cache",
+        });
         return { data: {}, error: null };
       });
       ssr.auth = { verifyOtp };
@@ -77,6 +95,9 @@ describe("auth routes", () => {
       expect(verifyOtp).toHaveBeenCalledWith({ type: "email", token_hash: "abc123" });
       expect(where(response).href).toBe("https://wera.test/onboarding");
       expect(response.cookies.get(SESSION.name)?.value).toBe("session");
+      expect(response.headers.get("cache-control")).toContain("private");
+      expect(response.headers.get("expires")).toBe("0");
+      expect(response.headers.get("pragma")).toBe("no-cache");
     });
 
     it("sends a reset link on to choose a new password by default", async () => {

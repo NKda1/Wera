@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { publicUrl, supabaseConfig } from "@/lib/server/env";
+import { publicUrl, supabaseConfig, supabaseCookieOptions } from "@/lib/server/env";
 
 // Ends the session here and clears its cookies on the redirect that follows. A 303, so the browser
 // follows the form's POST with a GET of the landing page.
@@ -14,10 +14,12 @@ export async function POST(request: NextRequest) {
   response.headers.set("Cache-Control", "no-store");
   const { url, key } = supabaseConfig();
   const supabase = createServerClient(url, key, {
+    cookieOptions: supabaseCookieOptions(),
     cookies: {
       getAll: () => request.cookies.getAll(),
-      setAll: (toSet) => {
+      setAll: (toSet, headers = {}) => {
         for (const { name, value, options } of toSet) response.cookies.set(name, value, options);
+        for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
       },
     },
   });

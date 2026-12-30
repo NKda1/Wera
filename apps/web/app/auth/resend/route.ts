@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { publicUrl, supabaseConfig } from "@/lib/server/env";
+import { publicUrl, supabaseConfig, supabaseCookieOptions } from "@/lib/server/env";
 
 // Sends the sign-up confirmation link again (1 Dec), for someone whose sign-in was refused because the
 // address isn't confirmed yet. The link goes through /auth/confirm, like the first one.
@@ -24,10 +24,12 @@ export async function POST(request: NextRequest) {
   const response = back("sent-confirm");
   const { url, key } = supabaseConfig();
   const supabase = createServerClient(url, key, {
+    cookieOptions: supabaseCookieOptions(),
     cookies: {
       getAll: () => request.cookies.getAll(),
-      setAll: (toSet) => {
+      setAll: (toSet, headers = {}) => {
         for (const { name, value, options } of toSet) response.cookies.set(name, value, options);
+        for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
       },
     },
   });

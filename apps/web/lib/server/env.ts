@@ -27,6 +27,10 @@ export function supabaseConfig(): { url: string; key: string } {
   return { url, key };
 }
 
+export function supabaseCookieOptions() {
+  return { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const };
+}
+
 // Where the sign-in link sends people back to: this app's own address, as the browser reaches it.
 export function publicUrl(): string {
   return (process.env.WERA_PUBLIC_URL?.trim() || "http://localhost:3000").replace(/\/+$/, "");

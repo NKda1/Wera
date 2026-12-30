@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { localPath, publicUrl, supabaseConfig } from "@/lib/server/env";
+import { localPath, publicUrl, supabaseConfig, supabaseCookieOptions } from "@/lib/server/env";
 
 // The emailed link for confirming an account or resetting a password lands here (1 Dec). It carries a
 // token hash, checked here on the server with `verifyOtp`, so the link works on any device. The older
@@ -42,10 +42,12 @@ export async function GET(request: NextRequest) {
 
   const { url, key } = supabaseConfig();
   const supabase = createServerClient(url, key, {
+    cookieOptions: supabaseCookieOptions(),
     cookies: {
       getAll: () => request.cookies.getAll(),
-      setAll: (toSet) => {
+      setAll: (toSet, headers = {}) => {
         for (const { name, value, options } of toSet) response.cookies.set(name, value, options);
+        for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
       },
     },
   });

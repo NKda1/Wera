@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { publicUrl, supabaseConfig } from "@/lib/server/env";
+import { publicUrl, supabaseConfig, supabaseCookieOptions } from "@/lib/server/env";
 
 // Password reset, step one: email the person a link. The link goes through /auth/confirm, which checks
 // its token hash on any device (1 Dec), and then lands on /reset-password to choose the new password.
@@ -25,10 +25,12 @@ export async function POST(request: NextRequest) {
   const response = NextResponse.redirect(new URL("/login?mode=reset&error=sent", publicUrl()), { status: 303 });
   const { url, key } = supabaseConfig();
   const supabase = createServerClient(url, key, {
+    cookieOptions: supabaseCookieOptions(),
     cookies: {
       getAll: () => request.cookies.getAll(),
-      setAll: (toSet) => {
+      setAll: (toSet, headers = {}) => {
         for (const { name, value, options } of toSet) response.cookies.set(name, value, options);
+        for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
       },
     },
   });
